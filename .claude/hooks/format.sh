@@ -11,7 +11,7 @@ case "$file" in
     command -v rustfmt >/dev/null && rustfmt --edition 2024 --quiet "$file" 2>/dev/null
     ;;
   *.py)
-    command -v uv >/dev/null && (cd "$CLAUDE_PROJECT_DIR/python" && uv run --quiet ruff format --quiet "$file" 2>/dev/null)
+    command -v uv >/dev/null && (cd "$CLAUDE_PROJECT_DIR" && uv run --quiet ruff format --quiet "$file" 2>/dev/null)
     ;;
 esac
 exit 0

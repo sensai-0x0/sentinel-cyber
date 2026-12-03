@@ -1,0 +1,23 @@
+[project]
+name = "sentinel-analysis"
+version = "0.1.0"
+description = "Sentinel agent network: analysts add AnalysisNotes to incident bundles under code-enforced guardrails."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.13"
+# No LLM provider dependency yet: providers and model IDs come from configuration (ADR 0004).
+dependencies = [
+    "pydantic>=2.8,<3",
+    "sentinel-udm",
+]
+
+[tool.uv.sources]
+sentinel-udm = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.11.32,<0.12.0"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers --import-mode=importlib"

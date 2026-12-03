@@ -1,0 +1,69 @@
+# Sentinel Python uv workspace (plan 0002, step 6). A virtual root: it holds no package itself,
+# only the member list, the shared dev tooling and the shared ruff/mypy configuration.
+# One lock file (uv.lock) for every member.
+
+[tool.uv.workspace]
+members = [
+    "packages/sentinel-udm",   # sentinel_udm: Python mirror of the canonical model v2
+    "threat-intel/connector",  # sentinel_cti: OpenCTI connector (admission, STIX)
+    "analysis/agents",         # sentinel_analysis: agent network (guardrails, runner)
+]
+
+[dependency-groups]
+dev = [
+    "jsonschema>=4.26.0",
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "rfc3339-validator>=0.1.4",
+    "ruff>=0.17.6",
+    "types-jsonschema>=4.26.0.20261006",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+# Lint only the workspace members. scripts/ are stdlib generators with their own conventions.
+include = [
+    "packages/*/src/**/*.py",
+    "packages/*/tests/**/*.py",
+    "threat-intel/connector/src/**/*.py",
+    "threat-intel/connector/tests/**/*.py",
+    "analysis/agents/src/**/*.py",
+    "analysis/agents/tests/**/*.py",
+]
+
+[tool.ruff.lint]
+select = [
+    "E", "W", "F", "I", "N", "UP", "B", "A", "C4", "SIM", "RET", "PTH",
+    "S",    # bandit: this is security tooling, hold it to security standards
+    "BLE",  # no blind `except Exception`
+    "TRY", "RUF", "ANN", "PL", "DTZ", "T20", "LOG", "G",
+]
+ignore = ["TRY003", "PLR0913"]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["S101", "ANN", "PLR2004"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["sentinel_udm", "sentinel_cti", "sentinel_analysis"]
+
+# `uv run --package <member> pytest` from the root runs every member's tests (one shared venv after
+# `uv sync --all-packages`). `pytest <member dir>` uses that member's own config and tests only it.
+[tool.pytest.ini_options]
+testpaths = ["packages/sentinel-udm/tests", "threat-intel/connector/tests", "analysis/agents/tests"]
+addopts = "-ra --strict-markers --import-mode=importlib"
+markers = ["integration: requires a live OpenCTI instance (deselect with -m 'not integration')"]
+
+[tool.mypy]
+strict = true
+python_version = "3.13"
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["pycti", "pycti.*", "pika", "pika.*"]
+ignore_missing_imports = true
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
