@@ -1,0 +1,51 @@
+# Events
+
+Sentinel has traces, logs and dead-letter queues for every event that flows through it. This is
+the one for the people and agents building it.
+
+Every work session starts with an entry here. The entry says what the hour is trying to move and
+pays the mandatory toll: one dry, nerdy aside. The substance lives one hop away in
+`progress/YYYY-MM-DD.md`. The destination lives in [`objectives.md`](objectives.md) and is allowed
+to move — silently is not.
+
+## Rules of the log
+
+- **Newest first.** Add new entries directly under this section. Never rewrite an old entry;
+  a correction is a new entry that points at the old number.
+- **One entry per session**, and at least one per hour of continuous work — the log is a pulse,
+  not a post-mortem. A session that crosses midnight UTC keeps the hour it started in.
+- **The joke is mandatory.** If an hour cannot be described in one dry aside, it has not been
+  understood yet.
+- **Substance over ceremony.** The linked hourly record carries intent, changes, evidence and
+  next steps. This file is the index, not the essay.
+- **Evidence, not vibes.** Status claims point at a path, a command, or a commit.
+
+Template:
+
+```
+### NNNN · YYYY-MM-DD HH:MMZ · Title
+`branch` @ `base-sha` → [hourly record](progress/YYYY-MM-DD.md#s-nnnn-slug)
+
+> one-line nerdy aside
+
+**Intent.** What this session is trying to move, in two sentences at most.
+```
+
+---
+
+### 0001 · 2026-12-03 13:12Z · Cold boot: the repo grows a flight recorder
+`docs/hourly-progress-log` @ `ff25050` → [hourly record](progress/2026-12-03.md#s-0001-cold-boot)
+
+> Two agents walked into the same working tree. The index left first.
+
+**Intent.** Give Sentinel a memory of its own construction: one hour, one entry, one honest
+account of what we were trying to achieve and what actually happened. The code says *how*, the
+ADRs say *why*; this says *where were we, and what does the next hour owe*.
+
+**What it establishes.** `docs/EVENTS.md` is the index and the ritual; `docs/progress/` holds the
+hourly detail; `docs/objectives.md` holds the evolving destination; `AGENTS.md` tells every future
+session to start here. Git remains the source of truth for the diff — this is the commentary track.
+
+**Why now.** The system under construction is aggressively observable. Its builders were not.
+The first entry was written during a concurrent session in the shared checkout, which is either
+irony or a requirements document.
