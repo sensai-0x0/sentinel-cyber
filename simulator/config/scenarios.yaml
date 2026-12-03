@@ -1,14 +1,20 @@
-# Which planted scenarios run, and when (day offset from start; local time in home_timezone).
-# Three obvious, three subtle, plus benign look-alikes that must not be detected.
+# Which planted scenarios run, and where each MAY fall. This file is public and holds no labels.
+#
+# `days` is an inclusive range of day offsets from the start's local date; `window` is a local
+# start-time window in home_timezone (it may wrap past midnight). The exact day and time of each
+# scenario, and the malicious indicator, are drawn from the secret seed (SENTINEL_SIM_SEED) by
+# emitter.schedule. Never add exact times, the seed or an indicator here: with them and this file
+# anyone could rebuild the ground truth. scripts/check_sensitive.py enforces this.
+#
+# Threat scenarios (t*) and benign look-alikes (b*) that must not be detected.
 # Every scenario is a harmless synthetic event sequence: no real attack is performed.
-malicious_indicator: 198.51.100.77
 scenarios:
-  - { name: t04-service-account-drift,          day: 0, at: "05:05" }
-  - { name: b03-global-team-after-hours,        day: 0, at: "02:10" }
-  - { name: t01-known-malicious-indicator,      day: 1, at: "20:02" }
-  - { name: t02-privileged-identity-compromise, day: 2, at: "12:03" }
-  - { name: b02-support-escalation,             day: 3, at: "10:20" }
-  - { name: t03-sensitive-data-policy-violation, day: 4, at: "00:08" }
-  - { name: b01-approved-admin-maintenance,     day: 4, at: "22:00" }
-  - { name: t05-customer-record-deviation,      day: 5, at: "09:01" }
-  - { name: t06-relationship-drift,             day: 5, at: "19:10" }
+  - { name: t01-known-malicious-indicator,       days: [0, 6], window: ["00:00", "23:59"] }
+  - { name: t02-privileged-identity-compromise,  days: [0, 6], window: ["07:00", "19:00"] }
+  - { name: t03-sensitive-data-policy-violation, days: [0, 6], window: ["21:00", "05:00"] }
+  - { name: t04-service-account-drift,           days: [0, 6], window: ["00:00", "07:00"] }
+  - { name: t05-customer-record-deviation,       days: [0, 6], window: ["08:00", "18:00"] }
+  - { name: t06-relationship-drift,              days: [0, 6], window: ["16:00", "23:30"] }
+  - { name: b01-approved-admin-maintenance,      days: [0, 6], window: ["20:00", "02:00"] }
+  - { name: b02-support-escalation,              days: [0, 6], window: ["08:00", "18:00"] }
+  - { name: b03-global-team-after-hours,         days: [0, 6], window: ["00:00", "06:00"] }
