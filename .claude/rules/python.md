@@ -1,0 +1,40 @@
+---
+paths:
+  - "python/**/*.py"
+  - "python/pyproject.toml"
+---
+
+# Python rules (OpenCTI publisher)
+
+## Tooling
+- `uv` only. Add deps with `uv add`, dev deps with `uv add --dev`. Commit `uv.lock`.
+  Never `pip install` into the project.
+- Run tools via `uv run` from `python/`: `pytest`, `ruff check`, `ruff format`, `mypy src tests`.
+- `pycti` is pinned with `==` and **must equal the OpenCTI platform version**. Upgrading it
+  is a deliberate, paired change with the server, never a drive-by.
+
+## Style
+- Python 3.13. `from __future__ import annotations` in every module.
+- `mypy --strict` passes. No `Any` in public signatures except for raw event bodies.
+  `pycti` is untyped — wrap it in `client.py`/adapter modules so its `Any` does not spread.
+- Pydantic v2 models for every boundary (wire contract, settings, OpenCTI payloads):
+  `extra="forbid"`, `frozen=True`. Validate at the edge, trust inside.
+- Settings come from `pydantic-settings` with `SecretStr` for tokens. Call
+  `.get_secret_value()` only at the point of use.
+- `pathlib`, f-strings, `StrEnum`, `match` where it clarifies. No mutable default args.
+- Logging via `logging` with `extra={...}` structured fields. Never `print`. Never log
+  tokens or full event bodies.
+
+## Errors
+- No bare `except:` and no blind `except Exception:` (ruff `BLE`). Catch the specific
+  pycti/requests errors, add context, and re-raise or dead-letter.
+- Distinguish **retryable** (network, 5xx, OpenCTI lock contention) from **permanent**
+  (validation, 4xx) failures. Retry the first with backoff; dead-letter the second.
+
+## OpenCTI
+- Follow `opencti.md` for STIX modelling, IDs and idempotency.
+- Never call the live API from unit tests. Inject a fake client; mark live tests
+  `@pytest.mark.integration`.
+
+## Done means
+`uv run ruff check . && uv run ruff format --check . && uv run mypy src tests && uv run pytest`.
