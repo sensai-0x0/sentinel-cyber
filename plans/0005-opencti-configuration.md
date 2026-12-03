@@ -60,7 +60,7 @@ platform 8 GB), 4+ vCPU, SSD. `ELASTICSEARCH__NUMBER_OF_REPLICAS=0` on one node.
 | `PROVIDERS__LOCAL__STRATEGY` | local login. Add OIDC/SAML for anything beyond a lab | config |
 
 TLS: terminate at a reverse proxy with a real certificate. Clients (pycti, connectors) verify it.
-No `ssl_verify=False` anywhere (security rule).
+TLS verification stays on. Turning it off (`OPENCTI_SSL_VERIFY=false`, an `http://` URL or plain AMQP) is refused unless the dev-only `SENTINEL_DEV_INSECURE_TLS=true` is set, and never on the exercise instance (security rule).
 
 ## 3. Connectors
 Every connector sets `OPENCTI_URL`, `OPENCTI_TOKEN`, `CONNECTOR_ID` (a fixed UUIDv4 per

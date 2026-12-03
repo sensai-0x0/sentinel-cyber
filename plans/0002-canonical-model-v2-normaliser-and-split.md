@@ -49,6 +49,13 @@
   parity is tested rather than checked by inspection (contract review N8).
 - Not built yet, required by `ai-security.md` before a model provider is wired: decoding before a model
   sees content, per-call model telemetry, and per-entity, per-source and global budgets.
+- Schema tightening, next contract change: `severity_proposal_id` → `SentinelSeverityId` (the guardrail
+  already caps at 5); `technique_proposals` maxItems; a depth and size bound on the object form of
+  `HuntQuery.query` (today only the 4 MiB runner budget bounds it). Python `jsonschema` matches `$` before
+  a final newline, so `"1.0\n"` passes Python schema validation of a pattern field; both typed mirrors
+  reject it, so this affects test-time validation only.
+- `.env.example` still configures plain AMQP. With TLS now required by default, local stacks need either
+  TLS on RabbitMQ or `SENTINEL_DEV_INSECURE_TLS=true` (the file is outside what agents may edit).
 - Hot-path follow-ups (`performance.md`): criterion benches and an input size limit for `sentinel-normalise`.
 - Producers that publish with headers and publisher confirms on the v2 stages are not built; the bus
   crate declares the topology only.
