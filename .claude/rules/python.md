@@ -31,6 +31,11 @@ paths:
 - Distinguish **retryable** (network, 5xx, OpenCTI lock contention) from **permanent**
   (validation, 4xx) failures. Retry the first with backoff; dead-letter the second.
 
+## RabbitMQ (`pika`)
+- Manual acks, `prefetch_count` from `bus.PREFETCH_COUNT`. Ack only after OpenCTI accepted
+  the bundle. Retryable failure → `basic_nack(requeue=True)`; permanent → `basic_reject(requeue=False)`
+  so the message dead-letters. Check the `x-contract-version` header before parsing.
+
 ## OpenCTI
 - Follow `opencti.md` for STIX modelling, IDs and idempotency.
 - Never call the live API from unit tests. Inject a fake client; mark live tests

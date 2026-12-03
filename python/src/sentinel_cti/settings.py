@@ -13,3 +13,15 @@ class OpenCTISettings(BaseSettings):
     token: SecretStr
     ssl_verify: bool = True
     default_marking: str = "TLP:AMBER"
+
+
+class RabbitMQSettings(BaseSettings):
+    """Connection to Sentinel's own vhost. Never reuse OpenCTI's internal credentials."""
+
+    model_config = SettingsConfigDict(env_prefix="RABBITMQ_", env_file=".env", extra="ignore")
+
+    host: str = "localhost"
+    port: int = 5672
+    username: str
+    password: SecretStr
+    use_tls: bool = False

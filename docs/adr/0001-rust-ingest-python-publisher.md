@@ -1,6 +1,6 @@
 # ADR 0001: Rust for ingest/triage, Python for OpenCTI, joined by a versioned contract
 
-- Status: Accepted (bus choice: Proposed)
+- Status: Accepted (bus choice superseded by ADR 0002: RabbitMQ)
 - Date: 2026-12-03
 
 ## Context
@@ -15,8 +15,7 @@ in lock-step with the server.
   bundles.
 - One wire type, `TriagedAlert`, defined in Rust and mirrored in Python + JSON Schema, with a
   shared fixture both test suites parse.
-- Hand-off over a durable bus. Proposed: NATS JetStream (single binary, at-least-once,
-  replay, consumer acks). To be confirmed in ADR 0002 once load numbers exist.
+- Hand-off over a durable bus, decided in ADR 0002 (RabbitMQ).
 
 ## Consequences
 - Two toolchains in CI. Mitigated by a shared contract test and one `CLAUDE.md`.

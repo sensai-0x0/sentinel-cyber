@@ -16,7 +16,7 @@ dumping on a tier-0 host, and here are the related indicators."
 | 3 | **Triage** | Rust | Assign severity + reasons from rule severity, asset criticality, context | Pure, monotonic, explainable |
 | 4 | **Fingerprint** | Rust | Match against the four-layer fingerprint library; may raise severity | Deterministic floor; stats advisory only |
 | 5 | **Gate** | Rust | Forward only `high`/`critical` | The only place filtering happens |
-| 6 | **Bus** | — | Durable hand-off (proposed: NATS JetStream) | At-least-once, replayable |
+| 6 | **Bus** | — | RabbitMQ: topic exchange → quorum queue, DLX (ADR 0002) | At-least-once, publisher confirms, manual acks |
 | 7 | **Publish** | Python | Map to STIX 2.1 and send as an OpenCTI connector | Idempotent upsert via deterministic IDs |
 | 8 | **Feedback** | Python→Rust | Pull indicators and attack patterns from OpenCTI into the atomic fingerprint layer | Scheduled refresh |
 
@@ -44,8 +44,6 @@ non-regressing. Every production false negative becomes a fixture.
 
 ## Open questions
 
-- Bus choice: NATS JetStream vs Redis Streams vs Kafka (see ADR 0001; leaning JetStream for
-  operational simplicity at this scale).
 - Source: raw indices vs OpenSearch Security Analytics findings vs both.
 - Where LLM assistance adds value (alert summarisation for the Incident description is a safe
   start; anything that lowers severity is out of bounds).

@@ -12,16 +12,18 @@ over speed of delivery.
 ## Architecture (one screen)
 
 ```
-OpenSearch ──► [Rust] ingest ──► normalise ──► triage ──► fingerprint ──► bus ──► [Python] publisher ──► OpenCTI
- (PIT +          sentinel-     (ECS)        severity    atomic/behav/   (NATS      pycti connector,          ▲
- search_after)   ingest                     + reasons   sequence/stat   JetStream)  STIX bundles             │
+OpenSearch ──► [Rust] ingest ──► normalise ──► triage ──► fingerprint ──► bus ──────► [Python] publisher ──► OpenCTI
+ (PIT +          sentinel-     (ECS)        severity    atomic/behav/   RabbitMQ      pycti connector,          ▲
+ search_after)   ingest                     + reasons   sequence/stat   quorum queue  STIX bundles             │
                                                                                                              │
                  fingerprint library ◄──────────── indicators & attack patterns pulled back ─────────────────┘
 ```
 
 - **Rust** owns everything on the hot path: ingest, normalisation, triage, fingerprint matching.
 - **Python** owns the OpenCTI side, because `pycti` is the official, maintained SDK.
-- They meet at one versioned wire contract: `TriagedAlert` (`schemas/`).
+- They meet at one versioned wire contract, `TriagedAlert`, carried over **RabbitMQ**
+  (vhost `sentinel`, quorum queue, DLX). OpenCTI already needs RabbitMQ to run, so the bus
+  adds no new technology. See ADR 0002 and `schemas/bus-topology.v1.json`.
 - Full design: @docs/architecture.md. Decisions: `docs/adr/`.
 
 ## Repo map
@@ -30,27 +32,42 @@ OpenSearch ──► [Rust] ingest ──► normalise ──► triage ──�
 |---|---|
 | `crates/sentinel-core` | Pure domain: `Severity`, `TriagedAlert`, scoring. No I/O. |
 | `crates/sentinel-ingest` | OpenSearch client (official `opensearch` crate, rustls) |
-| `python/src/sentinel_cti` | `pycti` publisher: contract mirror, settings, client |
-| `schemas/` | JSON Schema for the wire contract + shared fixture both languages test |
+| `crates/sentinel-bus` | RabbitMQ topology + severity→routing-key gate (`lapin`) |
+| `python/src/sentinel_cti` | `pycti` publisher: contract + bus mirrors, settings, client |
+| `schemas/` | Wire contract schema, bus topology, shared fixtures both languages test |
+| `scripts/` | `verify.sh` (all gates), `fetch-attack.sh` + `attack_lookup.py` (pinned ATT&CK v20.1) |
 | `docs/` | Architecture and ADRs |
 | `.claude/rules/` | Path-scoped rules (load automatically for matching files) |
+| `.claude/agents/` | Specialist subagents (see below) |
+| `.claude/skills/` | Project skills / slash commands (see below) |
 
-Planned: `crates/sentinel-fingerprint`, `crates/sentinel-triage`, `crates/sentineld` (binary),
+Planned: `crates/sentinel-fingerprint`, `crates/sentinel-triage`, `crates/sentinel-eval`,
+`crates/sentineld` (binary with `replay`), `python/src/sentinel_cti/stix.py` (mapper),
 `fingerprints/` (YAML library), `fixtures/` (labelled eval corpus), `deploy/` (compose for
 OpenSearch + OpenCTI).
 
 ## Commands
 
 ```bash
-# Rust (from repo root)
-cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
-
-# Python (from python/)
-uv sync
-uv run ruff check . && uv run ruff format --check . && uv run mypy src tests && uv run pytest
+scripts/verify.sh            # every gate, both languages (or: rust | python)
 ```
 
-Run both before saying a change is done. A PostToolUse hook auto-formats `.rs`/`.py` files on write.
+Run it before saying a change is done. A PostToolUse hook auto-formats `.rs`/`.py` files on write.
+
+## Git workflow
+
+```
+main  ◄── PR, merged by a human only (/release-pr opens it) ──  develop  ◄── /ship merges here ──  feat/*, fix/*, …
+```
+
+- **`develop` is the integration branch.** All work branches off `origin/develop` and merges
+  back with `--no-ff`.
+- **`main` is release-only and changes only through a pull request a human merges.** Claude never
+  commits, merges or pushes to `main`. `.claude/hooks/guard-main.sh` blocks it, and GitHub
+  branch protection enforces it server-side.
+- Never force-push or delete `develop` or `main`.
+- `/ship <task>` runs the whole loop: branch → baseline → tests first → work → verify → commit on
+  green → merge to develop → re-verify → push. It stops instead of committing red.
 
 ## Invariants (do not break these)
 
@@ -76,6 +93,39 @@ Run both before saying a change is done. A PostToolUse hook auto-formats `.rs`/`
 4. **Keep `sentinel-core` pure** so the logic stays exhaustively testable.
 5. **Small, reviewable commits.** One concern each; message says *why*.
 
+## Agents (`.claude/agents/`)
+
+The agent that writes a change never grades it. Reviewers are read-only.
+
+| Agent | Makes / checks | Scope |
+|---|---|---|
+| `architect` | makes designs, ADRs | `docs/` |
+| `rust-pipeline-engineer` | makes | `crates/` |
+| `opencti-integrator` | makes | `python/` |
+| `detection-engineer` | makes | `fingerprints/`, `fixtures/` |
+| `adversary-emulator` | makes evasive test events | `fixtures/adversarial/` |
+| `detection-auditor` | checks: eval gates, false negatives | read-only |
+| `contract-guardian` | checks: wire contract + bus topology | read-only |
+| `security-reviewer` | checks: secrets, injection, LLM exposure, deps | read-only |
+
+## Skills (`.claude/skills/`)
+
+| Skill | Use |
+|---|---|
+| `/ship <task>` | Full branch → test → work → commit → merge develop → push loop |
+| `/release-pr` | Open/update the develop → main PR for human review (never merges) |
+| `/verify` | All gates, with diagnosis |
+| `/new-fingerprint` | Fingerprint + TP/TN/evasion fixtures + eval |
+| `/eval-detections` | Precision/recall per severity and technique vs develop; gates |
+| `/contract-change` | Change `TriagedAlert` or bus topology safely |
+| `/attack-lookup` | Offline ATT&CK lookup (pinned v20.1) |
+| `/stix-dry-run` | Show the STIX bundle an alert would produce |
+| `/local-stack` | OpenSearch + OpenCTI + RabbitMQ via docker compose |
+| `/replay` | Dry-run captured events through the pipeline |
+
+Skills whose tooling is not built yet (`eval-detections`, `stix-dry-run`, `local-stack`, `replay`)
+say so and stop. They never simulate results.
+
 ## Rules index
 
 Rules load automatically by path; `security.md` is always on.
@@ -93,4 +143,6 @@ Rules load automatically by path; `security.md` is always on.
 - **Fingerprint**: a versioned definition mapping observable features to ATT&CK techniques,
   in four layers: atomic, behavioural, sequence, statistical.
 - **Wire contract**: `TriagedAlert` v1, the only Rust→Python payload.
+- **Bus**: RabbitMQ vhost `sentinel`, exchange `sentinel.alerts`, quorum queue
+  `sentinel.alerts.opencti`, DLQ `sentinel.alerts.dead`.
 - **Dead letter**: where malformed or permanently failing messages go, with a reason.

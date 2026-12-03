@@ -14,7 +14,7 @@ explain every decision it makes.
 - `sentinel-core` is **pure**: domain types, severity, scoring maths, fingerprint evaluation.
   No `tokio`, no network, no filesystem, no clock reads (pass `DateTime<Utc>` in). This is what
   makes it exhaustively testable and benchable.
-- I/O crates (`sentinel-ingest`, later `sentinel-bus`, `sentineld`) depend on `core`, never
+- I/O crates (`sentinel-ingest`, `sentinel-bus`, later `sentineld`) depend on `core`, never
   the reverse. Add a new crate rather than leaking I/O into `core`.
 - Shared dependency versions go in `[workspace.dependencies]`; members use `dep.workspace = true`.
 
@@ -45,6 +45,12 @@ explain every decision it makes.
 - Every `.await` on the network has a timeout. Retries use exponential backoff with jitter
   and a cap.
 - Prefer `&str`/`Cow` and `Bytes` on hot paths; measure with `criterion` before optimising.
+
+## RabbitMQ (`lapin`)
+- Publisher confirms on. `message_id` = `alert_id`, `delivery_mode` = persistent, the
+  `x-contract-version` header set. Route via `sentinel_bus::routing_key(severity)`; `None`
+  means the alert must not be published.
+- If the broker is down, buffer in a bounded channel and apply back-pressure upstream. Never drop.
 
 ## Observability
 - `tracing` everywhere, structured fields not interpolated strings:

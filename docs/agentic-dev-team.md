@@ -1,4 +1,6 @@
-# Proposed agents and skills (not yet created)
+# Agents and skills
+
+Defined in `.claude/agents/` and `.claude/skills/` (project scope, shared via git).
 
 Design principles:
 - **Maker ≠ checker.** The agent that writes a fingerprint never grades it. The agent that
@@ -27,8 +29,12 @@ precision/recall diff → `detection-engineer` iterates until the gates pass.
 
 ## Skills (`.claude/skills/<name>/SKILL.md`)
 
+`ship` and `release-pr` are user-invoked only (`disable-model-invocation`), because they have side effects.
+
 | Skill | What it does |
 |---|---|
+| `ship` | Branch off develop → baseline → tests first → work → verify → commit on green → merge to develop → re-verify → push |
+| `release-pr` | Opens/updates the develop → main PR. Never merges: a human does |
 | `verify` | Runs every gate in both languages (fmt, clippy -D warnings, tests, ruff, mypy, pytest) and summarises failures |
 | `new-fingerprint` | Scaffolds a fingerprint YAML with the required fields + TP/TN fixtures, validates technique IDs, runs the eval |
 | `eval-detections` | Runs the harness on the branch and on `main`, prints the per-severity / per-technique diff table, flags gate failures |
