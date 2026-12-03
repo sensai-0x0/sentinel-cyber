@@ -56,7 +56,8 @@ if has commit; then
     block "skipping commit hooks (--no-verify/-n); fix the commit instead"
   fi
   hooks=$(git -C "$root" config --get core.hooksPath || true)
-  [[ "$hooks" == scripts/git-hooks ]] \
+  # Relative (resolved per worktree) or an absolute path to this checkout's hooks.
+  [[ "$hooks" == scripts/git-hooks || "$hooks" == "$root/scripts/git-hooks" ]] \
     || block "the repo's git hooks are not enabled. Run: git -C $root config core.hooksPath scripts/git-hooks"
   out=$(cd "$root" && python3 -I scripts/check_sensitive.py --pending 2>&1) || block "$out"
 fi

@@ -224,6 +224,7 @@ __marimo__/
 
 # Claude Code: personal settings are never shared
 .claude/settings.local.json
+.claude/worktrees/
 .claude/scratch/
 
 # Downloaded reference data (ATT&CK bundles etc.)
