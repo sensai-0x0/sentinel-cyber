@@ -22,11 +22,11 @@ from typing import Any
 VERSION = os.environ.get("ATLAS_VERSION", "2026.11")
 DATA = Path(__file__).resolve().parents[1] / ".cache/atlas" / f"ATLAS-{VERSION}.json"
 ID = re.compile(r"^AML\.(T\d{4}(\.\d{3})?|TA\d{4}|M\d{4}|CS\d{4})$", re.IGNORECASE)
-CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f‪-‮⁦-⁩]")
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
 
 
 def clean(text: object, limit: int = 400) -> str:
-    """Single line, no control or bidi characters, bounded length."""
+    """Single line; no control, zero-width or bidi characters; bounded length."""
     s = CONTROL.sub(" ", " ".join(str(text).split()))
     return s if len(s) <= limit else s[: limit - 1] + "…"
 

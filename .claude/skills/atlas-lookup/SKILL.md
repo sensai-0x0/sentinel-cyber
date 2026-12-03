@@ -7,7 +7,9 @@ allowed-tools: Bash(scripts/fetch-atlas.sh:*), Bash(python3 -I scripts/atlas_loo
 
 1. Make sure the pinned release is present: `scripts/fetch-atlas.sh` (idempotent; verifies the
    sha256, writes `.cache/atlas/ATLAS-<version>.json`).
-2. Run `python3 -I scripts/atlas_lookup.py "$ARGUMENTS"`.
+2. Run `python3 -I scripts/atlas_lookup.py '<query>'`, with the query in **single quotes**. Use only an ID
+   or plain words (letters, digits, spaces, `.`, `-`, `&`); drop anything else, such as `$`, backticks, quotes or `;`.
+   Never paste `$ARGUMENTS` into the shell unquoted or inside double quotes.
 3. Report the best match(es): ID, name, tactics, the mitigations that apply, and real-world case
    studies. Say why each fits. Prefer sub-techniques (e.g. `AML.T0051.001` Indirect over `AML.T0051`).
 4. Answer from the release, not memory. ATLAS v6 renamed and removed techniques (for example,
