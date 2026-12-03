@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="420" height="150" viewBox="0 0 420 150" role="img" aria-label="Time spent building Sentinel: started at 1:00:00 and still counting">
+  <style>
+    .card { fill: #0d1117; stroke: #30363d; }
+    .label { fill: #8b949e; font: 600 11px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 2px; }
+    .foot { fill: #6e7681; font: italic 11px ui-sans-serif, -apple-system, Segoe UI, sans-serif; }
+    .digits text, .colon { fill: #3fb950; font: 700 44px ui-monospace, SFMono-Regular, Menlo, monospace; text-anchor: middle; }
+    .colon { animation: blink 1s steps(2) infinite; }
+    .s1 { animation: s10 10s steps(10) infinite; }
+    .s10 { animation: s6 60s steps(6) infinite; }
+    .m1 { animation: s10 600s steps(10) infinite; }
+    .m10 { animation: s6 3600s steps(6) infinite; }
+    .h { animation: s9 32400s steps(9) infinite; }
+    @keyframes s10 { from { transform: translateY(0); } to { transform: translateY(-480px); } }
+    @keyframes s6  { from { transform: translateY(0); } to { transform: translateY(-288px); } }
+    @keyframes s9  { from { transform: translateY(0); } to { transform: translateY(-432px); } }
+    @keyframes blink { 50% { opacity: 0.25; } }
+    @media (prefers-reduced-motion: reduce) { .digits g, .colon { animation: none; } }
+  </style>
+  <defs><clipPath id="window"><rect x="0" y="52" width="420" height="48"/></clipPath></defs>
+  <rect class="card" x="0.5" y="0.5" width="419" height="149" rx="10"/>
+  <text class="label" x="210" y="32" text-anchor="middle">TIME SPENT BUILDING THIS</text>
+  <g class="digits" clip-path="url(#window)">
+    <g class="h"><text x="120" y="92">1</text><text x="120" y="140">2</text><text x="120" y="188">3</text><text x="120" y="236">4</text><text x="120" y="284">5</text><text x="120" y="332">6</text><text x="120" y="380">7</text><text x="120" y="428">8</text><text x="120" y="476">9</text></g>
+    <g class="m10"><text x="180" y="92">0</text><text x="180" y="140">1</text><text x="180" y="188">2</text><text x="180" y="236">3</text><text x="180" y="284">4</text><text x="180" y="332">5</text></g>
+    <g class="m1"><text x="208" y="92">0</text><text x="208" y="140">1</text><text x="208" y="188">2</text><text x="208" y="236">3</text><text x="208" y="284">4</text><text x="208" y="332">5</text><text x="208" y="380">6</text><text x="208" y="428">7</text><text x="208" y="476">8</text><text x="208" y="524">9</text></g>
+    <g class="s10"><text x="268" y="92">0</text><text x="268" y="140">1</text><text x="268" y="188">2</text><text x="268" y="236">3</text><text x="268" y="284">4</text><text x="268" y="332">5</text></g>
+    <g class="s1"><text x="296" y="92">0</text><text x="296" y="140">1</text><text x="296" y="188">2</text><text x="296" y="236">3</text><text x="296" y="284">4</text><text x="296" y="332">5</text><text x="296" y="380">6</text><text x="296" y="428">7</text><text x="296" y="476">8</text><text x="296" y="524">9</text></g>
+  </g>
+  <text class="colon" x="150" y="89">:</text>
+  <text class="colon" x="238" y="89">:</text>
+  <text class="foot" x="210" y="130" text-anchor="middle">Started at one hour. Estimates were made. Estimates were wrong.</text>
+</svg>
