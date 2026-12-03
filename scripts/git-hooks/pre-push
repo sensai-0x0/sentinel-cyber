@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Refuse a push whose new commits carry ground truth, label material, secrets or key files,
+# even if a later commit deleted them: history is what a push publishes.
+# Enable once per clone:  git config core.hooksPath scripts/git-hooks
+set -euo pipefail
+zero=0000000000000000000000000000000000000000
+revs=()
+while read -r _local_ref local_sha _remote_ref _remote_sha; do
+  [[ "$local_sha" == "$zero" ]] && continue # deleting a remote ref sends no content
+  revs+=("$local_sha")
+done
+[[ ${#revs[@]} -eq 0 ]] && exit 0
+exec python3 -I "$(git rev-parse --show-toplevel)/scripts/check_sensitive.py" \
+  --push "${revs[@]}" --not --remotes

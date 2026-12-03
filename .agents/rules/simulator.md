@@ -30,6 +30,17 @@ labelled, without ever leaking the labels.
 - `origin` is always `synthetic`.
 
 ## Labels
+- **The seed and the exact scenario plan are labels.** With either, anyone can rebuild the ground
+  truth. The seed comes from `SENTINEL_SIM_SEED` (64-bit, from `secrets.randbits(64)`), never from a
+  tracked file. `config/scenarios.yaml` holds day ranges and time windows only; exact times and the
+  malicious indicator are drawn from the seed (`emitter/schedule.py`). Dataset manifests never carry
+  the seed or scenario counts. `scripts/check_sensitive.py` enforces all of this.
+- The scenario **catalogue** (which scenario types exist, threat or benign look-alike) is public by
+  design, like a test plan. What is secret is when and where each falls, and the indicator. Windows
+  are at least two days and two hours wide. If tuning to the catalogue's size becomes a concern, draw
+  the enabled subset and repeats from the seed within public bounds.
+- A dataset whose labels or seed were ever committed is **retired**: it no longer measures anything.
+  Regenerate with a new seed.
 - Ground truth is written only to `data/restricted_ground_truth/`. It never goes on the bus, never
   appears in emitted records (no tell-tale names, comments or fields), and is never readable by the
   pipeline or analysis containers.

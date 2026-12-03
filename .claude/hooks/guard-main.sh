@@ -10,7 +10,16 @@ cwd=$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)
 [[ -z "$cmd" ]] && exit 0
 [[ "$cmd" =~ (^|[^[:alnum:]_-])git[[:space:]] ]] || exit 0
 
-branch=$(git -C "${cwd:-.}" symbolic-ref --short -q HEAD 2>/dev/null || true)
+# Fold git's global options (-C dir, -c k=v, --git-dir x, --flag) so `git -C /repo push ...`
+# is matched like `git push ...`; the branch is read from the last -C directory, if any.
+dir="${cwd:-.}"
+if [[ "$cmd" =~ git[[:space:]]+(.*[[:space:]])?-C[[:space:]]+([^[:space:];&|]+) ]]; then
+  dir="${BASH_REMATCH[2]}"
+fi
+cmd=$(sed -E 's/(^|[^[:alnum:]_-])git(([[:space:]]+(-[Cc]|--git-dir|--work-tree|--namespace)[[:space:]]+[^[:space:]]+)|([[:space:]]+-[^[:space:]]+))+[[:space:]]+/\1git /g' <<<"$cmd")
+
+branch=$(git -C "$dir" symbolic-ref --short -q HEAD 2>/dev/null \
+  || git -C "${cwd:-.}" symbolic-ref --short -q HEAD 2>/dev/null || true)
 
 block() {
   echo "BLOCKED by .claude/hooks/guard-main.sh: $1" >&2

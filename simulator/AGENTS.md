@@ -14,9 +14,23 @@ It also writes the ground truth, to the restricted volume only. Structure and ra
 - Ground truth (`Scenario` documents) is written only to `data/restricted_ground_truth/`. It never
   goes on the bus, and is never referenced from emitted data.
 
+## Labels and the seed
+The seed and the exact scenario plan are label material, so neither is ever committed.
+```bash
+# once, on the machine that generates (keep it in your secret store, not in git or .env.example)
+export SENTINEL_SIM_SEED="$(python3 -c 'import secrets; print(secrets.randbits(64))')"
+```
+`config/scenarios.yaml` holds only day ranges and time windows; `emitter/schedule.py` draws the exact
+times and the malicious indicator from the seed. The dataset in `sentinel_event_logs_dataset/` is
+**retired**: its labels are in git history. `scripts/check_sensitive.py` (verify gate, Claude hook,
+`scripts/git-hooks/pre-commit` and `pre-push`) refuses ground truth, seeds, exact scenario times and
+secrets, including in commits that a later commit deleted them from. The seed never appears in
+`repr()`, dumps or error messages; never pass it on a command line.
+
 ## Rules
 `.agents/rules/simulator.md`, `python.md`, `data.md`, `security.md`.
-- One seed drives the world, generators and scheduler. All time comes from the simulation clock.
+- One seed (secret, from `SENTINEL_SIM_SEED`) drives the world, generators and scheduler. All time
+  comes from the simulation clock.
 - Reserved names and RFC 5737 IPs only; fake hashes; no real people or organisations.
 - Use the broker credentials scoped to publishing on `sentinel.raw`. Nothing else is reachable.
 

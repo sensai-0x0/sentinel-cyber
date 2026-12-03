@@ -45,6 +45,8 @@ fi
 if [[ "$scope" == all || "$scope" == data ]]; then
   v2=schemas/udm/v2
   scn=siem/incoming/synthetic/scenarios
+  # No ground truth, label material (seeds, scenario times, indicators), secrets or key files in git.
+  run "sensitive data"   python3 -I scripts/check_sensitive.py
   # Every committed canonical-model file conforms to the schema; every scenario and bundle is
   # referentially intact (integrity v2).
   run "udm validate"     cargo run -q -p sentinel-eval -- validate "$v2/examples" siem/incoming threat-intel/incoming

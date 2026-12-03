@@ -1,6 +1,6 @@
 {
+  "status": "retired",
   "simulation_id": "AU-ENTERPRISE-001",
-  "seed": 42017,
   "start_utc": "2026-12-01T00:00:00+00:00",
   "duration_days": 7,
   "duration_seconds": 604800,
@@ -34,13 +34,13 @@
     "failure": 7274,
     "denied": 5
   },
-  "scenario_count": 6,
-  "scenario_event_count": 78,
   "sha256_events_jsonl": "1e524853ecd6e3d475c0fe29b4136b6e990cd47bfc750b3129512ece93aeafc8",
   "notes": [
+    "RETIRED: this dataset's ground truth was committed to git history (cebc853) and is public.",
+    "Do not use it to evaluate detection; regenerate with a new secret seed (SENTINEL_SIM_SEED).",
+    "The seed and scenario counts were removed from this manifest: they are label material.",
     "All data is synthetic.",
     "Event logs intentionally omit scenario IDs, ground-truth labels and expected outcomes.",
-    "Ground truth is in a separate restricted directory and must be withheld from detection.",
     "The dataset is generated at 1 EPS, the lower bound of the agreed 1-5 EPS range."
   ]
 }

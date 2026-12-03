@@ -21,6 +21,12 @@ This is security tooling. It will be attacked, and it processes attacker-control
 - TLS verification stays on. `ssl_verify=False` / `danger_accept_invalid_certs` only behind an
   explicit dev-only flag that is off by default.
 
+## Labels are secrets too
+- Ground truth, the simulator seed, exact scenario times and planted indicators are label material.
+  Treat them like credentials: never in a tracked file, a fixture, a log or a bus message.
+- `scripts/check_sensitive.py` refuses them (and secrets and key files) in `verify.sh`, a Claude
+  hook and the git pre-commit hook. Never bypass it (`--no-verify`); fix the commit instead.
+
 ## Data handling
 - Default TLP marking on everything sent to OpenCTI is `TLP:AMBER` unless the source says otherwise.
 - Fixtures use reserved names and ranges only: `*.example`, `*.corp.example`, RFC 5737 IPs
