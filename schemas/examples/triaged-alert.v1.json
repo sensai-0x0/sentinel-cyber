@@ -1,0 +1,27 @@
+{
+  "contract_version": "1",
+  "alert_id": "alert--6f1c2a3e-9b0d-5e7f-8a1b-2c3d4e5f6a7b",
+  "source_index": "logs-endpoint-2026.12.03",
+  "source_id": "Zq3xY4kBn0pQr1sT2uVw",
+  "observed_at": "2026-12-03T10:15:42.123Z",
+  "triaged_at": "2026-12-03T10:15:42.987Z",
+  "severity": "critical",
+  "triage_reasons": [
+    "process.name=procdump.exe targeting lsass.exe",
+    "host.criticality=tier0 (domain controller)"
+  ],
+  "fingerprints": [
+    {
+      "fingerprint_id": "fp-cred-dump-lsass-001",
+      "attack_technique": "T1003.001",
+      "confidence": 0.92,
+      "evidence": ["procdump -ma lsass.exe", "parent process is cmd.exe spawned by a service account"]
+    }
+  ],
+  "event": {
+    "@timestamp": "2026-12-03T10:15:42.123Z",
+    "host": { "name": "dc01.corp.example" },
+    "process": { "name": "procdump.exe", "command_line": "procdump -ma lsass.exe out.dmp" },
+    "user": { "name": "svc_backup" }
+  }
+}

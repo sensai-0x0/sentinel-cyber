@@ -1,0 +1,18 @@
+[package]
+name = "sentinel-bus"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+lapin = "4"
+sentinel-core.workspace = true
+thiserror = "2.0.21"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+serde_json = "1.0.154"
