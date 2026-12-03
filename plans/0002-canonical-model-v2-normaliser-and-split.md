@@ -39,8 +39,9 @@
 ## Known gaps (follow-ups, not blockers)
 - Invariant 3: fields outside `winlog.event_data` (e.g. `winlog.provider_name`, `host.*`) survive only in
   `raw_data`, not in `unmapped`. Decide whether `unmapped` should carry them.
-- Real 4624 records with `IpAddress`/`IpPort` of `-` or a string `ProcessId` dead-letter as malformed.
-  Map `-` to absent before the normaliser sees production data.
+- Resolved in review: 4624 `IpAddress`/`IpPort` of `-` means absent; digit-string process IDs are accepted;
+  lookup fallbacks to 99 keep the source value in `unmapped`; invalid IPs and hashes stay in `unmapped`
+  and make no entity; records over 4 MiB dead-letter as `oversized`.
 - Resolved in review: the schema now types `metadata.uid` per class and `original_event_uid` as a LogId,
   and `SourceType` uses the RawRecord `type` alphabet.
 - An oversize High/Critical bundle is dead-lettered by the connector. Once the STIX mapper exists, it
@@ -49,14 +50,15 @@
   parity is tested rather than checked by inspection (contract review N8).
 - Not built yet, required by `ai-security.md` before a model provider is wired: decoding before a model
   sees content, per-call model telemetry, and per-entity, per-source and global budgets.
-- Schema tightening, next contract change: `severity_proposal_id` → `SentinelSeverityId` (the guardrail
-  already caps at 5); `technique_proposals` maxItems; a depth and size bound on the object form of
+- Schema tightening, next contract change: the RawRecord `type` segment → `[a-z0-9]+(-[a-z0-9]+)*`, tied
+  to `sentinelsourcetype`; `severity_proposal_id` → `SentinelSeverityId` (the guardrail already caps at 5);
+  type `logon_type_id` and `Analytic.uid` in Rust; `technique_proposals` maxItems; a depth and size bound on the object form of
   `HuntQuery.query` (today only the 4 MiB runner budget bounds it). Python `jsonschema` matches `$` before
   a final newline, so `"1.0\n"` passes Python schema validation of a pattern field; both typed mirrors
   reject it, so this affects test-time validation only.
 - `.env.example` still configures plain AMQP. With TLS now required by default, local stacks need either
   TLS on RabbitMQ or `SENTINEL_DEV_INSECURE_TLS=true` (the file is outside what agents may edit).
-- Hot-path follow-ups (`performance.md`): criterion benches and an input size limit for `sentinel-normalise`.
+- Hot-path follow-up (`performance.md`): criterion benches for `sentinel-normalise`.
 - Producers that publish with headers and publisher confirms on the v2 stages are not built; the bus
   crate declares the topology only.
 
