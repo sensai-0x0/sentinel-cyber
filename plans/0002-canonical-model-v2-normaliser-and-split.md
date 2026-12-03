@@ -58,6 +58,12 @@
   reject it, so this affects test-time validation only.
 - `.env.example` still configures plain AMQP. With TLS now required by default, local stacks need either
   TLS on RabbitMQ or `SENTINEL_DEV_INSECURE_TLS=true` (the file is outside what agents may edit).
+- `sanitise_text` is a denylist with known bypasses (security re-review): reference-style images and
+  links, link text with line breaks or nested brackets, protocol-relative `//host` URLs, URLs after `_`.
+  Fix before any model provider is wired: escape markdown metacharacters after stripping, cover `//host`,
+  add the six probes as tests, and apply it again in the STIX mapper.
+- Envelope dispatch: Rust treats any `…sentinel.incident.*` type as an IncidentMessage (then fails
+  validation); Python accepts only the two exact incident types. Both error; align Rust to exact types.
 - Hot-path follow-up (`performance.md`): criterion benches for `sentinel-normalise`.
 - Producers that publish with headers and publisher confirms on the v2 stages are not built; the bus
   crate declares the topology only.
