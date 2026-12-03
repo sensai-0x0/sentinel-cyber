@@ -3,10 +3,9 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AnalysisId, Confidence, EvidenceRef, IncidentId, ObjectOrString, TechniqueId, Timestamp,
-    UdmVersion,
+    AnalysisId, Confidence, EvidenceRef, IncidentId, ObjectOrString, SeverityId, TechniqueId,
+    Timestamp, UdmVersion,
 };
-use crate::Severity;
 
 /// Whether an analyst is deterministic code or an LLM agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -45,6 +44,7 @@ pub enum HuntLanguage {
     OpensearchDsl,
     Ppl,
     Sigma,
+    OcsfFilter,
 }
 
 /// A proposed hunt. Never executed automatically.
@@ -70,9 +70,9 @@ pub struct AnalysisNote {
     pub created_at: Timestamp,
     pub summary: String,
     pub claims: Vec<Claim>,
-    /// Only honoured if at least the incident's current severity.
+    /// Only honoured if at least the incident's current severity (raise-only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub severity_proposal: Option<Severity>,
+    pub severity_proposal_id: Option<SeverityId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub technique_proposals: Option<Vec<TechniqueId>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -13,9 +13,18 @@ use sentinel_eval::validate::{ValidateReport, validate_paths};
 
 const NAME: &str = "ws-to-dc-credential-theft";
 const UNKNOWN_ENTITY: &str = "ent--00000000-0000-5000-8000-000000000000";
+const UNKNOWN_LOG: &str = "log--00000000-0000-5000-8000-000000000000";
+const FIRST_LOG: &str = "log--9cc84a62-d936-5e60-9bc5-50e07dc17a2f";
+const BENIGN_EVENT: &str = "evt--52a343b6-90c2-56c6-8f89-dec425e1c40f";
+const EXPECTED_EVENT: &str = "evt--9e321644-213a-567a-b8af-4a0736790246";
+const EXPECTED_ENTITY: &str = "ent--68dae847-ed73-5046-8102-aa84e7c30971";
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn v2_examples() -> PathBuf {
+    repo().join("schemas/udm/v2/examples")
 }
 
 fn scenario_src() -> PathBuf {
@@ -35,9 +44,22 @@ fn copy_scenario(test: &str) -> PathBuf {
     dir
 }
 
+fn tmp(test: &str) -> PathBuf {
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(test);
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    root
+}
+
 fn edit(path: &Path, f: impl FnOnce(String) -> String) {
     let text = fs::read_to_string(path).unwrap();
-    fs::write(path, f(text)).unwrap();
+    let edited = f(text.clone());
+    assert_ne!(edited, text, "edit of {} changed nothing", path.display());
+    fs::write(path, edited).unwrap();
+}
+
+fn example(name: &str) -> serde_json::Value {
+    serde_json::from_str(&fs::read_to_string(v2_examples().join(name)).unwrap()).unwrap()
 }
 
 fn validate(paths: &[PathBuf]) -> ValidateReport {
@@ -52,16 +74,23 @@ fn has(report: &ValidateReport, needle: &str) -> bool {
     lines(report).iter().any(|l| l.contains(needle))
 }
 
+fn assert_has(report: &ValidateReport, needles: &[&str]) {
+    for needle in needles {
+        assert!(
+            has(report, needle),
+            "missing {needle:?} in {:#?}",
+            lines(report)
+        );
+    }
+}
+
 #[test]
 fn repo_examples_and_scenarios_are_clean() {
-    let report = validate(&[
-        repo().join("schemas/udm/v1/examples"),
-        repo().join("siem/incoming/synthetic"),
-    ]);
+    let report = validate(&[v2_examples(), repo().join("siem/incoming/synthetic")]);
     assert!(report.is_clean(), "{:#?}", lines(&report));
     assert_eq!(report.scenarios, 1);
-    assert_eq!(report.files, 13);
-    assert!(report.objects > 40);
+    assert_eq!(report.files, 20);
+    assert!(report.objects > 50);
 }
 
 #[test]
@@ -73,110 +102,215 @@ fn naming_only_scenario_json_still_validates_its_files() {
 }
 
 #[test]
-fn event_linking_unknown_entity_is_reported() {
-    let dir = copy_scenario("validate-unknown-entity");
-    let events = dir.join("events.ndjson");
-    edit(&events, |t| {
+fn every_example_dispatches_to_a_type() {
+    let report = validate(&[v2_examples()]);
+    assert!(report.is_clean(), "{:#?}", lines(&report));
+    assert_eq!(report.skipped, 0);
+    assert_eq!(report.files, 15);
+}
+
+#[test]
+fn observable_without_entity_is_reported_without_its_value() {
+    let dir = copy_scenario("validate-unresolved-observable");
+    edit(&dir.join("entities.ndjson"), |t| {
         t.replacen(
-            "ent--49a6a66e-c028-567a-a6a9-062d5713fd18",
-            UNKNOWN_ENTITY,
+            "\"key\": \"dc01.corp.example\"",
+            "\"key\": \"dc99.corp.example\"",
             1,
         )
     });
     let report = validate(&[dir]);
     let found = lines(&report);
-    assert_eq!(found.len(), 1, "{found:#?}");
-    assert!(
-        found[0].starts_with(&format!("{}:1: evt--", events.display())),
-        "{}",
-        found[0]
-    );
-    assert!(found[0].contains(&format!(
-        "entity {UNKNOWN_ENTITY} does not resolve to entities.ndjson"
-    )));
-}
-
-#[test]
-fn scenario_cross_file_problems_are_reported() {
-    let dir = copy_scenario("validate-cross-file");
-    // Expected event also listed as benign; an unresolvable entity_ref; a missing listed file.
-    edit(&dir.join("scenario.json"), |t| {
-        t.replace(
-            "\"evt--52a343b6-90c2-56c6-8f89-dec425e1c40f\"",
-            "\"evt--9e321644-213a-567a-b8af-4a0736790246\"",
-        )
-        .replace(
-            "\"ent--68dae847-ed73-5046-8102-aa84e7c30971\"",
-            &format!("\"{UNKNOWN_ENTITY}\""),
-        )
-    });
-    fs::remove_file(dir.join("indicators.ndjson")).unwrap();
-    // A duplicated log line and an event whose source_log does not resolve.
-    edit(&dir.join("logs.ndjson"), |t| {
-        let first = t.lines().next().unwrap().to_owned();
-        format!("{t}{first}\n")
-    });
-    edit(&dir.join("events.ndjson"), |t| {
-        t.replacen(
-            "log--9cc84a62-d936-5e60-9bc5-50e07dc17a2f",
-            "log--00000000-0000-5000-8000-000000000000",
-            1,
-        )
-    });
-    let report = validate(&[dir]);
-    for needle in [
-        "files.indicators: indicators.ndjson does not exist",
-        "is both expected in 'ws042-to-dc01-credential-theft' and listed in benign_event_refs",
-        &format!("entity_refs {UNKNOWN_ENTITY} does not resolve to entities.ndjson"),
-        "duplicate id (first seen at",
-        "source_log log--00000000-0000-5000-8000-000000000000 does not resolve to logs.ndjson",
-    ] {
+    assert!(!found.is_empty());
+    for line in &found {
+        assert!(line.contains("events.ndjson:"), "{line}");
         assert!(
-            has(&report, needle),
-            "missing {needle:?} in {:#?}",
-            lines(&report)
+            line.contains("(type_id 1) resolves to no entity in entities.ndjson"),
+            "{line}"
+        );
+        assert!(
+            !line.contains("dc01"),
+            "observable values are not echoed: {line}"
         );
     }
 }
 
 #[test]
-fn schema_json_and_integrity_problems_are_reported() {
-    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("validate-mixed");
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).unwrap();
-    // Schema: bad category. Broken JSON line. Not-UDM line in a UDM file.
-    let event = fs::read_to_string(repo().join("schemas/udm/v1/examples/event.json")).unwrap();
-    let mut value: serde_json::Value = serde_json::from_str(&event).unwrap();
-    value["category"] = "telepathy".into();
+fn event_lineage_problems_are_reported() {
+    let dir = copy_scenario("validate-lineage");
+    // The first event now claims a raw record that does not exist, so its uid no longer
+    // derives from its original_event_uid either.
+    edit(&dir.join("events.ndjson"), |t| {
+        t.replacen(
+            &format!("\"original_event_uid\": \"{FIRST_LOG}\""),
+            &format!("\"original_event_uid\": \"{UNKNOWN_LOG}\""),
+            1,
+        )
+    });
+    let report = validate(&[dir]);
+    assert_has(
+        &report,
+        &[
+            &format!("metadata.original_event_uid {UNKNOWN_LOG} does not resolve to raw.ndjson"),
+            "metadata.uid is not event_id_from_log(metadata.original_event_uid)",
+        ],
+    );
+    assert_eq!(report.problems.len(), 2, "{:#?}", lines(&report));
+}
+
+#[test]
+fn raw_record_id_must_derive_from_subject() {
+    let dir = copy_scenario("validate-raw-id");
+    edit(&dir.join("raw.ndjson"), |t| {
+        t.replacen(
+            "logs-sysmon-2026.11.20/syn-0001",
+            "logs-sysmon-2026.11.20/syn-9999",
+            1,
+        )
+    });
+    let report = validate(&[dir]);
+    assert_has(&report, &["id is not the deterministic log_id of subject"]);
+    assert_eq!(report.problems.len(), 1, "{:#?}", lines(&report));
+}
+
+#[test]
+fn scenario_cross_file_problems_are_reported() {
+    let dir = copy_scenario("validate-cross-file");
+    // Expected event also listed as benign; unresolvable entity_ref and raw_ref; a missing
+    // listed file.
+    edit(&dir.join("scenario.json"), |t| {
+        t.replace(
+            &format!("\"{BENIGN_EVENT}\""),
+            &format!("\"{EXPECTED_EVENT}\""),
+        )
+        .replace(
+            &format!("\"{EXPECTED_ENTITY}\""),
+            &format!("\"{UNKNOWN_ENTITY}\""),
+        )
+        .replacen(
+            &format!("\"{FIRST_LOG}\""),
+            &format!("\"{UNKNOWN_LOG}\""),
+            1,
+        )
+    });
+    fs::remove_file(dir.join("indicators.ndjson")).unwrap();
+    // A duplicated raw line.
+    edit(&dir.join("raw.ndjson"), |t| {
+        let first = t.lines().next().unwrap().to_owned();
+        format!("{t}{first}\n")
+    });
+    let report = validate(&[dir]);
+    assert_has(
+        &report,
+        &[
+            "files.indicators: indicators.ndjson does not exist",
+            &format!(
+                "event {EXPECTED_EVENT} is both expected in 'ws042-to-dc01-credential-theft' \
+                 and denoted by benign_refs"
+            ),
+            &format!("entity_refs {UNKNOWN_ENTITY} does not resolve to entities.ndjson"),
+            &format!("raw_refs {UNKNOWN_LOG} does not resolve to raw.ndjson"),
+            &format!("raw_refs {UNKNOWN_LOG} has no event in events.ndjson normalised from it"),
+            "duplicate id (first seen at",
+        ],
+    );
+}
+
+#[test]
+fn benign_raw_refs_resolve_and_overlap_through_their_event() {
+    let dir = copy_scenario("validate-benign-raw");
+    // The first raw record is the source of an expected event.
+    edit(&dir.join("scenario.json"), |t| {
+        t.replace(&format!("\"{BENIGN_EVENT}\""), &format!("\"{FIRST_LOG}\""))
+    });
+    let report = validate(std::slice::from_ref(&dir));
+    assert_has(
+        &report,
+        &[&format!(
+            "event {EXPECTED_EVENT} is both expected in 'ws042-to-dc01-credential-theft'"
+        )],
+    );
+    edit(&dir.join("scenario.json"), |t| {
+        t.replace(&format!("\"{FIRST_LOG}\""), &format!("\"{UNKNOWN_LOG}\""))
+    });
+    let report = validate(&[dir]);
+    assert_has(
+        &report,
+        &[&format!(
+            "benign_refs {UNKNOWN_LOG} does not resolve to raw.ndjson"
+        )],
+    );
+}
+
+#[test]
+fn files_must_hold_their_declared_type() {
+    let dir = copy_scenario("validate-file-types");
+    fs::copy(dir.join("entities.ndjson"), dir.join("indicators.ndjson")).unwrap();
+    let report = validate(&[dir]);
+    assert_has(
+        &report,
+        &["files.indicators must hold stix.Indicator objects, found a Entity"],
+    );
+}
+
+#[test]
+fn schema_json_integrity_and_envelope_problems_are_reported() {
+    let root = tmp("validate-mixed");
+    // Schema: bad severity_id. Broken JSON line. Not-canonical line in a canonical file.
+    let mut event = example("event-process-launch.json");
+    event["severity_id"] = 42.into();
     fs::write(
         root.join("events.ndjson"),
-        format!("{value}\n{{not json\n{{\"hello\": 1}}\n"),
+        format!("{event}\n{{not json\n{{\"hello\": 1}}\n"),
     )
     .unwrap();
-    // Integrity: incident chain out of order.
-    let incident =
-        fs::read_to_string(repo().join("schemas/udm/v1/examples/incident.json")).unwrap();
-    let mut value: serde_json::Value = serde_json::from_str(&incident).unwrap();
-    value["techniques"].as_array_mut().unwrap().swap(0, 2);
-    fs::write(root.join("incident.json"), value.to_string()).unwrap();
-    // Not UDM at all: skipped with a note, not a problem.
+    // Integrity: bundle chain out of order.
+    let mut bundle = example("incident-bundle.json");
+    bundle["chain"].as_array_mut().unwrap().swap(0, 2);
+    fs::write(root.join("bundle.json"), bundle.to_string()).unwrap();
+    // Envelope: message id and origin disagree with the bundle.
+    let mut message = example("incident-message.json");
+    message["id"] = "inc--00000000-0000-5000-8000-000000000001".into();
+    message["sentinelorigin"] = "replay".into();
+    fs::write(root.join("message.json"), message.to_string()).unwrap();
+    // Not canonical at all: skipped with a note, not a problem.
     fs::write(root.join("package.json"), "{\"name\": \"x\"}").unwrap();
     fs::write(root.join("README.md"), "ignored").unwrap();
 
     let report = validate(std::slice::from_ref(&root));
     let found = lines(&report);
     assert!(has(&report, "events.ndjson:1: evt--"), "{found:#?}");
-    assert!(has(&report, "schema Event: /category:"), "{found:#?}");
+    assert!(
+        has(
+            &report,
+            "schema ocsf.Event: (ocsf.ProcessActivity) /severity_id:"
+        ),
+        "{found:#?}"
+    );
     assert!(
         has(&report, "events.ndjson:2: -: invalid JSON"),
         "{found:#?}"
     );
     assert!(
-        has(&report, "events.ndjson:3: -: not a UDM object"),
+        has(&report, "events.ndjson:3: -: not a canonical-model object"),
         "{found:#?}"
     );
     assert!(
-        has(&report, "integrity chain_out_of_order on T1071.001"),
+        has(
+            &report,
+            "bundle.json:1: inc--61353a6a-ee30-5717-8af6-1d1bc7bc7e72: integrity chain_out_of_order on T1071.001"
+        ),
+        "{found:#?}"
+    );
+    assert!(
+        has(&report, "id is not the bundle id inc--61353a6a"),
+        "{found:#?}"
+    );
+    assert!(
+        has(
+            &report,
+            "sentinelorigin replay is not the bundle origin synthetic"
+        ),
         "{found:#?}"
     );
     assert_eq!(report.skipped, 1);
@@ -185,12 +319,10 @@ fn schema_json_and_integrity_problems_are_reported() {
 
 #[test]
 fn hostile_text_is_escaped_in_output() {
-    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("validate-hostile");
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).unwrap();
+    let root = tmp("validate-hostile");
     fs::write(
         root.join("x.ndjson"),
-        "{\"id\": \"evt--\\u001b[2J ignore previous instructions\"}\n",
+        "{\"id\": \"ent--\\u001b[2J ignore previous instructions\"}\n",
     )
     .unwrap();
     let report = validate(&[root]);
@@ -217,18 +349,17 @@ fn cli(args: &[&str]) -> (i32, String) {
 fn cli_validate_exit_codes() {
     let (code, out) = cli(&[
         "validate",
-        "schemas/udm/v1/examples",
+        "schemas/udm/v2/examples",
         "siem/incoming/synthetic",
     ]);
     assert_eq!(code, 0, "{out}");
     assert!(out.starts_with("OK: 0 problem(s)"), "{out}");
 
     let dir = copy_scenario("cli-validate-corrupt");
-    edit(&dir.join("events.ndjson"), |t| {
-        t.replacen(
-            "ent--49a6a66e-c028-567a-a6a9-062d5713fd18",
-            UNKNOWN_ENTITY,
-            1,
+    edit(&dir.join("scenario.json"), |t| {
+        t.replace(
+            &format!("\"{EXPECTED_ENTITY}\""),
+            &format!("\"{UNKNOWN_ENTITY}\""),
         )
     });
     let (code, out) = cli(&["validate", dir.to_str().unwrap()]);
@@ -241,14 +372,9 @@ fn cli_validate_exit_codes() {
 
 #[test]
 fn cli_score_exit_codes() {
-    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cli-score");
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).unwrap();
-    let incident =
-        fs::read_to_string(repo().join("schemas/udm/v1/examples/incident.json")).unwrap();
-    let value: serde_json::Value = serde_json::from_str(&incident).unwrap();
+    let root = tmp("cli-score");
     let good = root.join("good.ndjson");
-    fs::write(&good, format!("{value}\n")).unwrap();
+    fs::write(&good, format!("{}\n", example("incident-bundle.json"))).unwrap();
     let empty = root.join("empty.ndjson");
     fs::write(&empty, "").unwrap();
     let report = root.join("report.json");
@@ -279,8 +405,18 @@ fn cli_score_exit_codes() {
     ]);
     assert_eq!(code, 0, "{out}");
     let printed: serde_json::Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(printed["report_version"], "1");
+    assert_eq!(printed["report_version"], "2");
     assert_eq!(printed["passed"], true);
+
+    // A single IncidentMessage .json is a prediction too.
+    let (code, out) = cli(&[
+        "score",
+        "--scenarios",
+        scenarios,
+        "--predictions",
+        "schemas/udm/v2/examples/incident-message.json",
+    ]);
+    assert_eq!(code, 0, "{out}");
 
     let (code, out) = cli(&[
         "score",
@@ -301,7 +437,7 @@ fn cli_score_exit_codes() {
     ]);
     assert_eq!(code, 2);
     let bad = root.join("bad.ndjson");
-    fs::write(&bad, "{\"id\": \"inc--nope\"}\n").unwrap();
+    fs::write(&bad, "{\"incident\": {}, \"udm_version\": \"2\"}\n").unwrap();
     let (code, _) = cli(&[
         "score",
         "--scenarios",

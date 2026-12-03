@@ -1,16 +1,21 @@
 //! `sentinel-eval validate`: schema, integrity and scenario referential checks.
 //!
-//! Each object's type is inferred from its `id` prefix. Schema-valid objects are also
-//! parsed into the Rust UDM types (a disagreement means the mirror drifted from the schema),
-//! and incidents go through [`check_integrity`]. A directory holding a `scenario.json` whose
-//! `name` matches the directory is a scenario directory and gets cross-file checks.
+//! Each object's type comes from the schema's dispatch rule ([`ObjectKind::of`]). Schema-valid
+//! objects are also parsed into the Rust types (a disagreement means the mirror drifted from
+//! the schema). Deterministic IDs are re-derived (a `RawRecord` from its `subject`, an event
+//! from its `metadata.original_event_uid`). Bundles, and the bundle inside an
+//! `IncidentMessage`, go through [`check_integrity`]. A directory holding a `scenario.json`
+//! whose `name` matches the directory is a scenario directory and gets cross-file checks.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use sentinel_core::udm::{EventId, IdKind, Scenario, check_integrity, ids};
+use sentinel_core::udm::{
+    BenignRef, EventId, IncidentMessage, IntegrityViolation, ObjectKind, OcsfEvent, RawRecord,
+    Scenario, check_integrity, ids,
+};
 
 use crate::load::{self, Format, Obj, id_of, kind_of, read_lines};
 use crate::text::sanitise;
@@ -106,7 +111,7 @@ pub fn validate_paths(paths: &[PathBuf], schema: &UdmSchema) -> Result<ValidateR
     let by_file = index_by_file(&objects);
     for located in &objects {
         if let Obj::Scenario(scenario) = &located.obj {
-            check_scenario(located, scenario, &objects, &by_file, &mut report);
+            check_scenario(located, scenario, &by_file, &mut report);
         }
     }
     Ok(report)
@@ -205,7 +210,7 @@ fn validate_file(
     if !any_udm && !any_broken {
         report.skipped += 1;
         report.notes.push(format!(
-            "{}: skipped (not UDM: no object has an `id` with a known prefix)",
+            "{}: skipped (no object matches the schema's dispatch rule)",
             path.display()
         ));
         return Ok(());
@@ -225,19 +230,20 @@ fn validate_file(
                 path,
                 l.line,
                 id.as_deref(),
-                "not a UDM object (no `id` with a known prefix)",
+                "not a canonical-model object (matches no type in the schema's dispatch rule)",
             ));
             continue;
         };
         report.objects += 1;
-        let errors = schema.errors(kind.object_type(), &value);
+        let def = kind.schema_def();
+        let errors = schema.errors(def, &value);
         if !errors.is_empty() {
             for error in errors {
                 report.problems.push(problem(
                     path,
                     l.line,
                     id.as_deref(),
-                    format!("schema {}: {error}", kind.object_type()),
+                    format!("schema {def}: {error}"),
                 ));
             }
             continue;
@@ -247,18 +253,13 @@ fn validate_file(
                 path,
                 l.line,
                 id.as_deref(),
-                format!(
-                    "schema-valid {} rejected by the Rust UDM types (mirror drift): {e}",
-                    kind.object_type()
-                ),
+                format!("schema-valid {def} rejected by the Rust types (mirror drift): {e}"),
             )),
             Ok(obj) => {
-                if let Obj::Incident(incident) = &obj {
-                    for v in check_integrity(incident) {
-                        report
-                            .problems
-                            .push(problem(path, l.line, id.as_deref(), v.as_reason()));
-                    }
+                for message in object_problems(&obj) {
+                    report
+                        .problems
+                        .push(problem(path, l.line, id.as_deref(), message));
                 }
                 objects.push(Located {
                     path: path.clone(),
@@ -270,6 +271,77 @@ fn validate_file(
         }
     }
     Ok(())
+}
+
+/// Checks on one parsed object: deterministic IDs and bundle integrity.
+fn object_problems(obj: &Obj) -> Vec<String> {
+    match obj {
+        Obj::Raw(raw) => raw_record_problems(raw),
+        Obj::Event(event) => event_problems(event),
+        Obj::Bundle(bundle) => check_integrity(bundle)
+            .iter()
+            .map(IntegrityViolation::as_reason)
+            .collect(),
+        Obj::Message(message) => message_problems(message),
+        Obj::DetectionFinding(_)
+        | Obj::IncidentFinding(_)
+        | Obj::Indicator(_)
+        | Obj::Entity(_)
+        | Obj::Analysis(_)
+        | Obj::Scenario(_) => Vec::new(),
+    }
+}
+
+/// A `RawRecord`'s `id` is `log_id(index, document id)` of its `subject` (ADR 0006).
+fn raw_record_problems(raw: &RawRecord) -> Vec<String> {
+    match raw.subject.split_once('/') {
+        None => vec!["subject is not <index>/<document id>".to_owned()],
+        Some((index, document)) => {
+            let expected = ids::log_id(index, document);
+            if expected == raw.id {
+                Vec::new()
+            } else {
+                vec![format!(
+                    "id is not the deterministic log_id of subject ({expected})"
+                )]
+            }
+        }
+    }
+}
+
+/// An event normalised from a raw record has `metadata.uid` = `event_id_from_log` of
+/// `metadata.original_event_uid` (ADR 0003): that is how `raw_refs` resolve to events.
+fn event_problems(event: &OcsfEvent) -> Vec<String> {
+    let metadata = &event.base().metadata;
+    match &metadata.original_event_uid {
+        Some(log) if ids::event_id_from_log(log) != metadata.uid => vec![format!(
+            "metadata.uid is not event_id_from_log(metadata.original_event_uid) ({})",
+            ids::event_id_from_log(log)
+        )],
+        _ => Vec::new(),
+    }
+}
+
+/// The message envelope agrees with its bundle, and the bundle is closed under reference.
+fn message_problems(message: &IncidentMessage) -> Vec<String> {
+    let bundle = &message.data;
+    let mut out = Vec::new();
+    if message.id != bundle.id {
+        out.push(format!("id is not the bundle id {}", bundle.id));
+    }
+    if message.sentinelorigin != bundle.origin {
+        out.push(format!(
+            "sentinelorigin {} is not the bundle origin {}",
+            message.sentinelorigin.as_str(),
+            bundle.origin.as_str()
+        ));
+    }
+    out.extend(
+        check_integrity(bundle)
+            .iter()
+            .map(IntegrityViolation::as_reason),
+    );
+    out
 }
 
 fn index_by_file(objects: &[Located]) -> HashMap<&Path, Vec<&Located>> {
@@ -304,17 +376,91 @@ impl Listed<'_> {
     }
 }
 
-#[allow(clippy::too_many_lines)] // one linear pass over the scenario's cross-file rules
+/// The scenario's four listed files, resolved to the objects validated from them.
+struct ScenarioFiles<'a> {
+    raw: Listed<'a>,
+    events: Listed<'a>,
+    entities: Listed<'a>,
+    indicators: Listed<'a>,
+}
+
+fn listed_files<'a>(
+    at: &Located,
+    scenario: &Scenario,
+    by_file: &HashMap<&Path, Vec<&'a Located>>,
+    problems: &mut Vec<Problem>,
+) -> ScenarioFiles<'a> {
+    let sid = Some(scenario.id.as_str());
+    let dir = at.path.parent().unwrap_or(Path::new("."));
+    let files = &scenario.files;
+    let mut resolve = |key: &str, rel: Option<&String>, expected: ObjectKind| {
+        let mut entry = Listed::default();
+        let Some(rel) = rel else {
+            return entry;
+        };
+        entry.rel.clone_from(rel);
+        entry.present = true;
+        if !load::is_contained(rel) {
+            problems.push(problem(
+                &at.path,
+                at.line,
+                sid,
+                format!("files.{key}: {rel} must be a relative path inside the scenario directory"),
+            ));
+        } else if let Ok(canon) = fs::canonicalize(dir.join(rel)) {
+            if Format::of(&canon).is_none() {
+                problems.push(problem(
+                    &at.path,
+                    at.line,
+                    sid,
+                    format!("files.{key}: {rel} is not a .json or .ndjson file"),
+                ));
+            }
+            for o in by_file.get(canon.as_path()).into_iter().flatten() {
+                if o.obj.kind() == expected {
+                    entry.objects.push(o);
+                } else {
+                    problems.push(problem(
+                        &o.path,
+                        o.line,
+                        Some(o.obj.id()),
+                        format!(
+                            "files.{key} must hold {} objects, found a {}",
+                            expected.schema_def(),
+                            o.obj.kind().schema_def()
+                        ),
+                    ));
+                }
+            }
+        } else {
+            problems.push(problem(
+                &at.path,
+                at.line,
+                sid,
+                format!("files.{key}: {rel} does not exist"),
+            ));
+        }
+        entry
+    };
+    ScenarioFiles {
+        raw: resolve("raw", files.raw.as_ref(), ObjectKind::RawRecord),
+        events: resolve("events", files.events.as_ref(), ObjectKind::Event),
+        entities: resolve("entities", files.entities.as_ref(), ObjectKind::Entity),
+        indicators: resolve(
+            "indicators",
+            files.indicators.as_ref(),
+            ObjectKind::Indicator,
+        ),
+    }
+}
+
 fn check_scenario(
     at: &Located,
     scenario: &Scenario,
-    objects: &[Located],
     by_file: &HashMap<&Path, Vec<&Located>>,
     report: &mut ValidateReport,
 ) {
-    let sid = Some(scenario.id.as_str());
     let dir = at.path.parent().unwrap_or(Path::new("."));
-    let canon_dir = at.canon.parent().unwrap_or(Path::new("."));
     if dir
         .file_name()
         .is_none_or(|n| n.to_string_lossy() != scenario.name.as_str())
@@ -328,68 +474,30 @@ fn check_scenario(
     }
     report.scenarios += 1;
     let mut problems = Vec::new();
-    let at_scenario = |message: String| problem(&at.path, at.line, sid, message);
+    let files = listed_files(at, scenario, by_file, &mut problems);
+    duplicate_ids(at, scenario, &files, &mut problems);
+    event_references(&files, &mut problems);
+    ground_truth(at, scenario, &files, &mut problems);
+    report.problems.extend(problems);
+}
 
-    let files = &scenario.files;
-    let mut listed: HashMap<&str, Listed<'_>> = HashMap::new();
-    for (key, rel, expected) in [
-        ("logs", &files.logs, IdKind::Log),
-        ("events", &files.events, IdKind::Event),
-        ("entities", &files.entities, IdKind::Entity),
-        ("indicators", &files.indicators, IdKind::Indicator),
-    ] {
-        let mut entry = Listed::default();
-        if let Some(rel) = rel {
-            entry.rel.clone_from(rel);
-            entry.present = true;
-            if !load::is_contained(rel) {
-                problems.push(at_scenario(format!(
-                    "files.{key}: {rel} must be a relative path inside the scenario directory"
-                )));
-            } else if let Ok(canon) = fs::canonicalize(dir.join(rel)) {
-                if Format::of(&canon).is_none() {
-                    problems.push(at_scenario(format!(
-                        "files.{key}: {rel} is not a .json or .ndjson file"
-                    )));
-                }
-                for o in by_file.get(canon.as_path()).into_iter().flatten() {
-                    if o.obj.kind() == expected {
-                        entry.objects.push(o);
-                    } else {
-                        problems.push(problem(
-                            &o.path,
-                            o.line,
-                            Some(o.obj.id()),
-                            format!(
-                                "files.{key} must hold {} objects, found a {}",
-                                expected.object_type(),
-                                o.obj.kind().object_type()
-                            ),
-                        ));
-                    }
-                }
-            } else {
-                problems.push(at_scenario(format!("files.{key}: {rel} does not exist")));
-            }
-        }
-        listed.insert(key, entry);
-    }
-    let get = |key: &str| listed.get(key);
-    let (Some(logs), Some(events), Some(entities), Some(indicators)) = (
-        get("logs"),
-        get("events"),
-        get("entities"),
-        get("indicators"),
-    ) else {
-        return;
-    };
-
-    // No duplicate IDs across the scenario and its files.
+/// No ID appears twice across the scenario and its files.
+fn duplicate_ids(
+    at: &Located,
+    scenario: &Scenario,
+    files: &ScenarioFiles<'_>,
+    problems: &mut Vec<Problem>,
+) {
     let mut first: HashMap<&str, &Located> = HashMap::new();
     first.insert(scenario.id.as_str(), at);
-    for o in [logs, events, entities, indicators]
-        .into_iter()
-        .flat_map(|l| l.objects.iter().copied())
+    for o in [
+        &files.raw,
+        &files.events,
+        &files.entities,
+        &files.indicators,
+    ]
+    .into_iter()
+    .flat_map(|l| l.objects.iter().copied())
     {
         if let Some(prev) = first.get(o.obj.id()) {
             problems.push(problem(
@@ -406,175 +514,121 @@ fn check_scenario(
             first.insert(o.obj.id(), o);
         }
     }
+}
 
-    let log_ids = logs.ids();
-    let event_ids = events.ids();
-    let entity_ids = entities.ids();
-    let indicator_ids = indicators.ids();
-
-    // Event links and lineage resolve inside the scenario.
-    let mut events_by_log: HashMap<&str, Vec<&EventId>> = HashMap::new();
-    for o in &events.objects {
-        let Obj::Event(event) = &o.obj else { continue };
-        let mut reported = HashSet::new();
-        for link in &event.entities {
-            let r = link.entity.as_str();
-            if !entity_ids.contains(r) && reported.insert(r) {
-                problems.push(problem(
-                    &o.path,
-                    o.line,
-                    Some(event.id.as_str()),
-                    format!(
-                        "entity {r} does not resolve to {}",
-                        entities.describe("entities")
-                    ),
-                ));
-            }
-        }
-        if let Some(log) = &event.source_log {
-            events_by_log
-                .entry(log.as_str())
-                .or_default()
-                .push(&event.id);
-            if logs.present && !log_ids.contains(log.as_str()) {
-                problems.push(problem(
-                    &o.path,
-                    o.line,
-                    Some(event.id.as_str()),
-                    format!("source_log {log} does not resolve to {}", logs.rel),
-                ));
-            }
-        }
-    }
-
-    // Ground truth resolves, and expected and benign events do not overlap.
-    let benign: HashSet<&str> = scenario
-        .benign_event_refs
+/// Each event's lineage resolves to a raw record, and each observable to an entity.
+fn event_references(files: &ScenarioFiles<'_>, problems: &mut Vec<Problem>) {
+    let raw_ids = files.raw.ids();
+    let entity_keys: HashSet<(i64, &str)> = files
+        .entities
+        .objects
         .iter()
-        .map(EventId::as_str)
+        .filter_map(|o| match &o.obj {
+            Obj::Entity(e) => Some((e.observable_type_id, e.key.as_str())),
+            _ => None,
+        })
         .collect();
-    for r in &scenario.benign_event_refs {
-        if !event_ids.contains(r.as_str()) {
-            problems.push(at_scenario(format!(
-                "benign_event_refs {r} does not resolve to {}",
-                events.describe("events")
+    for o in &files.events.objects {
+        let Obj::Event(event) = &o.obj else { continue };
+        let base = event.base();
+        let at = |message: String| problem(&o.path, o.line, Some(o.obj.id()), message);
+        if let Some(log) = &base.metadata.original_event_uid
+            && !raw_ids.contains(log.as_str())
+        {
+            problems.push(at(format!(
+                "metadata.original_event_uid {log} does not resolve to {}",
+                files.raw.describe("raw")
             )));
         }
-    }
-    for expected in &scenario.expected_incidents {
-        let label = &expected.label;
-        let mut expected_events: Vec<String> = Vec::new();
-        for r in expected.event_refs.iter().flatten() {
-            expected_events.push(r.to_string());
-            if !event_ids.contains(r.as_str()) {
-                problems.push(at_scenario(format!(
-                    "expected incident '{label}': event_refs {r} does not resolve to {}",
-                    events.describe("events")
+        // The value is event content: name the observable's position and type, never its
+        // value (as integrity's event_entity_unresolved does).
+        let mut seen = HashSet::new();
+        for (index, observable) in base.observables.iter().enumerate() {
+            let key = (observable.type_id, observable.value.as_str());
+            if seen.insert(key) && !entity_keys.contains(&key) {
+                problems.push(at(format!(
+                    "observables[{index}] (type_id {}) resolves to no entity in {}",
+                    observable.type_id,
+                    files.entities.describe("entities")
                 )));
             }
         }
-        for r in expected.log_refs.iter().flatten() {
-            if !log_ids.contains(r.as_str()) {
-                problems.push(at_scenario(format!(
-                    "expected incident '{label}': log_refs {r} does not resolve to {}",
-                    logs.describe("logs")
-                )));
+    }
+}
+
+/// Expected incidents and benign references resolve, and expected and benign events do not
+/// overlap.
+fn ground_truth(
+    at: &Located,
+    scenario: &Scenario,
+    files: &ScenarioFiles<'_>,
+    problems: &mut Vec<Problem>,
+) {
+    let sid = Some(scenario.id.as_str());
+    let mut at_scenario = |message: String| problems.push(problem(&at.path, at.line, sid, message));
+    let raw_ids = files.raw.ids();
+    let event_ids = files.events.ids();
+    let entity_ids = files.entities.ids();
+
+    let mut benign: HashSet<EventId> = HashSet::new();
+    for r in &scenario.benign_refs {
+        let (resolves, listed, key) = match r {
+            BenignRef::Event(id) => (event_ids.contains(id.as_str()), &files.events, "events"),
+            BenignRef::Raw(id) => (raw_ids.contains(id.as_str()), &files.raw, "raw"),
+        };
+        if !resolves {
+            at_scenario(format!(
+                "benign_refs {r} does not resolve to {}",
+                listed.describe(key)
+            ));
+        }
+        benign.insert(r.event_id());
+    }
+
+    for expected in &scenario.expected_incidents {
+        let label = &expected.label;
+        let mut expected_events: Vec<EventId> = Vec::new();
+        for r in expected.event_refs.iter().flatten() {
+            expected_events.push(r.clone());
+            if !event_ids.contains(r.as_str()) {
+                at_scenario(format!(
+                    "expected incident '{label}': event_refs {r} does not resolve to {}",
+                    files.events.describe("events")
+                ));
             }
-            if events.present {
-                match events_by_log.get(r.as_str()) {
-                    Some(evts) => expected_events.extend(evts.iter().map(ToString::to_string)),
-                    None => problems.push(at_scenario(format!(
-                        "expected incident '{label}': log_refs {r} has no event in {} with that source_log",
-                        events.rel
-                    ))),
-                }
-            } else {
-                expected_events.push(ids::event_id_from_log(r).to_string());
+        }
+        for r in expected.raw_refs.iter().flatten() {
+            if !raw_ids.contains(r.as_str()) {
+                at_scenario(format!(
+                    "expected incident '{label}': raw_refs {r} does not resolve to {}",
+                    files.raw.describe("raw")
+                ));
             }
+            let event = ids::event_id_from_log(r);
+            if files.events.present && !event_ids.contains(event.as_str()) {
+                at_scenario(format!(
+                    "expected incident '{label}': raw_refs {r} has no event in {} normalised \
+                     from it ({event})",
+                    files.events.rel
+                ));
+            }
+            expected_events.push(event);
         }
         for r in expected.entity_refs.iter().flatten() {
             if !entity_ids.contains(r.as_str()) {
-                problems.push(at_scenario(format!(
+                at_scenario(format!(
                     "expected incident '{label}': entity_refs {r} does not resolve to {}",
-                    entities.describe("entities")
-                )));
+                    files.entities.describe("entities")
+                ));
             }
         }
         let mut reported = HashSet::new();
         for e in &expected_events {
-            if benign.contains(e.as_str()) && reported.insert(e.clone()) {
-                problems.push(at_scenario(format!(
-                    "event {e} is both expected in '{label}' and listed in benign_event_refs"
-                )));
-            }
-        }
-    }
-
-    // Incidents stored in the scenario directory: finding and indicator refs resolve.
-    let dir_findings: HashSet<&str> = objects
-        .iter()
-        .filter(|o| o.canon.starts_with(canon_dir))
-        .filter(|o| matches!(o.obj, Obj::Finding(_)))
-        .map(|o| o.obj.id())
-        .collect();
-    for o in objects.iter().filter(|o| o.canon.starts_with(canon_dir)) {
-        let Obj::Incident(incident) = &o.obj else {
-            continue;
-        };
-        let findings: HashSet<&str> = incident
-            .findings
-            .iter()
-            .map(|f| f.id.as_str())
-            .chain(dir_findings.iter().copied())
-            .collect();
-        let intel: HashSet<&str> = incident
-            .indicators
-            .iter()
-            .map(|i| i.id.as_str())
-            .chain(indicator_ids.iter().copied())
-            .collect();
-        let finding_refs = incident
-            .techniques
-            .iter()
-            .flat_map(|s| {
-                s.finding_refs
-                    .iter()
-                    .map(sentinel_core::udm::FindingId::as_str)
-            })
-            .chain(
-                incident
-                    .analysis
-                    .iter()
-                    .flatten()
-                    .flat_map(|a| a.claims.iter())
-                    .flat_map(|c| {
-                        c.evidence_refs
-                            .iter()
-                            .map(sentinel_core::udm::EvidenceRef::as_str)
-                    })
-                    .filter(|r| IdKind::of(r) == Some(IdKind::Finding)),
-            );
-        let intel_refs = incident.findings.iter().flat_map(|f| {
-            f.intel_refs
-                .iter()
-                .flatten()
-                .map(sentinel_core::udm::IndicatorId::as_str)
-        });
-        let mut reported = HashSet::new();
-        for (r, pool, what) in finding_refs
-            .map(|r| (r, &findings, "finding"))
-            .chain(intel_refs.map(|r| (r, &intel, "indicator")))
-        {
-            if !pool.contains(r) && reported.insert(r) {
-                problems.push(problem(
-                    &o.path,
-                    o.line,
-                    Some(incident.id.as_str()),
-                    format!("{what} {r} does not resolve in the incident or the scenario"),
+            if benign.contains(e) && reported.insert(e) {
+                at_scenario(format!(
+                    "event {e} is both expected in '{label}' and denoted by benign_refs"
                 ));
             }
         }
     }
-
-    report.problems.extend(problems);
 }

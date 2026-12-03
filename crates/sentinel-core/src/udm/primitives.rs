@@ -1,4 +1,4 @@
-//! Small value types shared by every UDM object.
+//! Small value types shared by every canonical-model object.
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -9,7 +9,7 @@ use serde::de::{self, Unexpected};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Number, Value};
 
-use super::UDM_VERSION;
+use super::{OCSF_VERSION, UDM_VERSION};
 use crate::Severity;
 
 /// The `udm_version` field. Only [`UDM_VERSION`] deserialises.
@@ -30,7 +30,7 @@ impl<'de> Deserialize<'de> for UdmVersion {
         } else {
             Err(de::Error::invalid_value(
                 Unexpected::Str(&version),
-                &"udm_version \"1\"",
+                &"udm_version \"2\"",
             ))
         }
     }
@@ -260,32 +260,443 @@ pub struct Producer {
     pub version: String,
 }
 
-/// A severity that may cross the wire: `high` or `critical`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ForwardedSeverity {
-    High,
-    Critical,
-}
+impl Origin {
+    /// The wire name, e.g. `synthetic`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Synthetic => "synthetic",
+            Self::Production => "production",
+            Self::Replay => "replay",
+        }
+    }
 
-impl From<ForwardedSeverity> for Severity {
-    fn from(severity: ForwardedSeverity) -> Self {
-        match severity {
-            ForwardedSeverity::High => Self::High,
-            ForwardedSeverity::Critical => Self::Critical,
+    /// The `origin:<value>` label carried in OCSF `metadata.labels` and STIX `labels`.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Synthetic => "origin:synthetic",
+            Self::Production => "origin:production",
+            Self::Replay => "origin:replay",
         }
     }
 }
 
-impl TryFrom<Severity> for ForwardedSeverity {
-    type Error = Severity;
+/// Prefix of every origin label (`origin:<value>`).
+pub const ORIGIN_LABEL_PREFIX: &str = "origin:";
 
-    fn try_from(severity: Severity) -> Result<Self, Self::Error> {
-        match severity {
-            Severity::High => Ok(Self::High),
-            Severity::Critical => Ok(Self::Critical),
-            other @ (Severity::Informational | Severity::Low | Severity::Medium) => Err(other),
+/// The OCSF `metadata.version`. Only [`OCSF_VERSION`] deserialises.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct OcsfVersion;
+
+impl Serialize for OcsfVersion {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(OCSF_VERSION)
+    }
+}
+
+impl<'de> Deserialize<'de> for OcsfVersion {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let version = String::deserialize(deserializer)?;
+        if version == OCSF_VERSION {
+            Ok(Self)
+        } else {
+            Err(de::Error::invalid_value(
+                Unexpected::Str(&version),
+                &"OCSF version \"1.10.0\"",
+            ))
         }
+    }
+}
+
+/// An integer that must equal `N`: OCSF `class_uid` and `category_uid` of a fixed class.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct ConstInt<const N: u32>;
+
+impl<const N: u32> ConstInt<N> {
+    pub const VALUE: u32 = N;
+}
+
+impl<const N: u32> fmt::Debug for ConstInt<N> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{N}")
+    }
+}
+
+impl<const N: u32> Serialize for ConstInt<N> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u32(N)
+    }
+}
+
+impl<'de, const N: u32> Deserialize<'de> for ConstInt<N> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = u64::deserialize(deserializer)?;
+        if value == u64::from(N) {
+            Ok(Self)
+        } else {
+            Err(de::Error::invalid_value(
+                Unexpected::Unsigned(value),
+                &ExpectedConst(N),
+            ))
+        }
+    }
+}
+
+struct ExpectedConst(u32);
+
+impl de::Expected for ExpectedConst {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the constant {}", self.0)
+    }
+}
+
+/// OCSF `severity_id`.
+///
+/// `0` Unknown and `99` Other carry no order; [`SeverityId::rank`] treats them as the lowest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "u8", into = "u8")]
+pub enum SeverityId {
+    Unknown,
+    Informational,
+    Low,
+    Medium,
+    High,
+    Critical,
+    Fatal,
+    Other,
+}
+
+/// Not an OCSF `severity_id` (0–6 or 99).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("severity_id must be 0-6 or 99")]
+pub struct SeverityIdError;
+
+impl SeverityId {
+    pub const ALL: [Self; 8] = [
+        Self::Unknown,
+        Self::Informational,
+        Self::Low,
+        Self::Medium,
+        Self::High,
+        Self::Critical,
+        Self::Fatal,
+        Self::Other,
+    ];
+
+    /// The OCSF integer.
+    #[must_use]
+    pub const fn id(self) -> u8 {
+        match self {
+            Self::Unknown => 0,
+            Self::Informational => 1,
+            Self::Low => 2,
+            Self::Medium => 3,
+            Self::High => 4,
+            Self::Critical => 5,
+            Self::Fatal => 6,
+            Self::Other => 99,
+        }
+    }
+
+    /// The OCSF caption, e.g. `Critical`.
+    #[must_use]
+    pub const fn caption(self) -> &'static str {
+        match self {
+            Self::Unknown => "Unknown",
+            Self::Informational => "Informational",
+            Self::Low => "Low",
+            Self::Medium => "Medium",
+            Self::High => "High",
+            Self::Critical => "Critical",
+            Self::Fatal => "Fatal",
+            Self::Other => "Other",
+        }
+    }
+
+    /// Order for monotonicity checks (invariant 5): Unknown and Other rank 0, then 1–6.
+    #[must_use]
+    pub const fn rank(self) -> u8 {
+        match self {
+            Self::Unknown | Self::Other => 0,
+            other => other.id(),
+        }
+    }
+
+    /// Whether an incident at this severity is published to OpenCTI (High or Critical).
+    #[must_use]
+    pub const fn is_forwarded(self) -> bool {
+        matches!(self, Self::High | Self::Critical)
+    }
+
+    /// The triage scale equivalent, for the five levels Sentinel assigns.
+    #[must_use]
+    pub const fn severity(self) -> Option<Severity> {
+        match self {
+            Self::Informational => Some(Severity::Informational),
+            Self::Low => Some(Severity::Low),
+            Self::Medium => Some(Severity::Medium),
+            Self::High => Some(Severity::High),
+            Self::Critical => Some(Severity::Critical),
+            Self::Unknown | Self::Fatal | Self::Other => None,
+        }
+    }
+}
+
+impl TryFrom<u8> for SeverityId {
+    type Error = SeverityIdError;
+
+    fn try_from(id: u8) -> Result<Self, Self::Error> {
+        Self::ALL
+            .into_iter()
+            .find(|s| s.id() == id)
+            .ok_or(SeverityIdError)
+    }
+}
+
+impl From<SeverityId> for u8 {
+    fn from(severity: SeverityId) -> Self {
+        severity.id()
+    }
+}
+
+impl From<Severity> for SeverityId {
+    fn from(severity: Severity) -> Self {
+        match severity {
+            Severity::Informational => Self::Informational,
+            Severity::Low => Self::Low,
+            Severity::Medium => Self::Medium,
+            Severity::High => Self::High,
+            Severity::Critical => Self::Critical,
+        }
+    }
+}
+
+impl fmt::Display for SeverityId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} ({})", self.id(), self.caption())
+    }
+}
+
+/// A severity that may be forwarded to OpenCTI: High (4) or Critical (5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "u8", into = "u8")]
+pub enum ForwardedSeverityId {
+    High,
+    Critical,
+}
+
+impl From<ForwardedSeverityId> for SeverityId {
+    fn from(severity: ForwardedSeverityId) -> Self {
+        match severity {
+            ForwardedSeverityId::High => Self::High,
+            ForwardedSeverityId::Critical => Self::Critical,
+        }
+    }
+}
+
+impl From<ForwardedSeverityId> for u8 {
+    fn from(severity: ForwardedSeverityId) -> Self {
+        SeverityId::from(severity).id()
+    }
+}
+
+impl TryFrom<u8> for ForwardedSeverityId {
+    type Error = SeverityIdError;
+
+    fn try_from(id: u8) -> Result<Self, Self::Error> {
+        match id {
+            4 => Ok(Self::High),
+            5 => Ok(Self::Critical),
+            _ => Err(SeverityIdError),
+        }
+    }
+}
+
+impl TryFrom<SeverityId> for ForwardedSeverityId {
+    type Error = SeverityId;
+
+    fn try_from(severity: SeverityId) -> Result<Self, Self::Error> {
+        match severity {
+            SeverityId::High => Ok(Self::High),
+            SeverityId::Critical => Ok(Self::Critical),
+            other => Err(other),
+        }
+    }
+}
+
+/// A source type key, e.g. `sysmon`: `^[a-z0-9]+([._-][a-z0-9]+)*$`.
+///
+/// Safe to embed in a routing key or a dead-letter reason: it cannot carry control or
+/// routing-wildcard characters.
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct SourceType(String);
+
+/// Not a valid source type key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("source type must match ^[a-z0-9]+([._-][a-z0-9]+)*$")]
+pub struct SourceTypeError;
+
+impl SourceType {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Whether `s` is a valid source type key.
+    #[must_use]
+    pub fn is_valid(s: &str) -> bool {
+        let word = |w: &str| {
+            !w.is_empty()
+                && w.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        };
+        s.split(['.', '_', '-']).all(word)
+    }
+}
+
+impl TryFrom<String> for SourceType {
+    type Error = SourceTypeError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if Self::is_valid(&value) {
+            Ok(Self(value))
+        } else {
+            Err(SourceTypeError)
+        }
+    }
+}
+
+impl TryFrom<&str> for SourceType {
+    type Error = SourceTypeError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        Self::try_from(value.to_owned())
+    }
+}
+
+impl From<SourceType> for String {
+    fn from(value: SourceType) -> Self {
+        value.0
+    }
+}
+
+impl fmt::Debug for SourceType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("SourceType").field(&self.0).finish()
+    }
+}
+
+impl fmt::Display for SourceType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A string field that must hold exactly one value (`specversion`, STIX `type`, …).
+macro_rules! const_str {
+    ($(#[$doc:meta])* $name:ident, $value:literal) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+        pub struct $name;
+
+        impl $name {
+            pub const VALUE: &'static str = $value;
+        }
+
+        impl Serialize for $name {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_str($value)
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let value = std::borrow::Cow::<'de, str>::deserialize(deserializer)?;
+                if value == $value {
+                    Ok(Self)
+                } else {
+                    Err(de::Error::invalid_value(
+                        Unexpected::Other("another string"),
+                        &concat!("\"", $value, "\""),
+                    ))
+                }
+            }
+        }
+    };
+}
+
+const_str!(
+    /// CloudEvents `specversion`: `1.0`.
+    SpecVersion,
+    "1.0"
+);
+const_str!(
+    /// `datacontenttype` of an [`IncidentMessage`](super::IncidentMessage): `application/json`.
+    JsonContentType,
+    "application/json"
+);
+const_str!(
+    /// STIX `type` of an indicator.
+    IndicatorType,
+    "indicator"
+);
+const_str!(
+    /// STIX `spec_version`: `2.1`.
+    StixSpecVersion,
+    "2.1"
+);
+
+/// A W3C Trace Context `traceparent`: `00-<32 hex>-<16 hex>-<2 hex>`, lowercase.
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct TraceParent(String);
+
+/// Not a version-00 W3C `traceparent`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("traceparent must be 00-<32 hex>-<16 hex>-<2 hex>, lowercase")]
+pub struct TraceParentError;
+
+impl TraceParent {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    fn is_valid(s: &str) -> bool {
+        let hex = |p: &str, n: usize| {
+            p.len() == n
+                && p.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        };
+        let parts: Vec<&str> = s.split('-').collect();
+        matches!(parts.as_slice(), ["00", trace, span, flags]
+            if hex(trace, 32) && hex(span, 16) && hex(flags, 2))
+    }
+}
+
+impl TryFrom<String> for TraceParent {
+    type Error = TraceParentError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if Self::is_valid(&value) {
+            Ok(Self(value))
+        } else {
+            Err(TraceParentError)
+        }
+    }
+}
+
+impl From<TraceParent> for String {
+    fn from(value: TraceParent) -> Self {
+        value.0
+    }
+}
+
+impl fmt::Debug for TraceParent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("TraceParent").field(&self.0).finish()
     }
 }
 
@@ -350,8 +761,8 @@ mod tests {
 
     #[test]
     fn udm_version_is_const() {
-        assert_eq!(serde_json::to_string(&UdmVersion).unwrap(), "\"1\"");
-        assert!(serde_json::from_str::<UdmVersion>("\"2\"").is_err());
+        assert_eq!(serde_json::to_string(&UdmVersion).unwrap(), "\"2\"");
+        assert!(serde_json::from_str::<UdmVersion>("\"1\"").is_err());
     }
 
     #[test]
@@ -367,15 +778,88 @@ mod tests {
     }
 
     #[test]
-    fn forwarded_severity_only_high_and_critical() {
-        assert!(serde_json::from_str::<ForwardedSeverity>("\"medium\"").is_err());
+    fn severity_ids_round_trip_and_rank() {
+        for s in SeverityId::ALL {
+            let json = serde_json::to_value(s).unwrap();
+            assert_eq!(json, u64::from(s.id()));
+            assert_eq!(serde_json::from_value::<SeverityId>(json).unwrap(), s);
+        }
+        assert!(serde_json::from_str::<SeverityId>("7").is_err());
+        assert!(serde_json::from_str::<SeverityId>("\"5\"").is_err());
+        assert!(SeverityId::Other.rank() < SeverityId::Informational.rank());
+        assert!(SeverityId::Critical.rank() > SeverityId::High.rank());
+        let forwarded: Vec<_> = SeverityId::ALL
+            .into_iter()
+            .filter(|s| s.is_forwarded())
+            .collect();
+        assert_eq!(forwarded, [SeverityId::High, SeverityId::Critical]);
         assert_eq!(
-            Severity::from(ForwardedSeverity::Critical),
-            Severity::Critical
+            SeverityId::from(Severity::Critical).severity(),
+            Some(Severity::Critical)
+        );
+    }
+
+    #[test]
+    fn forwarded_severity_id_only_high_and_critical() {
+        assert!(serde_json::from_str::<ForwardedSeverityId>("3").is_err());
+        assert_eq!(
+            serde_json::from_str::<ForwardedSeverityId>("5").unwrap(),
+            ForwardedSeverityId::Critical
         );
         assert_eq!(
-            ForwardedSeverity::try_from(Severity::Low),
-            Err(Severity::Low)
+            serde_json::to_string(&ForwardedSeverityId::High).unwrap(),
+            "4"
         );
+        assert_eq!(
+            ForwardedSeverityId::try_from(SeverityId::Medium),
+            Err(SeverityId::Medium)
+        );
+    }
+
+    #[test]
+    fn const_ints_and_versions() {
+        assert!(serde_json::from_str::<ConstInt<1007>>("1007").is_ok());
+        assert!(serde_json::from_str::<ConstInt<1007>>("1001").is_err());
+        assert_eq!(serde_json::to_string(&ConstInt::<2004>).unwrap(), "2004");
+        assert!(serde_json::from_str::<OcsfVersion>("\"1.10.0\"").is_ok());
+        assert!(serde_json::from_str::<OcsfVersion>("\"1.9.0\"").is_err());
+    }
+
+    #[test]
+    fn source_types() {
+        for ok in ["sysmon", "windows-security", "aws.cloudtrail", "a1_b2"] {
+            assert!(SourceType::try_from(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "", "Sysmon", "a..b", "-a", "a-", "raw.#", "a*", "a b", "a\nb",
+        ] {
+            assert!(SourceType::try_from(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn const_strings_and_traceparent() {
+        assert!(serde_json::from_str::<SpecVersion>("\"1.0\"").is_ok());
+        assert!(serde_json::from_str::<SpecVersion>("\"0.3\"").is_err());
+        assert_eq!(
+            serde_json::to_string(&IndicatorType).unwrap(),
+            "\"indicator\""
+        );
+        let ok = "00-e8a4ec13ac3e50caa4ee85d40968972d-10ff69776f555081-01";
+        assert!(TraceParent::try_from(ok.to_owned()).is_ok());
+        for bad in [
+            "01-e8a4ec13ac3e50caa4ee85d40968972d-10ff69776f555081-01",
+            "00-E8A4EC13AC3E50CAA4EE85D40968972D-10ff69776f555081-01",
+            "00-e8a4ec13ac3e50caa4ee85d40968972d-10ff69776f555081-01-00",
+            "00-e8a4ec13-10ff69776f555081-01",
+        ] {
+            assert!(TraceParent::try_from(bad.to_owned()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn origin_labels() {
+        assert_eq!(Origin::Synthetic.label(), "origin:synthetic");
+        assert!(Origin::Replay.label().starts_with(ORIGIN_LABEL_PREFIX));
     }
 }

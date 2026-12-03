@@ -1,10 +1,12 @@
-//! `sentinel-eval`: the deterministic test harness (plan 0001).
+//! `sentinel-eval`: the deterministic test harness (plan 0001, on canonical model v2 per
+//! plan 0002).
 //!
-//! - [`validate`]: schema-validate UDM files (type inferred from the ID prefix), run the
-//!   integrity checker on incidents, and check referential integrity inside scenario
-//!   directories.
-//! - [`score`]: match predicted incidents to a scenario's expected incidents and report
-//!   detection quality, completeness, benign leakage, integrity and gates.
+//! - [`validate`]: schema-validate canonical-model files (type from the schema's dispatch
+//!   rule), re-derive deterministic IDs, run the integrity checker on bundles and incident
+//!   messages, and check referential integrity inside scenario directories.
+//! - [`score`]: match predicted incident bundles (bare or as `IncidentMessage`s) to a
+//!   scenario's expected incidents and report detection quality, completeness, benign leakage,
+//!   integrity and gates.
 //!
 //! There is no detector here. Predictions only ever come from a file; the harness never
 //! fabricates a detection, and it never feeds ground truth to the system under test.

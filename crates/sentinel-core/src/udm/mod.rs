@@ -1,46 +1,70 @@
-//! Unified data model (UDM) v1: Rust mirror of `schemas/udm/v1/udm.schema.json` (ADR 0003).
+//! Canonical data model, UDM v2: the Rust mirror of `schemas/udm/v2/udm.schema.json`
+//! (ADR 0006), built on OCSF 1.10.0, STIX 2.1 and CloudEvents 1.0.
 //!
-//! The schema is the source of truth. Every type rejects unknown fields and omits absent
-//! optional fields, so parse → serialise round-trips exactly; `tests/udm_contract.rs` checks
-//! that against every example and scenario file, and validates the output against the schema.
+//! The schema is the source of truth. Three layers:
+//! - **Envelope** ([`RawRecord`], [`IncidentMessage`]): CloudEvents 1.0, closed.
+//! - **Records** ([`OcsfEvent`], [`DetectionFinding`], [`IncidentFinding`] and the
+//!   [`ocsf`] profile objects): OCSF objects are *open*, so unknown attributes are kept in
+//!   flattened `extra` maps and written back unchanged.
+//! - **Sentinel bundle** ([`IncidentBundle`], [`Entity`], [`TechniqueStep`],
+//!   [`AnalysisNote`], [`Scenario`]): closed, unknown fields rejected. Intel is STIX 2.1
+//!   ([`Indicator`], open).
 //!
-//! Some schema constraints are enforced by types here (ID formats, technique IDs, UTC
-//! timestamps, confidence range, forwarded severities, `udm_version`); the rest (string
-//! patterns and lengths, `minItems`) are enforced by schema validation in `sentinel-eval`.
-//! Referential integrity is [`integrity`]'s job.
+//! Absent optional fields stay absent, so parse → serialise is lossless (JSON value
+//! equality); `tests/udm_contract.rs` checks that against every example and scenario file
+//! and validates the output against the schema. Some constraints are enforced by types (IDs,
+//! technique and tactic IDs, UTC timestamps, versions, class and category UIDs, severity
+//! IDs); the rest by schema validation in `sentinel-eval`. Referential integrity is
+//! [`integrity`]'s job; [`ObjectKind`] implements the schema's dispatch rule.
 
 mod analysis;
+mod bundle;
+mod cloudevents;
 mod entity;
-mod event;
-mod finding;
+mod events;
+mod findings;
 mod id;
-mod incident;
-mod indicator;
-mod log;
+mod kind;
 mod primitives;
 mod scenario;
+mod stix;
 
 pub mod ids;
 pub mod integrity;
+pub mod ocsf;
 
 pub use analysis::{AnalysisNote, Analyst, AnalystKind, Claim, HuntLanguage, HuntQuery};
-pub use entity::{Criticality, Entity, EntityLink, EntityRole, EntityType};
-pub use event::{Event, EventCategory, EventOutcome, EventTriage};
-pub use finding::{Finding, FingerprintLayer, FingerprintRef};
+pub use bundle::{IncidentBundle, TechniqueStep};
+pub use cloudevents::{
+    CE_TYPE_PREFIX, DataContentType, IncidentMessage, IncidentMessageType, RawEventType,
+    RawEventTypeError, RawRecord,
+};
+pub use entity::{Criticality, Entity, EntityType};
+pub use events::{
+    Authentication, BaseEvent, FileActivity, NetworkActivity, OcsfEvent, ProcessActivity,
+    SmbActivity, WindowsServiceActivity,
+};
+pub use findings::{DetectionFinding, IncidentFinding};
 pub use id::{
-    AnalysisId, EntityId, EventId, EvidenceRef, FindingId, IdError, IdKind, IncidentId,
-    IndicatorId, LogId, ScenarioId, TechniqueId,
+    AnalysisId, EntityId, EventId, EvidenceRef, FindingId, IdError, IdKind, IncidentId, LogId,
+    ScenarioId, StixIndicatorId, TacticId, TechniqueId,
 };
-pub use incident::{Incident, TechniqueStep};
-pub use indicator::Indicator;
 pub use integrity::{IntegrityViolation, ViolationCode, check_integrity, check_wire};
-pub use log::{LogEvent, LogFormat, LogSource};
+pub use kind::ObjectKind;
 pub use primitives::{
-    Confidence, ConfidenceError, ForwardedSeverity, ObjectOrString, Origin, Producer, Timestamp,
-    TimestampError, Tlp, UdmVersion,
+    Confidence, ConfidenceError, ConstInt, ForwardedSeverityId, IndicatorType, JsonContentType,
+    ORIGIN_LABEL_PREFIX, ObjectOrString, OcsfVersion, Origin, Producer, SeverityId,
+    SeverityIdError, SourceType, SourceTypeError, SpecVersion, StixSpecVersion, Timestamp,
+    TimestampError, Tlp, TraceParent, TraceParentError, UdmVersion,
 };
-pub use scenario::{ExpectedIncident, Scenario, ScenarioFiles, ScenarioKind, ScenarioOrigin};
+pub use scenario::{
+    BenignRef, ExpectedIncident, Scenario, ScenarioFiles, ScenarioKind, ScenarioOrigin,
+};
+pub use stix::{Indicator, KillChainPhase};
 
-/// Version of the unified data model; the `udm_version` field and the `x-udm-version` bus
+/// Version of the canonical model: the `udm_version` field and the `x-udm-version` bus
 /// header. A breaking change adds `schemas/udm/v<N+1>/` beside the old one.
-pub const UDM_VERSION: &str = "1";
+pub const UDM_VERSION: &str = "2";
+
+/// The pinned OCSF version: every OCSF object's `metadata.version`.
+pub const OCSF_VERSION: &str = "1.10.0";

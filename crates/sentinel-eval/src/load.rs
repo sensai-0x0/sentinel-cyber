@@ -1,4 +1,5 @@
-//! Reading `.json` / `.ndjson` files and dispatching objects to UDM types by ID prefix.
+//! Reading `.json` / `.ndjson` files and dispatching objects to canonical-model types
+//! ([`ObjectKind::of`], the schema's dispatch rule).
 
 use std::fs;
 use std::io::ErrorKind;
@@ -8,7 +9,8 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use sentinel_core::udm::{
-    AnalysisNote, Entity, Event, Finding, IdKind, Incident, Indicator, LogEvent, Scenario,
+    AnalysisNote, DetectionFinding, Entity, IncidentBundle, IncidentFinding, IncidentMessage,
+    Indicator, ObjectKind, OcsfEvent, RawRecord, Scenario,
 };
 
 use crate::EvalError;
@@ -69,14 +71,17 @@ pub(crate) fn read_lines(path: &Path, format: Format) -> Result<Vec<Line>, EvalE
     })
 }
 
-/// The `id` of a JSON object, if it has a string one.
-pub(crate) fn id_of(value: &Value) -> Option<&str> {
-    value.get("id").and_then(Value::as_str)
+/// The canonical-model type of a JSON value, per the schema's dispatch rule.
+pub(crate) fn kind_of(value: &Value) -> Option<ObjectKind> {
+    ObjectKind::of(value)
 }
 
-/// The UDM kind an object claims through its `id` prefix.
-pub(crate) fn kind_of(value: &Value) -> Option<IdKind> {
-    id_of(value).and_then(IdKind::of)
+/// The identifier of a JSON object: `metadata.uid` for OCSF objects, else `id`.
+pub(crate) fn id_of(value: &Value) -> Option<&str> {
+    match kind_of(value) {
+        Some(kind) => kind.id_of(value),
+        None => value.get("id").and_then(Value::as_str),
+    }
 }
 
 /// Recursively collect `.json`/`.ndjson` files under `dir`, sorted. Symlinked directories
@@ -111,73 +116,76 @@ pub(crate) fn is_contained(rel: &str) -> bool {
             .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
 }
 
-/// A UDM object parsed into its Rust type.
+/// A canonical-model object parsed into its Rust type.
 #[derive(Debug)]
 pub(crate) enum Obj {
-    Log(LogEvent),
-    Event(Event),
-    Entity(Entity),
-    Finding(Finding),
-    Incident(Box<Incident>),
-    Analysis(AnalysisNote),
-    Indicator(Indicator),
-    Scenario(Scenario),
+    Raw(Box<RawRecord>),
+    Message(Box<IncidentMessage>),
+    Event(Box<OcsfEvent>),
+    DetectionFinding(Box<DetectionFinding>),
+    IncidentFinding(Box<IncidentFinding>),
+    Indicator(Box<Indicator>),
+    Bundle(Box<IncidentBundle>),
+    Entity(Box<Entity>),
+    Analysis(Box<AnalysisNote>),
+    Scenario(Box<Scenario>),
 }
 
-fn parse<T: DeserializeOwned>(value: Value) -> Result<T, serde_json::Error> {
-    serde_json::from_value(value)
+fn parse<T: DeserializeOwned>(value: Value) -> Result<Box<T>, serde_json::Error> {
+    serde_json::from_value(value).map(Box::new)
 }
 
 impl Obj {
-    pub(crate) fn parse(kind: IdKind, value: Value) -> Result<Self, serde_json::Error> {
+    pub(crate) fn parse(kind: ObjectKind, value: Value) -> Result<Self, serde_json::Error> {
         Ok(match kind {
-            IdKind::Log => Self::Log(parse(value)?),
-            IdKind::Event => Self::Event(parse(value)?),
-            IdKind::Entity => Self::Entity(parse(value)?),
-            IdKind::Finding => Self::Finding(parse(value)?),
-            IdKind::Incident => Self::Incident(Box::new(parse(value)?)),
-            IdKind::Analysis => Self::Analysis(parse(value)?),
-            IdKind::Indicator => Self::Indicator(parse(value)?),
-            IdKind::Scenario => Self::Scenario(parse(value)?),
+            ObjectKind::RawRecord => Self::Raw(parse(value)?),
+            ObjectKind::IncidentMessage => Self::Message(parse(value)?),
+            ObjectKind::Event => Self::Event(parse(value)?),
+            ObjectKind::DetectionFinding => Self::DetectionFinding(parse(value)?),
+            ObjectKind::IncidentFinding => Self::IncidentFinding(parse(value)?),
+            ObjectKind::Indicator => Self::Indicator(parse(value)?),
+            ObjectKind::IncidentBundle => Self::Bundle(parse(value)?),
+            ObjectKind::Entity => Self::Entity(parse(value)?),
+            ObjectKind::AnalysisNote => Self::Analysis(parse(value)?),
+            ObjectKind::Scenario => Self::Scenario(parse(value)?),
+            // `ObjectKind` is non-exhaustive: a kind added in core must be added here.
+            _ => {
+                return Err(serde::de::Error::custom(
+                    "object kind not supported by sentinel-eval",
+                ));
+            }
         })
     }
 
     pub(crate) fn id(&self) -> &str {
         match self {
-            Self::Log(o) => o.id.as_str(),
-            Self::Event(o) => o.id.as_str(),
-            Self::Entity(o) => o.id.as_str(),
-            Self::Finding(o) => o.id.as_str(),
-            Self::Incident(o) => o.id.as_str(),
-            Self::Analysis(o) => o.id.as_str(),
+            Self::Raw(o) => o.id.as_str(),
+            Self::Message(o) => o.id.as_str(),
+            Self::Event(o) => o.uid().as_str(),
+            Self::DetectionFinding(o) => o.uid().as_str(),
+            Self::IncidentFinding(o) => o.uid().as_str(),
             Self::Indicator(o) => o.id.as_str(),
+            Self::Bundle(o) => o.id.as_str(),
+            Self::Entity(o) => o.id.as_str(),
+            Self::Analysis(o) => o.id.as_str(),
             Self::Scenario(o) => o.id.as_str(),
         }
     }
 
-    pub(crate) fn kind(&self) -> IdKind {
+    pub(crate) fn kind(&self) -> ObjectKind {
         match self {
-            Self::Log(_) => IdKind::Log,
-            Self::Event(_) => IdKind::Event,
-            Self::Entity(_) => IdKind::Entity,
-            Self::Finding(_) => IdKind::Finding,
-            Self::Incident(_) => IdKind::Incident,
-            Self::Analysis(_) => IdKind::Analysis,
-            Self::Indicator(_) => IdKind::Indicator,
-            Self::Scenario(_) => IdKind::Scenario,
+            Self::Raw(_) => ObjectKind::RawRecord,
+            Self::Message(_) => ObjectKind::IncidentMessage,
+            Self::Event(_) => ObjectKind::Event,
+            Self::DetectionFinding(_) => ObjectKind::DetectionFinding,
+            Self::IncidentFinding(_) => ObjectKind::IncidentFinding,
+            Self::Indicator(_) => ObjectKind::Indicator,
+            Self::Bundle(_) => ObjectKind::IncidentBundle,
+            Self::Entity(_) => ObjectKind::Entity,
+            Self::Analysis(_) => ObjectKind::AnalysisNote,
+            Self::Scenario(_) => ObjectKind::Scenario,
         }
     }
-}
-
-/// Read an NDJSON file of one UDM type, strictly: any bad line is an input error.
-pub(crate) fn read_typed<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>, EvalError> {
-    read_lines(path, Format::Ndjson)?
-        .into_iter()
-        .map(|l| {
-            let value = l.value.map_err(|m| EvalError::input(path, l.line, m))?;
-            serde_json::from_value(value).map_err(|e| EvalError::input(path, l.line, e.to_string()))
-        })
-        .collect()
 }
 
 #[cfg(test)]

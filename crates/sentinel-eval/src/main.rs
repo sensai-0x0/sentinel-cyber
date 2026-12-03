@@ -16,7 +16,7 @@ use sentinel_eval::{EvalError, UdmSchema, render, text::sanitise};
 #[command(
     name = "sentinel-eval",
     version,
-    about = "Sentinel UDM validation and scoring harness"
+    about = "Sentinel canonical-model (UDM v2) validation and scoring harness"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -25,8 +25,8 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Schema-validate UDM .json/.ndjson files and directories; check incident and
-    /// scenario referential integrity.
+    /// Schema-validate canonical-model .json/.ndjson files and directories; check bundle
+    /// integrity and scenario referential integrity.
     Validate {
         /// Files or directories (searched recursively).
         #[arg(required = true)]
@@ -37,7 +37,8 @@ enum Command {
         /// Directory containing scenario directories (each with a scenario.json).
         #[arg(long)]
         scenarios: PathBuf,
-        /// Predicted incidents, NDJSON (or a .json incident / array of incidents).
+        /// Predicted incidents: NDJSON of incident bundles or incident messages (or a .json file
+        /// holding one, or an array).
         #[arg(long)]
         predictions: PathBuf,
         /// A previous `--json` report; high precision must not fall below it.
@@ -116,7 +117,7 @@ fn run_score(
     let loaded = score::load_scenarios(scenarios)?;
     let predicted = score::load_predictions(predictions, &schema)?;
     let baseline = baseline.map(Baseline::load).transpose()?;
-    let report = score::score(&loaded, &predicted, baseline.as_ref())?;
+    let report = score::score(&loaded, &predicted, baseline.as_ref());
     let rendered_json = serde_json::to_string_pretty(&report)?;
     if let Some(path) = out_path {
         fs::write(path, format!("{rendered_json}\n")).map_err(|e| EvalError::Io {

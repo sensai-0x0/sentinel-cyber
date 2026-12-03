@@ -1,14 +1,15 @@
-//! Deterministic UDM identifiers (ADR 0003): UUIDv5 under the Sentinel namespace.
+//! Deterministic identifiers (ADR 0003, ADR 0006): UUIDv5 under the Sentinel namespace.
 //!
 //! Byte-identical to `scripts/synthetic/udm_ids.py` (same function names, same names fed
 //! to UUIDv5, same key normalisation), so synthetic data, the pipeline and the harness agree
-//! without coordination. The tests pin IDs taken from `schemas/udm/v1/examples/`.
+//! without coordination. The tests pin IDs taken from `schemas/udm/v2/examples/` and values
+//! computed by the Python module.
 
 use uuid::Uuid;
 
 use super::{
-    AnalysisId, EntityId, EntityType, EventId, FindingId, IncidentId, IndicatorId, LogId,
-    ScenarioId,
+    AnalysisId, EntityId, EntityType, EventId, FindingId, IncidentId, LogId, ScenarioId,
+    StixIndicatorId,
 };
 
 /// The Sentinel UUIDv5 namespace, `3319c3fd-aef2-48eb-aabd-2815186ad8d4`.
@@ -97,10 +98,11 @@ pub fn incident_id(seed_finding: &FindingId) -> IncidentId {
     IncidentId::from_uuid(v5(&format!("incident:{seed_finding}")))
 }
 
-/// `indicator:<observable type>:<normalised value>`.
+/// `indicator--<uuid5 of indicator:<observable type>:<normalised value>>`: the STIX 2.1
+/// indicator ID for an atomic observable.
 #[must_use]
-pub fn indicator_id(observable_type: EntityType, value: &str) -> IndicatorId {
-    IndicatorId::from_uuid(v5(&format!(
+pub fn stix_indicator_id(observable_type: EntityType, value: &str) -> StixIndicatorId {
+    StixIndicatorId::from_uuid(v5(&format!(
         "indicator:{}:{}",
         observable_type.as_str(),
         normalise_key(observable_type, value)
@@ -122,18 +124,16 @@ pub fn analysis_id(incident: &IncidentId, analyst: &str, seq: u64) -> AnalysisId
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::udm::{
-        AnalysisNote, Entity, Event, Finding, Incident, Indicator, LogEvent, Scenario,
-    };
+    use crate::udm::{AnalysisNote, Entity, IncidentBundle, Indicator, RawRecord, Scenario};
 
-    const ENTITY: &str = include_str!("../../../../schemas/udm/v1/examples/entity.json");
-    const LOG: &str = include_str!("../../../../schemas/udm/v1/examples/log-event.json");
-    const EVENT: &str = include_str!("../../../../schemas/udm/v1/examples/event.json");
-    const FINDING: &str = include_str!("../../../../schemas/udm/v1/examples/finding.json");
-    const INCIDENT: &str = include_str!("../../../../schemas/udm/v1/examples/incident.json");
-    const INDICATOR: &str = include_str!("../../../../schemas/udm/v1/examples/indicator.json");
-    const SCENARIO: &str = include_str!("../../../../schemas/udm/v1/examples/scenario.json");
-    const ANALYSIS: &str = include_str!("../../../../schemas/udm/v1/examples/analysis-note.json");
+    const ENTITY: &str = include_str!("../../../../schemas/udm/v2/examples/entity.json");
+    const RAW: &str = include_str!("../../../../schemas/udm/v2/examples/raw-record.json");
+    const EVENT: &str =
+        include_str!("../../../../schemas/udm/v2/examples/event-process-launch.json");
+    const BUNDLE: &str = include_str!("../../../../schemas/udm/v2/examples/incident-bundle.json");
+    const INDICATOR: &str = include_str!("../../../../schemas/udm/v2/examples/stix-indicator.json");
+    const SCENARIO: &str = include_str!("../../../../schemas/udm/v2/examples/scenario.json");
+    const ANALYSIS: &str = include_str!("../../../../schemas/udm/v2/examples/analysis-note.json");
 
     #[test]
     fn namespace_matches_python() {
@@ -156,9 +156,9 @@ mod tests {
     }
 
     #[test]
-    fn every_incident_entity_id_derives_from_its_key() {
-        let incident: Incident = serde_json::from_str(INCIDENT).unwrap();
-        for entity in &incident.entities {
+    fn every_bundle_entity_id_derives_from_its_key() {
+        let bundle: IncidentBundle = serde_json::from_str(BUNDLE).unwrap();
+        for entity in &bundle.entities {
             assert_eq!(
                 entity_id(entity.entity_type, &entity.key),
                 entity.id,
@@ -170,43 +170,45 @@ mod tests {
 
     #[test]
     fn log_and_event_ids_match_examples() {
-        let log: LogEvent = serde_json::from_str(LOG).unwrap();
-        assert_eq!(log_id(&log.source.index, &log.source.document_id), log.id);
-        let event: Event = serde_json::from_str(EVENT).unwrap();
-        assert_eq!(event.source_log.as_ref(), Some(&log.id));
-        assert_eq!(event_id_from_log(&log.id), event.id);
+        let raw: RawRecord = serde_json::from_str(RAW).unwrap();
+        let (index, doc) = raw.subject.split_once('/').unwrap();
+        assert_eq!(log_id(index, doc), raw.id);
+        let event: crate::udm::OcsfEvent = serde_json::from_str(EVENT).unwrap();
+        let metadata = &event.base().metadata;
+        assert_eq!(metadata.original_event_uid.as_ref(), Some(&raw.id));
+        assert_eq!(event_id_from_log(&raw.id), metadata.uid);
     }
 
     #[test]
-    fn finding_id_matches_example_regardless_of_event_order() {
-        let finding: Finding = serde_json::from_str(FINDING).unwrap();
-        let fp = &finding.fingerprint;
-        assert_eq!(
-            finding_id(&fp.id, fp.version.get(), &finding.event_refs),
-            finding.id
-        );
-        let reversed: Vec<EventId> = finding.event_refs.iter().rev().cloned().collect();
-        assert_eq!(finding_id(&fp.id, fp.version.get(), &reversed), finding.id);
-    }
-
-    #[test]
-    fn incident_id_is_derived_from_first_finding() {
-        let incident: Incident = serde_json::from_str(INCIDENT).unwrap();
-        assert_eq!(incident_id(&incident.findings[0].id), incident.id);
-        for finding in &incident.findings {
-            let fp = &finding.fingerprint;
+    fn finding_and_incident_ids_match_bundle() {
+        let bundle: IncidentBundle = serde_json::from_str(BUNDLE).unwrap();
+        for finding in &bundle.findings {
+            let info = &finding.finding_info;
+            let analytic = info.analytic.as_ref().unwrap();
+            let version: u32 = analytic.version.as_deref().unwrap().parse().unwrap();
+            let events: Vec<EventId> = info
+                .related_events()
+                .iter()
+                .map(|r| r.uid.clone())
+                .collect();
             assert_eq!(
-                finding_id(&fp.id, fp.version.get(), &finding.event_refs),
-                finding.id
+                finding_id(&analytic.uid, version, &events),
+                finding.uid().clone()
+            );
+            let reversed: Vec<EventId> = events.iter().rev().cloned().collect();
+            assert_eq!(
+                finding_id(&analytic.uid, version, &reversed),
+                finding.uid().clone()
             );
         }
+        assert_eq!(incident_id(bundle.findings[0].uid()), bundle.id);
     }
 
     #[test]
     fn indicator_scenario_and_analysis_ids_match_examples() {
         let indicator: Indicator = serde_json::from_str(INDICATOR).unwrap();
         assert_eq!(
-            indicator_id(indicator.observable_type, &indicator.value),
+            stix_indicator_id(EntityType::Ip, "203.0.113.50"),
             indicator.id
         );
         let scenario: Scenario = serde_json::from_str(SCENARIO).unwrap();
@@ -215,6 +217,57 @@ mod tests {
         assert_eq!(
             analysis_id(&note.incident_ref, &note.analyst.name, 1),
             note.id
+        );
+    }
+
+    /// Expected values computed with `scripts/synthetic/udm_ids.py` (Python 3.13).
+    #[test]
+    fn stix_indicator_id_matches_python() {
+        let cases = [
+            (
+                EntityType::Ip,
+                "203.0.113.50",
+                "indicator--ea041832-7ba2-5fe8-bba7-e21c33a5c993",
+            ),
+            (
+                EntityType::Domain,
+                " Evil.EXAMPLE ",
+                "indicator--7cc81dff-4b4e-5ac4-bacc-40dcd88532f3",
+            ),
+            (
+                EntityType::File,
+                "  ABCDEF0123 ",
+                "indicator--eaa81927-a8a4-5a51-b6d5-4a3a138c52f5",
+            ),
+            (
+                EntityType::Url,
+                "HTTPS://x.example/\u{130}",
+                "indicator--518ca3a1-7c18-5f69-ae7a-23ef0a50b24f",
+            ),
+        ];
+        for (observable_type, value, id) in cases {
+            assert_eq!(
+                stix_indicator_id(observable_type, value).as_str(),
+                id,
+                "{value:?}"
+            );
+        }
+    }
+
+    /// Expected values computed with `scripts/synthetic/udm_ids.py` (Python 3.13).
+    #[test]
+    fn matches_python_on_reference_names() {
+        assert_eq!(
+            log_id("logs-sysmon-2026.11.20", "syn-0001").as_str(),
+            "log--9cc84a62-d936-5e60-9bc5-50e07dc17a2f"
+        );
+        assert_eq!(
+            scenario_id("ws-to-dc-credential-theft").as_str(),
+            "scn--d22933fa-6cbc-514b-bd92-00dba7f532f2"
+        );
+        assert_eq!(
+            entity_id(EntityType::Service, "dc01.corp.example|psexesvc").as_str(),
+            "ent--68dae847-ed73-5046-8102-aa84e7c30971"
         );
     }
 
