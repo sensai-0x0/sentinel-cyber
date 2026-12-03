@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use crate::score::{Coverage, Report, severity_name};
+use crate::score::{Coverage, Report};
 use crate::text::sanitise;
 
 fn num(value: Option<f64>) -> String {
@@ -102,18 +102,15 @@ fn render_expected(r: &Report, out: &mut String) -> std::fmt::Result {
             || "no match".to_owned(),
             |m| {
                 format!(
-                    "match {} ({}, {}/{} events)",
-                    m.prediction,
-                    severity_name(m.severity),
-                    m.overlap,
-                    m.expected_events
+                    "match {} (severity_id {}, {}/{} events)",
+                    m.prediction, m.severity_id, m.overlap, m.expected_events
                 )
             },
         );
         writeln!(
             out,
-            "  {name}  min {}  {}  {matched}",
-            severity_name(e.min_severity),
+            "  {name}  min severity_id {}  {}  {matched}",
+            e.min_severity_id,
             if e.detected { "DETECTED" } else { "MISSED" }
         )?;
         if let Some(c) = &e.completeness {

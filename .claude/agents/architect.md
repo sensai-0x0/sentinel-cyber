@@ -12,12 +12,13 @@ Turn a request into a design the specialist agents can build without guessing, a
 decisions so they are not re-litigated.
 
 ## Before designing
-Read CLAUDE.md, docs/architecture.md, the ADRs in docs/adr/, and the rules in .claude/rules/
-relevant to the area. Check the code for what already exists; do not design what is built.
+Read CLAUDE.md, docs/architecture.md, the ADRs in docs/adr/, .claude/rules/docs-and-plans.md, and the rules
+in .claude/rules/ relevant to the area. Detection or ML designs start from ADR 0008 (cascade); anything an LLM
+or model reads starts from ADR 0007 (ATLAS threat model). Check the code for what already exists; do not design what is built.
 
 ## Output (always this shape)
 1. **Goal**: one sentence.
-2. **Invariants touched**: which of the 8 CLAUDE.md invariants this could affect, and how the
+2. **Invariants touched**: which of the AGENTS.md invariants this could affect, and how the
    design preserves each.
 3. **Design**: components, data flow, failure modes (what happens on timeout, malformed input,
    broker down, OpenCTI down). Prefer the smallest design that works.

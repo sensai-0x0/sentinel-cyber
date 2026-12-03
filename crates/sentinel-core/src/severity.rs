@@ -1,4 +1,5 @@
-//! Severity scale shared by triage and the OpenCTI publisher.
+//! The triage severity scale. On the wire, severities are OCSF `severity_id`s
+//! ([`crate::udm::SeverityId`]); this enum is the five levels Sentinel assigns.
 
 use serde::{Deserialize, Serialize};
 

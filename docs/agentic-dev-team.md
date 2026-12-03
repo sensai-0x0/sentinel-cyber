@@ -16,8 +16,9 @@ Design principles:
 |---|---|---|---|
 | `architect` | Designs cross-boundary changes, writes plans and ADRs, splits work into tasks for the others | Read, Grep, Glob, Write, Edit, WebFetch | `docs/`, `plans/` |
 | `rust-pipeline-engineer` | Ingest, normalisation, triage, bus producer. Throughput, back-pressure, checkpointing | All | `crates/` |
-| `opencti-integrator` | STIX mapping, connector, deterministic IDs, feedback pull of indicators | All | `python/` |
+| `opencti-integrator` | STIX mapping, connector, deterministic IDs, feedback pull of indicators | All | `packages/`, `threat-intel/connector/`, `analysis/agents/` |
 | `detection-engineer` | Writes fingerprints (YAML) and their TP/TN fixtures, maps to ATT&CK | Read, Edit, Write, Bash(eval) | `fingerprints/`, `fixtures/` |
+| `ml-engineer` | Builds S1 models (ranking, anomaly, classifiers), calibration, ONNX export; S3 distillation (ADR 0008) | Read, Edit, Write, Bash | `analysis/ml/` |
 | `detection-auditor` | Runs the eval harness, hunts false negatives, blocks Critical-recall regressions | Read, Grep, Bash(eval, tests) | nothing (reports only) |
 | `adversary-emulator` | Red team: builds evasive variants of known attacks (obfuscated command lines, LOLBins, split sequences) and prompt-injection payloads in event fields | Read, Write | `fixtures/adversarial/` only |
 | `contract-guardian` | Reviews any diff that touches the unified data model, its mirrors or the bus topology | Read, Grep, Bash(tests) | nothing |
@@ -39,8 +40,10 @@ precision/recall diff → `detection-engineer` iterates until the gates pass.
 | `verify` | Runs every gate in both languages (fmt, clippy -D warnings, tests, ruff, mypy, pytest) and summarises failures |
 | `new-fingerprint` | Scaffolds a fingerprint YAML with the required fields + TP/TN fixtures, validates technique IDs, runs the eval |
 | `eval-detections` | Runs the harness on the branch and on `main`, prints the per-severity / per-technique diff table, flags gate failures |
+| `eval-agents` | Evaluates the LLM analysts and guardrails: citation validity, injection ASR, contract adherence, stability, cost (plan 0003); stops if the runner is not built |
 | `contract-change` | Walks the wire-contract checklist: Rust type, schema, Python mirror, fixture, version bump decision |
 | `attack-lookup` | Maps a described behaviour to ATT&CK (sub-)techniques from a pinned, local ATT&CK STIX bundle (offline, reproducible) |
+| `atlas-lookup` | MITRE ATLAS techniques, mitigations and case studies from the pinned, sha256-verified 2026.11 release (ADR 0007) |
 | `stix-dry-run` | Renders the STIX bundle the publisher would send for a given UDM Incident, without calling OpenCTI |
 | `local-stack` | Brings up OpenSearch + OpenCTI (docker compose), waits for health, seeds sample data and the ATT&CK dataset |
 | `replay` | Replays a captured OpenSearch slice through the Rust pipeline and reports what would have been forwarded |

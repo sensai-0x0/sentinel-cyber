@@ -1,10 +1,15 @@
-//! RabbitMQ hand-off between the Rust triage engine and the Python OpenCTI publisher.
+//! RabbitMQ topology v2 (ADR 0005, ADR 0006): three stage exchanges, each with its own
+//! dead-letter exchange and queue.
 //!
-//! The topology is mirrored in `schemas/bus-topology.v1.json` and in
-//! `python/src/sentinel_cti/bus.py`; the tests on both sides check they agree.
-//! See `docs/adr/0002-rabbitmq-message-bus.md` for why RabbitMQ.
-
-use sentinel_core::Severity;
+//! ```text
+//! simulator ─► sentinel.raw ─► pipeline ─► sentinel.incidents ─► analysis ─► sentinel.analysed ─► connector
+//! ```
+//!
+//! Messages are CloudEvents 1.0 in structured mode. `schemas/bus-topology.v2.json` is the
+//! source of truth; this crate and the Python mirror `sentinel_udm.bus`
+//! (`packages/sentinel-udm`, used by the agents in `analysis/agents` and the connector in
+//! `threat-intel/connector`) both test that they agree with it. Quorum-queue arguments cannot
+//! change in place, so a change here needs a migration plan.
 
 use lapin::{
     Channel, ExchangeKind,
@@ -12,37 +17,132 @@ use lapin::{
     types::{AMQPValue, FieldTable},
 };
 
+use sentinel_core::udm::{SentinelSeverityId, SourceType};
+
 /// Dedicated vhost. Never share OpenCTI's own vhost.
 pub const VHOST: &str = "sentinel";
-/// Topic exchange the producer publishes to.
-pub const EXCHANGE: &str = "sentinel.alerts";
-/// Routing key for `high` incidents.
-pub const ROUTING_KEY_HIGH: &str = "alert.high";
-/// Routing key for `critical` incidents.
-pub const ROUTING_KEY_CRITICAL: &str = "alert.critical";
-/// Durable quorum queue the OpenCTI publisher consumes.
-pub const QUEUE: &str = "sentinel.alerts.opencti";
-/// Binding pattern from [`EXCHANGE`] to [`QUEUE`].
-pub const QUEUE_BINDING: &str = "alert.*";
+/// Body content type: a structured-mode `CloudEvents` event.
+pub const CONTENT_TYPE: &str = "application/cloudevents+json; charset=utf-8";
+/// Header carrying [`sentinel_core::UDM_VERSION`] on every message.
+pub const HEADER_UDM_VERSION: &str = "x-udm-version";
+/// W3C Trace Context headers.
+pub const HEADER_TRACEPARENT: &str = "traceparent";
+pub const HEADER_TRACESTATE: &str = "tracestate";
+/// Queue type of every queue.
+pub const QUEUE_TYPE: &str = "quorum";
 /// Redeliveries before a poison message is dead-lettered.
 pub const DELIVERY_LIMIT: i64 = 5;
-/// Dead-letter exchange.
-pub const DLX: &str = "sentinel.alerts.dlx";
-/// Dead-letter queue, inspected by humans.
-pub const DEAD_LETTER_QUEUE: &str = "sentinel.alerts.dead";
-/// Header carrying [`sentinel_core::UDM_VERSION`] on every published `WireIncident`.
-pub const HEADER_UDM_VERSION: &str = "x-udm-version";
-/// Body content type.
-pub const CONTENT_TYPE: &str = "application/json";
 
-/// Routing key for an incident's severity, or `None` if that severity must not leave Rust.
+/// A durable quorum queue on a stage exchange.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueueSpec {
+    pub name: &'static str,
+    /// Binding patterns from the stage exchange.
+    pub bindings: &'static [&'static str],
+}
+
+/// One stage of the pipeline: a topic exchange, its queues and its dead-letter path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stage {
+    pub name: &'static str,
+    /// Topic exchange the stage's producer publishes to.
+    pub exchange: &'static str,
+    pub queues: &'static [QueueSpec],
+    /// Fanout dead-letter exchange for the stage's queues.
+    pub dead_letter_exchange: &'static str,
+    /// Dead-letter queue, inspected by humans.
+    pub dead_letter_queue: &'static str,
+}
+
+/// `sentinel.raw`: the simulator publishes `RawRecord`s, routing key `raw.<source_type>`.
+pub const RAW: Stage = Stage {
+    name: "raw",
+    exchange: "sentinel.raw",
+    queues: &[QueueSpec {
+        name: "sentinel.raw.normalise",
+        bindings: &["raw.#"],
+    }],
+    dead_letter_exchange: "sentinel.raw.dlx",
+    dead_letter_queue: "sentinel.raw.dead",
+};
+
+/// `sentinel.incidents`: the pipeline publishes correlated `IncidentMessage`s,
+/// routing key `incident.<severity>`.
+pub const INCIDENTS: Stage = Stage {
+    name: "incidents",
+    exchange: "sentinel.incidents",
+    queues: &[QueueSpec {
+        name: "sentinel.incidents.analysis",
+        bindings: &["incident.*"],
+    }],
+    dead_letter_exchange: "sentinel.incidents.dlx",
+    dead_letter_queue: "sentinel.incidents.dead",
+};
+
+/// `sentinel.analysed`: the agent network publishes analysed `IncidentMessage`s; only High
+/// and Critical are bound to the OpenCTI connector's queue.
+pub const ANALYSED: Stage = Stage {
+    name: "analysed",
+    exchange: "sentinel.analysed",
+    queues: &[QueueSpec {
+        name: "sentinel.analysed.opencti",
+        bindings: &["incident.high", "incident.critical"],
+    }],
+    dead_letter_exchange: "sentinel.analysed.dlx",
+    dead_letter_queue: "sentinel.analysed.dead",
+};
+
+/// Every stage, in pipeline order.
+pub const STAGES: [Stage; 3] = [RAW, INCIDENTS, ANALYSED];
+
+/// Prefix of raw-stage routing keys.
+pub const RAW_ROUTING_PREFIX: &str = "raw.";
+/// Incident routing keys (both incident stages).
+pub const ROUTING_KEY_MEDIUM: &str = "incident.medium";
+pub const ROUTING_KEY_HIGH: &str = "incident.high";
+pub const ROUTING_KEY_CRITICAL: &str = "incident.critical";
+
+/// Routing key on [`RAW`]: `raw.<source_type>`. A [`SourceType`] is validated, so it cannot
+/// carry AMQP wildcards (`*`, `#`) or empty segments.
 #[must_use]
-pub fn routing_key(severity: Severity) -> Option<&'static str> {
+pub fn raw_routing_key(source_type: &SourceType) -> String {
+    let mut key = String::with_capacity(RAW_ROUTING_PREFIX.len() + source_type.as_str().len());
+    key.push_str(RAW_ROUTING_PREFIX);
+    key.push_str(source_type.as_str());
+    key
+}
+
+/// Routing key `incident.<severity>` on both incident stages. `None` means the incident must
+/// not be published (rules/rust.md). Medium is routed so agents can escalate it; only High and
+/// Critical are bound to the OpenCTI queue on [`ANALYSED`].
+///
+/// Takes a [`SentinelSeverityId`]: incidents cannot be Fatal, so every severity that ranks
+/// High or above has a key.
+#[must_use]
+pub fn routing_key(severity: SentinelSeverityId) -> Option<&'static str> {
     match severity {
-        Severity::Critical => Some(ROUTING_KEY_CRITICAL),
-        Severity::High => Some(ROUTING_KEY_HIGH),
-        Severity::Medium | Severity::Low | Severity::Informational => None,
+        SentinelSeverityId::Critical => Some(ROUTING_KEY_CRITICAL),
+        SentinelSeverityId::High => Some(ROUTING_KEY_HIGH),
+        SentinelSeverityId::Medium => Some(ROUTING_KEY_MEDIUM),
+        SentinelSeverityId::Unknown
+        | SentinelSeverityId::Informational
+        | SentinelSeverityId::Low
+        | SentinelSeverityId::Other => None,
     }
+}
+
+/// Routing key on [`INCIDENTS`] for an incident's severity. Medium is published so agents
+/// can escalate; `None` means the incident must not be published.
+#[must_use]
+pub fn incidents_routing_key(severity: SentinelSeverityId) -> Option<&'static str> {
+    routing_key(severity)
+}
+
+/// Routing key on [`ANALYSED`] for an incident's (possibly raised) severity. Only High and
+/// Critical reach the OpenCTI queue; `None` means the incident must not be published.
+#[must_use]
+pub fn analysed_routing_key(severity: SentinelSeverityId) -> Option<&'static str> {
+    routing_key(severity)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -55,10 +155,39 @@ pub enum BusError {
     },
 }
 
-/// Idempotently declare the exchange, queues and bindings.
+fn declare_err(object: &'static str) -> impl FnOnce(lapin::Error) -> BusError {
+    move |source| BusError::Declare { object, source }
+}
+
+/// The queue arguments every stage queue is declared with.
+#[must_use]
+pub fn queue_arguments(stage: &Stage) -> FieldTable {
+    let mut args = quorum();
+    args.insert(
+        "x-dead-letter-exchange".into(),
+        AMQPValue::LongString(stage.dead_letter_exchange.into()),
+    );
+    args.insert(
+        "x-delivery-limit".into(),
+        AMQPValue::LongLongInt(DELIVERY_LIMIT),
+    );
+    args
+}
+
+fn quorum() -> FieldTable {
+    let mut args = FieldTable::default();
+    args.insert(
+        "x-queue-type".into(),
+        AMQPValue::LongString(QUEUE_TYPE.into()),
+    );
+    args
+}
+
+/// Idempotently declare one stage: its exchange, dead-letter exchange and queue, and its
+/// queues with their bindings.
 ///
-/// Safe to call from every producer and consumer on start-up.
-pub async fn declare_topology(channel: &Channel) -> Result<(), BusError> {
+/// Callers wrap this in a timeout (rules/rust.md); lapin's own awaits have none.
+pub async fn declare_stage(channel: &Channel, stage: &Stage) -> Result<(), BusError> {
     let durable_exchange = ExchangeDeclareOptions {
         durable: true,
         ..ExchangeDeclareOptions::default()
@@ -70,122 +199,208 @@ pub async fn declare_topology(channel: &Channel) -> Result<(), BusError> {
 
     channel
         .exchange_declare(
-            EXCHANGE.into(),
+            stage.exchange.into(),
             ExchangeKind::Topic,
             durable_exchange,
             FieldTable::default(),
         )
         .await
-        .map_err(|source| BusError::Declare {
-            object: EXCHANGE,
-            source,
-        })?;
+        .map_err(declare_err(stage.exchange))?;
     channel
         .exchange_declare(
-            DLX.into(),
+            stage.dead_letter_exchange.into(),
             ExchangeKind::Fanout,
             durable_exchange,
             FieldTable::default(),
         )
         .await
-        .map_err(|source| BusError::Declare {
-            object: DLX,
-            source,
-        })?;
-
-    let mut quorum = FieldTable::default();
-    quorum.insert(
-        "x-queue-type".into(),
-        AMQPValue::LongString("quorum".into()),
-    );
+        .map_err(declare_err(stage.dead_letter_exchange))?;
     channel
-        .queue_declare(DEAD_LETTER_QUEUE.into(), durable_queue, quorum.clone())
+        .queue_declare(stage.dead_letter_queue.into(), durable_queue, quorum())
         .await
-        .map_err(|source| BusError::Declare {
-            object: DEAD_LETTER_QUEUE,
-            source,
-        })?;
+        .map_err(declare_err(stage.dead_letter_queue))?;
     channel
         .queue_bind(
-            DEAD_LETTER_QUEUE.into(),
-            DLX.into(),
+            stage.dead_letter_queue.into(),
+            stage.dead_letter_exchange.into(),
             "".into(),
             QueueBindOptions::default(),
             FieldTable::default(),
         )
         .await
-        .map_err(|source| BusError::Declare {
-            object: DEAD_LETTER_QUEUE,
-            source,
-        })?;
+        .map_err(declare_err(stage.dead_letter_queue))?;
 
-    let mut main = quorum;
-    main.insert(
-        "x-dead-letter-exchange".into(),
-        AMQPValue::LongString(DLX.into()),
-    );
-    main.insert(
-        "x-delivery-limit".into(),
-        AMQPValue::LongLongInt(DELIVERY_LIMIT),
-    );
-    channel
-        .queue_declare(QUEUE.into(), durable_queue, main)
-        .await
-        .map_err(|source| BusError::Declare {
-            object: QUEUE,
-            source,
-        })?;
-    channel
-        .queue_bind(
-            QUEUE.into(),
-            EXCHANGE.into(),
-            QUEUE_BINDING.into(),
-            QueueBindOptions::default(),
-            FieldTable::default(),
-        )
-        .await
-        .map_err(|source| BusError::Declare {
-            object: QUEUE,
-            source,
-        })?;
+    for queue in stage.queues {
+        channel
+            .queue_declare(queue.name.into(), durable_queue, queue_arguments(stage))
+            .await
+            .map_err(declare_err(queue.name))?;
+        for binding in queue.bindings {
+            channel
+                .queue_bind(
+                    queue.name.into(),
+                    stage.exchange.into(),
+                    (*binding).into(),
+                    QueueBindOptions::default(),
+                    FieldTable::default(),
+                )
+                .await
+                .map_err(declare_err(queue.name))?;
+        }
+    }
+    Ok(())
+}
 
+/// Idempotently declare all three stages. Safe to call from every producer and consumer on
+/// start-up.
+pub async fn declare_topology(channel: &Channel) -> Result<(), BusError> {
+    for stage in &STAGES {
+        declare_stage(channel, stage).await?;
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
-    #[test]
-    fn only_forwarded_severities_have_routing_keys() {
-        for severity in [
-            Severity::Informational,
-            Severity::Low,
-            Severity::Medium,
-            Severity::High,
-            Severity::Critical,
-        ] {
-            assert_eq!(routing_key(severity).is_some(), severity.is_forwarded());
-        }
+    const TOPOLOGY: &str = include_str!("../../../schemas/bus-topology.v2.json");
+
+    fn topology() -> Value {
+        serde_json::from_str(TOPOLOGY).unwrap()
     }
-
-    const TOPOLOGY: &str = include_str!("../../../schemas/bus-topology.v1.json");
 
     #[test]
     fn constants_match_shared_topology() {
-        let t: serde_json::Value = serde_json::from_str(TOPOLOGY).unwrap();
+        let t = topology();
+        assert_eq!(t["topology_version"], "2");
         assert_eq!(t["vhost"], VHOST);
-        assert_eq!(t["exchange"]["name"], EXCHANGE);
-        assert_eq!(t["exchange"]["type"], "topic");
-        assert_eq!(t["routing_keys"]["high"], ROUTING_KEY_HIGH);
-        assert_eq!(t["routing_keys"]["critical"], ROUTING_KEY_CRITICAL);
-        assert_eq!(t["queue"]["name"], QUEUE);
-        assert_eq!(t["queue"]["binding"], QUEUE_BINDING);
-        assert_eq!(t["queue"]["type"], "quorum");
-        assert_eq!(t["queue"]["delivery_limit"], DELIVERY_LIMIT);
-        assert_eq!(t["dead_letter"]["exchange"], DLX);
-        assert_eq!(t["dead_letter"]["queue"], DEAD_LETTER_QUEUE);
-        assert_eq!(t["headers"]["udm_version"], HEADER_UDM_VERSION);
         assert_eq!(t["content_type"], CONTENT_TYPE);
+        assert_eq!(t["headers"]["udm_version"], HEADER_UDM_VERSION);
+        assert_eq!(t["headers"]["traceparent"], HEADER_TRACEPARENT);
+        assert_eq!(t["headers"]["tracestate"], HEADER_TRACESTATE);
+        assert_eq!(t["queue_defaults"]["type"], QUEUE_TYPE);
+        assert_eq!(t["queue_defaults"]["delivery_limit"], DELIVERY_LIMIT);
+    }
+
+    #[test]
+    fn stages_match_shared_topology() {
+        let t = topology();
+        let stages = t["stages"].as_array().unwrap();
+        assert_eq!(stages.len(), STAGES.len());
+        for (json, stage) in stages.iter().zip(STAGES) {
+            assert_eq!(json["name"], stage.name);
+            assert_eq!(json["exchange"]["name"], stage.exchange);
+            assert_eq!(json["exchange"]["type"], "topic");
+            assert_eq!(json["dead_letter"]["exchange"], stage.dead_letter_exchange);
+            assert_eq!(json["dead_letter"]["queue"], stage.dead_letter_queue);
+            let queues = json["queues"].as_array().unwrap();
+            assert_eq!(queues.len(), stage.queues.len(), "{}", stage.name);
+            for (q, spec) in queues.iter().zip(stage.queues) {
+                assert_eq!(q["name"], spec.name);
+                let bindings: Vec<&str> = q["bindings"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|b| b.as_str().unwrap())
+                    .collect();
+                assert_eq!(bindings, spec.bindings, "{}", spec.name);
+            }
+        }
+    }
+
+    #[test]
+    fn routing_keys_match_shared_topology() {
+        let t = topology();
+        for stage in ["incidents", "analysed"] {
+            let json = t["stages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["name"] == stage)
+                .unwrap();
+            assert_eq!(json["routing_keys"]["medium"], ROUTING_KEY_MEDIUM);
+            assert_eq!(json["routing_keys"]["high"], ROUTING_KEY_HIGH);
+            assert_eq!(json["routing_keys"]["critical"], ROUTING_KEY_CRITICAL);
+            assert_eq!(json["routing_key"], "incident.<severity>");
+        }
+        assert_eq!(t["stages"][0]["routing_key"], "raw.<source_type>");
+    }
+
+    #[test]
+    fn raw_routing_key_is_raw_dot_source_type() {
+        let source = SourceType::try_from("windows-security").unwrap();
+        assert_eq!(raw_routing_key(&source), "raw.windows-security");
+    }
+
+    #[test]
+    fn incident_routing_keys_by_severity() {
+        let expected = [
+            (SentinelSeverityId::Unknown, None),
+            (SentinelSeverityId::Informational, None),
+            (SentinelSeverityId::Low, None),
+            (SentinelSeverityId::Medium, Some(ROUTING_KEY_MEDIUM)),
+            (SentinelSeverityId::High, Some(ROUTING_KEY_HIGH)),
+            (SentinelSeverityId::Critical, Some(ROUTING_KEY_CRITICAL)),
+            (SentinelSeverityId::Other, None),
+        ];
+        assert_eq!(expected.len(), SentinelSeverityId::ALL.len());
+        for (severity, key) in expected {
+            assert_eq!(routing_key(severity), key, "{severity}");
+            assert_eq!(incidents_routing_key(severity), key, "{severity}");
+            assert_eq!(analysed_routing_key(severity), key, "{severity}");
+        }
+    }
+
+    #[test]
+    fn only_forwarded_severities_reach_the_opencti_queue() {
+        let bindings = ANALYSED.queues[0].bindings;
+        for severity in SentinelSeverityId::ALL {
+            let routed = analysed_routing_key(severity).is_some_and(|k| bindings.contains(&k));
+            assert_eq!(routed, severity.is_forwarded(), "{severity}");
+        }
+    }
+
+    /// Invariant 1: no severity Sentinel can assign ranks High or above yet is unroutable or
+    /// unforwardable (the Fatal gap: OCSF Fatal outranks Critical but is not forwarded, so it
+    /// is not a Sentinel severity).
+    #[test]
+    fn every_severity_ranked_high_or_above_is_routed_and_forwardable() {
+        let high = SentinelSeverityId::High.rank();
+        let bindings = ANALYSED.queues[0].bindings;
+        for severity in SentinelSeverityId::ALL
+            .into_iter()
+            .filter(|s| s.rank() >= high)
+        {
+            let incidents = incidents_routing_key(severity);
+            let analysed = analysed_routing_key(severity);
+            assert!(incidents.is_some(), "{severity} has no incidents key");
+            assert!(
+                analysed.is_some_and(|k| bindings.contains(&k)),
+                "{severity} does not reach the OpenCTI queue"
+            );
+            assert!(severity.is_forwarded(), "{severity} is not forwardable");
+        }
+    }
+
+    #[test]
+    fn queue_arguments_dead_letter_to_their_stage() {
+        for stage in STAGES {
+            let args = queue_arguments(&stage);
+            let inner = args.inner();
+            assert_eq!(
+                inner.get("x-dead-letter-exchange"),
+                Some(&AMQPValue::LongString(stage.dead_letter_exchange.into()))
+            );
+            assert_eq!(
+                inner.get("x-delivery-limit"),
+                Some(&AMQPValue::LongLongInt(DELIVERY_LIMIT))
+            );
+            assert_eq!(
+                inner.get("x-queue-type"),
+                Some(&AMQPValue::LongString(QUEUE_TYPE.into()))
+            );
+        }
     }
 }

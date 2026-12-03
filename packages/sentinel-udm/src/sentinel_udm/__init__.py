@@ -1,0 +1,73 @@
+"""Python mirror of Sentinel's canonical model v2 (ADR 0006).
+
+OCSF 1.10.0 records, STIX 2.1 intel, CloudEvents 1.0 envelopes.
+
+Source of truth: ``schemas/udm/v2/udm.schema.json``. Rust mirror: ``crates/sentinel-core``.
+Models, deterministic IDs and pure checks only: no I/O, no network clients.
+"""
+
+from __future__ import annotations
+
+from sentinel_udm.cloudevents import IncidentMessage, RawRecord
+from sentinel_udm.integrity import Violation, ViolationCode, check_integrity, check_wire
+from sentinel_udm.model import (
+    AnalysisNote,
+    Analyst,
+    Claim,
+    Entity,
+    ExpectedIncident,
+    HuntQuery,
+    IncidentBundle,
+    Producer,
+    Scenario,
+    TechniqueStep,
+)
+from sentinel_udm.ocsf import (
+    Authentication,
+    DetectionFinding,
+    Event,
+    FileActivity,
+    IncidentFinding,
+    NetworkActivity,
+    ProcessActivity,
+    SmbActivity,
+    WindowsServiceActivity,
+)
+from sentinel_udm.primitives import OCSF_VERSION, UDM_VERSION, Origin, SeverityId, Tlp, dump, dumps
+from sentinel_udm.stix import Indicator
+
+__all__ = [
+    "OCSF_VERSION",
+    "UDM_VERSION",
+    "AnalysisNote",
+    "Analyst",
+    "Authentication",
+    "Claim",
+    "DetectionFinding",
+    "Entity",
+    "Event",
+    "ExpectedIncident",
+    "FileActivity",
+    "HuntQuery",
+    "IncidentBundle",
+    "IncidentFinding",
+    "IncidentMessage",
+    "Indicator",
+    "NetworkActivity",
+    "Origin",
+    "ProcessActivity",
+    "Producer",
+    "RawRecord",
+    "Scenario",
+    "SeverityId",
+    "SmbActivity",
+    "TechniqueStep",
+    "Tlp",
+    "Violation",
+    "ViolationCode",
+    "WindowsServiceActivity",
+    "check_integrity",
+    "check_wire",
+    "dump",
+    "dumps",
+]

@@ -1,4 +1,4 @@
-# Publishing to OpenCTI. Consumed by python/src/sentinel_cti. Token and URL: OPENCTI_* env vars.
+# Publishing to OpenCTI. Consumed by threat-intel/connector (sentinel-cti). Token and URL: OPENCTI_* env vars.
 connector:
   name: sentinel
   type: EXTERNAL_IMPORT          # sends STIX bundles through OpenCTI's own queue and workers

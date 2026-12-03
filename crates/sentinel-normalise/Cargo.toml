@@ -1,0 +1,23 @@
+[package]
+name = "sentinel-normalise"
+description = "Source-native records (CloudEvents RawRecords) to OCSF 1.10.0 events"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+sentinel-core.workspace = true
+serde.workspace = true
+# raw_value: borrow `data` and source fields as `&RawValue`, so raw_data keeps source key
+# order and unmapped values are copied without a second full parse.
+serde_json = { workspace = true, features = ["raw_value"] }
+thiserror.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+jsonschema.workspace = true
+proptest.workspace = true

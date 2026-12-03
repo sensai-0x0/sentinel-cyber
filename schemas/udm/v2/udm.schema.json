@@ -1,0 +1,574 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sentinel-cyber/schemas/udm/v2/udm.schema.json",
+  "title": "Sentinel canonical data model v2 (OCSF 1.10.0 + STIX 2.1 + CloudEvents 1.0)",
+  "description": "Source of truth for every object Sentinel handles (ADR 0006). Validate against a type with {\"$ref\": \"#/$defs/<Type>\"}. Dispatch: has `specversion` → RawRecord or IncidentMessage (by `type`; any other envelope type is an error, never a guess); has `class_uid` → ocsf.Event, ocsf.DetectionFinding (2004) or ocsf.IncidentFinding (2005); `type`=indicator → stix.Indicator; has `incident` + `udm_version` → IncidentBundle; id prefix ent-- → Entity, ana-- → AnalysisNote, scn-- → Scenario. OCSF objects allow further OCSF 1.10.0 attributes (forward compatible); Sentinel-owned objects are closed. Cross-object integrity is checked in code (sentinel_core::udm::integrity, sentinel_udm.integrity).",
+  "$defs": {
+
+    "UdmVersion": { "const": "2" },
+    "OcsfVersion": { "const": "1.10.0" },
+    "Uuid": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
+    "LogId":      { "type": "string", "pattern": "^log--[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
+    "EventId":    { "type": "string", "pattern": "^evt--[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
+    "EntityId":   { "type": "string", "pattern": "^ent--[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
+    "FindingId":  { "type": "string", "pattern": "^fnd--[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
+    "IncidentId": { "type": "string", "pattern": "^inc--[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
+    "AnalysisId": { "type": "string", "pattern": "^ana--[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
+    "ScenarioId": { "type": "string", "pattern": "^scn--[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
+    "StixIndicatorId": { "type": "string", "pattern": "^indicator--[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
+    "EvidenceRef": {
+      "description": "Anything an analysis claim may cite.",
+      "anyOf": [
+        { "$ref": "#/$defs/EventId" }, { "$ref": "#/$defs/EntityId" },
+        { "$ref": "#/$defs/FindingId" }, { "$ref": "#/$defs/StixIndicatorId" }
+      ]
+    },
+
+    "Timestamp": { "type": "string", "format": "date-time", "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,6})?Z$", "description": "RFC 3339 UTC: uppercase T, Z, at most 6 fraction digits, no leap seconds, so both mirrors parse and order timestamps identically. Used by CloudEvents, STIX and the Sentinel layer." },
+    "EpochMillis": { "type": "integer", "minimum": 0, "description": "OCSF timestamp_t: milliseconds since the Unix epoch." },
+    "Origin": { "enum": ["synthetic", "production", "replay"] },
+    "OriginLabel": { "enum": ["origin:synthetic", "origin:production", "origin:replay"] },
+    "Tlp": { "enum": ["TLP:CLEAR", "TLP:GREEN", "TLP:AMBER", "TLP:AMBER+STRICT", "TLP:RED"] },
+    "TechniqueId": { "type": "string", "pattern": "^(AML\\.)?T[0-9]{4}(\\.[0-9]{3})?$", "description": "MITRE ATT&CK (T1003.001) or MITRE ATLAS (AML.T0051.001) technique or sub-technique ID." },
+    "TacticId": { "type": "string", "pattern": "^(AML\\.)?TA[0-9]{4}$", "description": "MITRE ATT&CK (TA0006) or MITRE ATLAS (AML.TA0005) tactic ID." },
+    "SeverityId": { "enum": [0, 1, 2, 3, 4, 5, 6, 99], "description": "OCSF: 0 Unknown, 1 Informational, 2 Low, 3 Medium, 4 High, 5 Critical, 6 Fatal, 99 Other." },
+    "SentinelSeverityId": { "enum": [0, 1, 2, 3, 4, 5, 99], "description": "Severity Sentinel assigns to findings and incidents: OCSF SeverityId without 6 Fatal. Sentinel never assigns Fatal, so nothing it produces is unforwardable for ranking above Critical." },
+    "ForwardedSeverityId": { "enum": [4, 5] },
+    "SourceType": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$", "description": "The same alphabet as the RawRecord `type` segment." },
+    "SafeToken": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$", "description": "A plain identifier that is safe to write into triage reasons (analyst names and versions)." },
+    "ModelId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$" },
+    "Producer": {
+      "type": "object", "additionalProperties": false, "required": ["component", "version"],
+      "properties": { "component": { "type": "string", "minLength": 1 }, "version": { "type": "string", "minLength": 1 } }
+    },
+
+    "cloudevents.Envelope": {
+      "description": "CloudEvents 1.0 structured-mode JSON. Extension attributes: sentinelorigin, sentinelsourcetype, traceparent (W3C Trace Context).",
+      "type": "object",
+      "required": ["specversion", "id", "source", "type", "time", "datacontenttype", "sentinelorigin", "data"],
+      "properties": {
+        "specversion": { "const": "1.0" },
+        "id": { "type": "string", "minLength": 1 },
+        "source": { "type": "string", "format": "uri-reference", "minLength": 1 },
+        "type": { "type": "string", "pattern": "^com\\.github\\.sensai-0x0\\.sentinel\\.[a-z0-9]+(\\.[a-z0-9-]+)*\\.v2$" },
+        "time": { "$ref": "#/$defs/Timestamp" },
+        "subject": { "type": "string", "minLength": 1 },
+        "datacontenttype": { "enum": ["application/json", "text/plain"] },
+        "dataschema": { "type": "string", "format": "uri" },
+        "sentinelorigin": { "$ref": "#/$defs/Origin" },
+        "sentinelsourcetype": { "$ref": "#/$defs/SourceType" },
+        "traceparent": { "type": "string", "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$" },
+        "data": {}
+      }
+    },
+
+    "RawRecord": {
+      "description": "A source-native log record as emitted (simulator → sentinel.raw) or read (OpenSearch). `subject` is <index>/<document id>; `data` is the original record (object for JSON sources, string otherwise).",
+      "allOf": [
+        { "$ref": "#/$defs/cloudevents.Envelope" },
+        {
+          "type": "object",
+          "required": ["subject", "sentinelsourcetype"],
+          "properties": {
+            "id": { "$ref": "#/$defs/LogId" },
+            "type": { "type": "string", "pattern": "^com\\.github\\.sensai-0x0\\.sentinel\\.raw\\.[a-z0-9-]+\\.v2$" },
+            "data": { "type": ["object", "string"] }
+          }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+
+    "IncidentMessage": {
+      "description": "An incident bundle on sentinel.incidents (from the correlator) or sentinel.analysed (from the agent network).",
+      "allOf": [
+        { "$ref": "#/$defs/cloudevents.Envelope" },
+        {
+          "type": "object",
+          "properties": {
+            "id": { "$ref": "#/$defs/IncidentId" },
+            "type": { "enum": ["com.github.sensai-0x0.sentinel.incident.correlated.v2", "com.github.sensai-0x0.sentinel.incident.analysed.v2"] },
+            "datacontenttype": { "const": "application/json" },
+            "data": { "$ref": "#/$defs/IncidentBundle" }
+          }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+
+    "ocsf.Product": {
+      "type": "object", "required": ["name", "vendor_name"],
+      "properties": { "name": { "type": "string" }, "vendor_name": { "type": "string" }, "version": { "type": "string" }, "uid": { "type": "string" } }
+    },
+    "ocsf.Metadata": {
+      "type": "object",
+      "required": ["version", "product", "uid", "labels"],
+      "properties": {
+        "version": { "$ref": "#/$defs/OcsfVersion" },
+        "product": { "$ref": "#/$defs/ocsf.Product" },
+        "uid": { "type": "string", "minLength": 1, "description": "Sentinel profile: the deterministic ID. Each class constrains it: events evt--, detection findings fnd--, incidents inc--." },
+        "original_event_uid": { "$ref": "#/$defs/LogId", "description": "Sentinel profile: the RawRecord id (log--) this was normalised from." },
+        "event_code": { "type": "string", "description": "The source event ID or code, e.g. Sysmon 1 or Security 4624." },
+        "correlation_uid": { "type": "string" },
+        "log_name": { "type": "string", "description": "Source index or stream." },
+        "log_provider": { "type": "string", "description": "Source type key, e.g. sysmon." },
+        "labels": { "type": "array", "items": { "type": "string" }, "contains": { "$ref": "#/$defs/OriginLabel" }, "minContains": 1, "maxContains": 1 },
+        "profiles": { "type": "array", "items": { "enum": ["cloud", "datetime", "host", "osint", "record_integrity", "security_control"] } },
+        "processed_time": { "$ref": "#/$defs/EpochMillis" },
+        "logged_time": { "$ref": "#/$defs/EpochMillis" }
+      }
+    },
+    "ocsf.Os": {
+      "type": "object", "required": ["name", "type_id"],
+      "properties": { "name": { "type": "string" }, "type_id": { "type": "integer" }, "version": { "type": "string" } }
+    },
+    "ocsf.Device": {
+      "type": "object", "required": ["type_id"],
+      "properties": {
+        "type_id": { "enum": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 99] },
+        "type": { "type": "string" },
+        "hostname": { "type": "string" }, "name": { "type": "string" }, "uid": { "type": "string" },
+        "ip": { "type": "string" }, "domain": { "type": "string" },
+        "os": { "$ref": "#/$defs/ocsf.Os" }
+      }
+    },
+    "ocsf.User": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" }, "domain": { "type": "string" }, "uid": { "type": "string" },
+        "display_name": { "type": "string" },
+        "type_id": { "enum": [0, 1, 2, 3, 4, 99] }, "type": { "type": "string" }
+      }
+    },
+    "ocsf.Fingerprint": {
+      "type": "object", "required": ["algorithm_id", "value"],
+      "properties": { "algorithm_id": { "type": "integer" }, "algorithm": { "type": "string" }, "value": { "type": "string", "minLength": 1 } }
+    },
+    "ocsf.File": {
+      "type": "object", "required": ["name", "type_id"],
+      "properties": {
+        "name": { "type": "string" }, "path": { "type": "string" },
+        "type_id": { "enum": [0, 1, 2, 3, 4, 5, 6, 7, 8, 99] }, "type": { "type": "string" },
+        "hashes": { "type": "array", "items": { "$ref": "#/$defs/ocsf.Fingerprint" } }
+      }
+    },
+    "ocsf.Process": {
+      "type": "object",
+      "properties": {
+        "pid": { "type": "integer" }, "uid": { "type": "string" }, "name": { "type": "string" },
+        "cmd_line": { "type": "string" },
+        "created_time": { "$ref": "#/$defs/EpochMillis" },
+        "file": { "$ref": "#/$defs/ocsf.File" },
+        "user": { "$ref": "#/$defs/ocsf.User" },
+        "parent_process": { "$ref": "#/$defs/ocsf.Process" }
+      }
+    },
+    "ocsf.Actor": {
+      "type": "object",
+      "properties": { "user": { "$ref": "#/$defs/ocsf.User" }, "process": { "$ref": "#/$defs/ocsf.Process" } }
+    },
+    "ocsf.NetworkEndpoint": {
+      "type": "object",
+      "properties": {
+        "ip": { "type": "string" }, "port": { "type": "integer", "minimum": 0, "maximum": 65535 },
+        "hostname": { "type": "string" }, "uid": { "type": "string" }, "domain": { "type": "string" }
+      }
+    },
+    "ocsf.ConnectionInfo": {
+      "type": "object",
+      "properties": {
+        "protocol_name": { "type": "string" }, "protocol_num": { "type": "integer" },
+        "direction_id": { "enum": [0, 1, 2, 3, 4, 99] }, "direction": { "type": "string" }
+      }
+    },
+    "ocsf.Observable": {
+      "type": "object", "required": ["name", "type_id", "value"],
+      "description": "Sentinel profile: name is the attribute path (e.g. actor.user), value is the normalised entity key, so every observable resolves to an Entity.",
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "type_id": { "type": "integer", "description": "OCSF observable type: 1 Hostname, 2 IP Address, 4 User Name, 5 Email Address, 6 URL String, 7 File Name, 8 Hash, 9 Process Name, 10 Resource UID, 20 Endpoint, 21 User, 24 File, 25 Process, 45 File Path, …" },
+        "type": { "type": "string" },
+        "value": { "type": "string", "minLength": 1 }
+      }
+    },
+    "ocsf.Tactic": { "type": "object", "required": ["uid"], "properties": { "uid": { "$ref": "#/$defs/TacticId" }, "name": { "type": "string" }, "src_url": { "type": "string" } } },
+    "ocsf.Technique": { "type": "object", "required": ["uid"], "properties": { "uid": { "type": "string", "pattern": "^(AML\\.)?T[0-9]{4}$" }, "name": { "type": "string" }, "src_url": { "type": "string" } } },
+    "ocsf.SubTechnique": { "type": "object", "required": ["uid"], "properties": { "uid": { "type": "string", "pattern": "^(AML\\.)?T[0-9]{4}\\.[0-9]{3}$" }, "name": { "type": "string" }, "src_url": { "type": "string" } } },
+    "ocsf.Mitigation": {
+      "type": "object", "required": ["uid"],
+      "description": "OCSF mitigation: a MITRE ATT&CK (M1040) or ATLAS (AML.M0020) mitigation.",
+      "properties": { "uid": { "type": "string", "pattern": "^(AML\\.)?M[0-9]{4}$" }, "name": { "type": "string" }, "src_url": { "type": "string" } }
+    },
+    "ocsf.Attack": {
+      "type": "object", "required": ["technique", "version"],
+      "properties": {
+        "tactic": { "$ref": "#/$defs/ocsf.Tactic" },
+        "tactics": { "type": "array", "items": { "$ref": "#/$defs/ocsf.Tactic" } },
+        "technique": { "$ref": "#/$defs/ocsf.Technique" },
+        "sub_technique": { "$ref": "#/$defs/ocsf.SubTechnique" },
+        "mitigation": { "$ref": "#/$defs/ocsf.Mitigation" },
+        "version": { "type": "string", "description": "Matrix version: ATT&CK (e.g. 20.1) or ATLAS (e.g. 2026.11), matching the technique ID family." }
+      }
+    },
+    "ocsf.Analytic": {
+      "type": "object", "required": ["uid", "type_id"],
+      "description": "Sentinel profile: uid = fingerprint id, version = fingerprint version. type_id: 1 Rule (sequence), 2 Behavioral, 3 Statistical, 9 Exact Data Match (atomic).",
+      "properties": {
+        "uid": { "type": "string", "pattern": "^fp-[a-z0-9]+(-[a-z0-9]+)*$" }, "name": { "type": "string" },
+        "type_id": { "enum": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 99] }, "type": { "type": "string" },
+        "version": { "type": "string" }
+      }
+    },
+    "ocsf.RelatedEvent": {
+      "type": "object", "required": ["uid", "type_uid"],
+      "properties": {
+        "uid": { "$ref": "#/$defs/EventId" },
+        "type_uid": { "type": "integer" },
+        "type_id": { "enum": [1, 2, 3] },
+        "severity_id": { "$ref": "#/$defs/SeverityId" },
+        "attacks": { "type": "array", "items": { "$ref": "#/$defs/ocsf.Attack" } }
+      }
+    },
+    "ocsf.FindingInfo": {
+      "type": "object", "required": ["uid", "title"],
+      "properties": {
+        "uid": { "$ref": "#/$defs/FindingId" },
+        "title": { "type": "string", "minLength": 1 },
+        "desc": { "type": "string" },
+        "analytic": { "$ref": "#/$defs/ocsf.Analytic" },
+        "attacks": { "type": "array", "items": { "$ref": "#/$defs/ocsf.Attack" } },
+        "related_events": { "type": "array", "items": { "$ref": "#/$defs/ocsf.RelatedEvent" } },
+        "types": { "type": "array", "items": { "type": "string" } },
+        "created_time": { "$ref": "#/$defs/EpochMillis" },
+        "first_seen_time": { "$ref": "#/$defs/EpochMillis" },
+        "last_seen_time": { "$ref": "#/$defs/EpochMillis" }
+      }
+    },
+    "ocsf.Osint": {
+      "type": "object", "required": ["type_id", "value", "uid"],
+      "description": "OCSF osint profile. Sentinel profile: uid = the STIX indicator id that matched.",
+      "properties": {
+        "uid": { "$ref": "#/$defs/StixIndicatorId" },
+        "type_id": { "enum": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 99] }, "type": { "type": "string" },
+        "value": { "type": "string", "minLength": 1 },
+        "confidence_id": { "enum": [0, 1, 2, 3, 99] },
+        "tlp": { "type": "string" }, "src_url": { "type": "string" }
+      }
+    },
+    "ocsf.WinService": {
+      "type": "object", "required": ["name"],
+      "properties": {
+        "name": { "type": "string" }, "cmd_line": { "type": "string" },
+        "service_start_type_id": { "enum": [0, 1, 2, 3, 4, 5, 99] },
+        "service_type_id": { "enum": [0, 1, 2, 3, 4, 99] },
+        "service_start_name": { "type": "string" }
+      }
+    },
+
+    "ocsf.BaseEvent": {
+      "description": "OCSF 1.10.0 base_event with the Sentinel profile: observables and metadata.uid/labels required.",
+      "type": "object",
+      "required": ["class_uid", "category_uid", "activity_id", "type_uid", "time", "severity_id", "metadata", "observables"],
+      "properties": {
+        "class_uid": { "type": "integer" }, "class_name": { "type": "string" },
+        "category_uid": { "type": "integer" }, "category_name": { "type": "string" },
+        "activity_id": { "type": "integer" }, "activity_name": { "type": "string" },
+        "type_uid": { "type": "integer", "description": "class_uid * 100 + activity_id (checked in code)." },
+        "type_name": { "type": "string" },
+        "time": { "$ref": "#/$defs/EpochMillis" },
+        "time_dt": { "$ref": "#/$defs/Timestamp" },
+        "start_time": { "$ref": "#/$defs/EpochMillis" }, "end_time": { "$ref": "#/$defs/EpochMillis" },
+        "severity_id": { "$ref": "#/$defs/SeverityId" }, "severity": { "type": "string" },
+        "status_id": { "type": "integer" }, "status": { "type": "string" },
+        "message": { "type": "string" },
+        "metadata": { "$ref": "#/$defs/ocsf.Metadata" },
+        "observables": { "type": "array", "items": { "$ref": "#/$defs/ocsf.Observable" } },
+        "device": { "$ref": "#/$defs/ocsf.Device" },
+        "actor": { "$ref": "#/$defs/ocsf.Actor" },
+        "raw_data": { "type": "string", "description": "The original record, verbatim." },
+        "unmapped": { "type": "object", "description": "Every source field not mapped to an OCSF attribute. Nothing is discarded." }
+      }
+    },
+
+    "ocsf.FileActivity": {
+      "allOf": [{ "$ref": "#/$defs/ocsf.BaseEvent" }, {
+        "required": ["file"],
+        "properties": { "class_uid": { "const": 1001 }, "metadata": { "properties": { "uid": { "$ref": "#/$defs/EventId" } } }, "category_uid": { "const": 1 }, "activity_id": { "enum": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 99] }, "file": { "$ref": "#/$defs/ocsf.File" } }
+      }]
+    },
+    "ocsf.ProcessActivity": {
+      "allOf": [{ "$ref": "#/$defs/ocsf.BaseEvent" }, {
+        "required": ["process", "device"],
+        "properties": {
+          "class_uid": { "const": 1007 }, "metadata": { "properties": { "uid": { "$ref": "#/$defs/EventId" } } }, "category_uid": { "const": 1 }, "activity_id": { "enum": [0, 1, 2, 3, 4, 5, 99] },
+          "process": { "$ref": "#/$defs/ocsf.Process" },
+          "requested_permissions": { "type": "integer" }, "actual_permissions": { "type": "integer" }
+        }
+      }]
+    },
+    "ocsf.Authentication": {
+      "allOf": [{ "$ref": "#/$defs/ocsf.BaseEvent" }, {
+        "required": ["user"],
+        "properties": {
+          "class_uid": { "const": 3002 }, "metadata": { "properties": { "uid": { "$ref": "#/$defs/EventId" } } }, "category_uid": { "const": 3 }, "activity_id": { "enum": [0, 1, 2, 3, 4, 5, 6, 7, 99] },
+          "user": { "$ref": "#/$defs/ocsf.User" },
+          "src_endpoint": { "$ref": "#/$defs/ocsf.NetworkEndpoint" }, "dst_endpoint": { "$ref": "#/$defs/ocsf.NetworkEndpoint" },
+          "logon_type_id": { "enum": [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 99] }, "logon_type": { "type": "string" },
+          "auth_protocol_id": { "enum": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 99] }, "auth_protocol": { "type": "string" },
+          "is_remote": { "type": "boolean" }
+        }
+      }]
+    },
+    "ocsf.NetworkActivity": {
+      "allOf": [{ "$ref": "#/$defs/ocsf.BaseEvent" }, {
+        "required": ["src_endpoint", "dst_endpoint"],
+        "properties": {
+          "class_uid": { "const": 4001 }, "metadata": { "properties": { "uid": { "$ref": "#/$defs/EventId" } } }, "category_uid": { "const": 4 }, "activity_id": { "enum": [0, 1, 2, 3, 4, 5, 6, 7, 99] },
+          "src_endpoint": { "$ref": "#/$defs/ocsf.NetworkEndpoint" }, "dst_endpoint": { "$ref": "#/$defs/ocsf.NetworkEndpoint" },
+          "connection_info": { "$ref": "#/$defs/ocsf.ConnectionInfo" }
+        }
+      }]
+    },
+    "ocsf.SmbActivity": {
+      "allOf": [{ "$ref": "#/$defs/ocsf.BaseEvent" }, {
+        "required": ["share"],
+        "properties": {
+          "class_uid": { "const": 4006 }, "metadata": { "properties": { "uid": { "$ref": "#/$defs/EventId" } } }, "category_uid": { "const": 4 }, "activity_id": { "enum": [0, 1, 2, 3, 4, 5, 6, 99] },
+          "share": { "type": "string" }, "share_type_id": { "enum": [0, 1, 2, 3, 99] }, "share_type": { "type": "string" },
+          "src_endpoint": { "$ref": "#/$defs/ocsf.NetworkEndpoint" }, "dst_endpoint": { "$ref": "#/$defs/ocsf.NetworkEndpoint" },
+          "file": { "$ref": "#/$defs/ocsf.File" }
+        }
+      }]
+    },
+    "ocsf.WindowsServiceActivity": {
+      "allOf": [{ "$ref": "#/$defs/ocsf.BaseEvent" }, {
+        "required": ["win_service", "device"],
+        "properties": {
+          "class_uid": { "const": 201004 }, "metadata": { "properties": { "uid": { "$ref": "#/$defs/EventId" } } }, "category_uid": { "const": 1 }, "activity_id": { "enum": [0, 1, 2, 3, 4, 5, 6, 7, 99] },
+          "win_service": { "$ref": "#/$defs/ocsf.WinService" }
+        }
+      }]
+    },
+    "ocsf.Event": {
+      "description": "Any supported normalised OCSF activity event.",
+      "oneOf": [
+        { "$ref": "#/$defs/ocsf.FileActivity" }, { "$ref": "#/$defs/ocsf.ProcessActivity" },
+        { "$ref": "#/$defs/ocsf.Authentication" }, { "$ref": "#/$defs/ocsf.NetworkActivity" },
+        { "$ref": "#/$defs/ocsf.SmbActivity" }, { "$ref": "#/$defs/ocsf.WindowsServiceActivity" }
+      ]
+    },
+
+    "ocsf.DetectionFinding": {
+      "description": "OCSF 2004. One fingerprint matched one or more events (finding_info.related_events). Atomic intel hits carry the osint profile.",
+      "allOf": [{ "$ref": "#/$defs/ocsf.BaseEvent" }, {
+        "required": ["finding_info", "confidence_score", "status_id"],
+        "properties": {
+          "class_uid": { "const": 2004 }, "metadata": { "properties": { "uid": { "$ref": "#/$defs/FindingId" } } }, "severity_id": { "$ref": "#/$defs/SentinelSeverityId" }, "category_uid": { "const": 2 }, "activity_id": { "enum": [0, 1, 2, 3, 99] },
+          "finding_info": {
+            "allOf": [{ "$ref": "#/$defs/ocsf.FindingInfo" }, { "required": ["analytic", "attacks", "related_events"], "properties": { "attacks": { "minItems": 1 }, "related_events": { "minItems": 1 } } }]
+          },
+          "confidence_score": { "type": "integer", "minimum": 0, "maximum": 100 },
+          "confidence_id": { "enum": [0, 1, 2, 3, 99] },
+          "is_alert": { "type": "boolean" },
+          "status_id": { "enum": [0, 1, 2, 3, 4, 5, 6, 99] },
+          "evidences": { "type": "array", "items": { "type": "object" } },
+          "osint": { "type": "array", "items": { "$ref": "#/$defs/ocsf.Osint" } }
+        }
+      }]
+    },
+
+    "ocsf.IncidentFinding": {
+      "description": "OCSF 2005. The incident itself; its members travel in the enclosing IncidentBundle.",
+      "allOf": [{ "$ref": "#/$defs/ocsf.BaseEvent" }, {
+        "required": ["finding_info_list", "status_id", "start_time", "end_time", "desc"],
+        "properties": {
+          "class_uid": { "const": 2005 }, "metadata": { "properties": { "uid": { "$ref": "#/$defs/IncidentId" } } }, "severity_id": { "$ref": "#/$defs/SentinelSeverityId" }, "category_uid": { "const": 2 }, "activity_id": { "enum": [0, 1, 2, 3, 99] },
+          "finding_info_list": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/ocsf.FindingInfo" } },
+          "status_id": { "enum": [0, 1, 2, 3, 4, 5, 99] },
+          "priority_id": { "enum": [0, 1, 2, 3, 4, 99] },
+          "impact_id": { "enum": [0, 1, 2, 3, 4, 99] },
+          "verdict_id": { "enum": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 99] },
+          "confidence_score": { "type": "integer", "minimum": 0, "maximum": 100 },
+          "is_suspected_breach": { "type": "boolean" },
+          "desc": { "type": "string", "minLength": 1, "description": "Markdown: the triage reasons." },
+          "attacks": { "type": "array", "items": { "$ref": "#/$defs/ocsf.Attack" } }
+        }
+      }]
+    },
+
+    "stix.KillChainPhase": {
+      "type": "object", "additionalProperties": false, "required": ["kill_chain_name", "phase_name"],
+      "properties": { "kill_chain_name": { "type": "string" }, "phase_name": { "type": "string" } }
+    },
+    "stix.Indicator": {
+      "description": "STIX 2.1 Indicator (SDO). Sentinel profile: deterministic id, origin in labels, single-comparison equality pattern when used for atomic matching.",
+      "type": "object",
+      "required": ["type", "spec_version", "id", "created", "modified", "pattern", "pattern_type", "valid_from", "labels"],
+      "properties": {
+        "type": { "const": "indicator" },
+        "spec_version": { "const": "2.1" },
+        "id": { "$ref": "#/$defs/StixIndicatorId" },
+        "created": { "$ref": "#/$defs/Timestamp" }, "modified": { "$ref": "#/$defs/Timestamp" },
+        "name": { "type": "string" }, "description": { "type": "string" },
+        "indicator_types": { "type": "array", "items": { "enum": ["anomalous-activity", "anonymization", "benign", "compromised", "malicious-activity", "attribution", "unknown"] } },
+        "pattern": { "type": "string", "minLength": 1 },
+        "pattern_type": { "enum": ["stix", "pcre", "sigma", "snort", "suricata", "yara"] },
+        "valid_from": { "$ref": "#/$defs/Timestamp" }, "valid_until": { "$ref": "#/$defs/Timestamp" },
+        "confidence": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "labels": { "type": "array", "items": { "type": "string" }, "contains": { "$ref": "#/$defs/OriginLabel" }, "minContains": 1, "maxContains": 1 },
+        "kill_chain_phases": { "type": "array", "items": { "$ref": "#/$defs/stix.KillChainPhase" } },
+        "external_references": { "type": "array", "items": { "type": "object" } },
+        "object_marking_refs": { "type": "array", "items": { "type": "string", "pattern": "^marking-definition--" } },
+        "created_by_ref": { "type": "string" }
+      }
+    },
+
+    "EntityType": { "enum": ["host", "user", "process", "file", "ip", "domain", "url", "email_address", "cloud_resource", "registry_key", "service"] },
+    "Criticality": { "enum": ["tier0", "tier1", "tier2", "tier3", "unknown"] },
+    "Entity": {
+      "description": "Sentinel entity registry entry, derived from OCSF observables. id = UUIDv5(entity:<type>:<key>); observables with the same key resolve to it.",
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "udm_version", "type", "key", "observable_type_id"],
+      "properties": {
+        "id": { "$ref": "#/$defs/EntityId" },
+        "udm_version": { "$ref": "#/$defs/UdmVersion" },
+        "type": { "$ref": "#/$defs/EntityType" },
+        "key": { "type": "string", "minLength": 1 },
+        "observable_type_id": { "type": "integer", "description": "OCSF observable type_id used when this entity appears in observables." },
+        "display_name": { "type": "string" },
+        "criticality": { "$ref": "#/$defs/Criticality" },
+        "attributes": { "type": "object" }
+      }
+    },
+
+    "TechniqueStep": {
+      "type": "object", "additionalProperties": false,
+      "required": ["technique", "first_seen", "last_seen", "finding_refs"],
+      "properties": {
+        "technique": { "$ref": "#/$defs/TechniqueId" },
+        "tactic": { "$ref": "#/$defs/ocsf.Tactic" },
+        "first_seen": { "$ref": "#/$defs/Timestamp" },
+        "last_seen": { "$ref": "#/$defs/Timestamp" },
+        "finding_refs": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/FindingId" } }
+      }
+    },
+
+    "Claim": {
+      "type": "object", "additionalProperties": false, "required": ["statement", "evidence_refs", "confidence"],
+      "properties": {
+        "statement": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "evidence_refs": { "type": "array", "minItems": 1, "maxItems": 100, "items": { "$ref": "#/$defs/EvidenceRef" } },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "HuntQuery": {
+      "type": "object", "additionalProperties": false, "required": ["purpose", "language", "query"],
+      "properties": {
+        "purpose": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "language": { "enum": ["opensearch-dsl", "ppl", "sigma", "ocsf-filter"] },
+        "query": { "oneOf": [{ "type": "string", "minLength": 1, "maxLength": 8000 }, { "type": "object", "maxProperties": 64 }] },
+        "expected_technique": { "$ref": "#/$defs/TechniqueId" }
+      }
+    },
+    "AnalysisNote": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "udm_version", "incident_ref", "analyst", "created_at", "summary", "claims"],
+      "properties": {
+        "id": { "$ref": "#/$defs/AnalysisId" },
+        "udm_version": { "$ref": "#/$defs/UdmVersion" },
+        "incident_ref": { "$ref": "#/$defs/IncidentId" },
+        "analyst": {
+          "type": "object", "additionalProperties": false, "required": ["kind", "name", "version"],
+          "properties": {
+            "kind": { "enum": ["deterministic", "agent"] }, "name": { "$ref": "#/$defs/SafeToken" },
+            "version": { "$ref": "#/$defs/SafeToken" }, "model": { "$ref": "#/$defs/ModelId" }
+          },
+          "if": { "properties": { "kind": { "const": "agent" } } }, "then": { "required": ["model"] }
+        },
+        "created_at": { "$ref": "#/$defs/Timestamp" },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "claims": { "type": "array", "maxItems": 50, "items": { "$ref": "#/$defs/Claim" } },
+        "severity_proposal_id": { "$ref": "#/$defs/SeverityId" },
+        "technique_proposals": { "type": "array", "items": { "$ref": "#/$defs/TechniqueId" } },
+        "hunt_queries": { "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/HuntQuery" } }
+      }
+    },
+
+    "IncidentBundle": {
+      "description": "Everything one piece of malicious activity is made of, closed under reference (ADR 0003/0006).",
+      "type": "object", "additionalProperties": false,
+      "required": ["udm_version", "id", "origin", "tlp", "title", "triage_reasons", "incident", "findings", "events", "entities", "chain", "indicators", "producer"],
+      "properties": {
+        "udm_version": { "$ref": "#/$defs/UdmVersion" },
+        "id": { "$ref": "#/$defs/IncidentId" },
+        "origin": { "$ref": "#/$defs/Origin" },
+        "tlp": { "$ref": "#/$defs/Tlp" },
+        "title": { "type": "string", "minLength": 1 },
+        "triage_reasons": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+        "incident": { "$ref": "#/$defs/ocsf.IncidentFinding" },
+        "findings": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/ocsf.DetectionFinding" } },
+        "events": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/ocsf.Event" } },
+        "entities": { "type": "array", "items": { "$ref": "#/$defs/Entity" } },
+        "chain": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/TechniqueStep" } },
+        "indicators": { "type": "array", "items": { "$ref": "#/$defs/stix.Indicator" } },
+        "analysis": { "type": "array", "items": { "$ref": "#/$defs/AnalysisNote" } },
+        "producer": { "$ref": "#/$defs/Producer" }
+      }
+    },
+    "WireIncidentBundle": {
+      "description": "A bundle the connector may publish: incident severity High (4) or Critical (5).",
+      "allOf": [
+        { "$ref": "#/$defs/IncidentBundle" },
+        { "properties": { "incident": { "properties": { "severity_id": { "$ref": "#/$defs/ForwardedSeverityId" } } } } }
+      ]
+    },
+
+    "ExpectedIncident": {
+      "type": "object", "additionalProperties": false,
+      "required": ["label", "min_severity_id", "techniques"],
+      "properties": {
+        "label": { "type": "string", "minLength": 1 },
+        "min_severity_id": { "$ref": "#/$defs/ForwardedSeverityId" },
+        "techniques": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/TechniqueId" } },
+        "ordered": { "type": "boolean", "default": false },
+        "event_refs": { "type": "array", "items": { "$ref": "#/$defs/EventId" } },
+        "raw_refs": { "type": "array", "items": { "$ref": "#/$defs/LogId" }, "description": "Resolved to events through metadata.original_event_uid." },
+        "entity_refs": { "type": "array", "items": { "$ref": "#/$defs/EntityId" } }
+      },
+      "anyOf": [{ "required": ["event_refs"] }, { "required": ["raw_refs"] }]
+    },
+    "Scenario": {
+      "description": "Ground truth for one synthetic dataset. Restricted: never an input to the system under test.",
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "udm_version", "origin", "name", "description", "kind", "attack_version", "ocsf_version", "files", "expected_incidents", "benign_refs"],
+      "properties": {
+        "id": { "$ref": "#/$defs/ScenarioId" },
+        "udm_version": { "$ref": "#/$defs/UdmVersion" },
+        "origin": { "const": "synthetic" },
+        "name": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
+        "description": { "type": "string", "minLength": 1 },
+        "kind": { "enum": ["attack", "benign", "mixed", "adversarial"] },
+        "author": { "type": "string" },
+        "attack_version": { "type": "string" },
+        "atlas_version": { "type": "string", "description": "MITRE ATLAS release the scenario's AML.* techniques are mapped to, e.g. 2026.11." },
+        "ocsf_version": { "$ref": "#/$defs/OcsfVersion" },
+        "files": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "raw": { "type": "string", "description": "NDJSON of RawRecord (CloudEvents)." },
+            "events": { "type": "string", "description": "NDJSON of ocsf.Event: the expected normalisation of raw." },
+            "entities": { "type": "string", "description": "NDJSON of Entity." },
+            "indicators": { "type": "string", "description": "NDJSON of stix.Indicator." }
+          },
+          "anyOf": [{ "required": ["raw"] }, { "required": ["events"] }]
+        },
+        "expected_incidents": { "type": "array", "items": { "$ref": "#/$defs/ExpectedIncident" } },
+        "benign_refs": {
+          "type": "array",
+          "items": { "anyOf": [{ "$ref": "#/$defs/EventId" }, { "$ref": "#/$defs/LogId" }] },
+          "description": "Events (or raw records) that must never be a member of a forwarded incident."
+        }
+      }
+    }
+  }
+}

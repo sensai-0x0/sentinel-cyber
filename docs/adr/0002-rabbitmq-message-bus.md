@@ -3,6 +3,10 @@
 - Status: Accepted
 - Date: 2026-12-03
 - Supersedes: the "bus choice: Proposed" part of ADR 0001
+- Amended by: ADR 0005 and ADR 0006. The exchange, routing keys and header names in the Decision
+  below are the original v1 design. Today's names are in `schemas/bus-topology.v2.json`: stage exchanges
+  `sentinel.raw`, `sentinel.incidents` and `sentinel.analysed`, the `x-udm-version` header, and the
+  CloudEvents `id` as `message_id`. The reasoning in this ADR is unchanged.
 
 ## Context
 The bus carries only the output of triage: High and Critical alerts. The high-velocity part
@@ -23,7 +27,8 @@ Options considered: RabbitMQ, Kafka, NATS JetStream, Redis Streams.
   redelivery harmless;
 - the contract version in an `x-contract-version` header, `message_id` = `alert_id`.
 
-The full topology is defined in `schemas/bus-topology.v1.json` and both languages test against it.
+The full topology is defined in `schemas/bus-topology.v2.json` (three stage exchanges since ADR 0005;
+v1 had a single `sentinel.alerts` exchange) and both languages test against it.
 
 ## Why RabbitMQ
 1. **It is already there.** OpenCTI requires RabbitMQ to run. Any SME running OpenCTI already

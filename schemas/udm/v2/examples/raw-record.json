@@ -1,0 +1,34 @@
+{
+  "specversion": "1.0",
+  "id": "log--9cc84a62-d936-5e60-9bc5-50e07dc17a2f",
+  "source": "/sentinel/simulator/reference-scenario",
+  "type": "com.github.sensai-0x0.sentinel.raw.sysmon.v2",
+  "time": "2026-11-20T09:12:03Z",
+  "subject": "logs-sysmon-2026.11.20/syn-0001",
+  "datacontenttype": "application/json",
+  "sentinelorigin": "synthetic",
+  "sentinelsourcetype": "sysmon",
+  "traceparent": "00-e8a4ec13ac3e50caa4ee85d40968972d-10ff69776f555081-01",
+  "data": {
+    "@timestamp": "2026-11-20T09:12:03Z",
+    "winlog": {
+      "channel": "Microsoft-Windows-Sysmon/Operational",
+      "event_id": 1,
+      "computer_name": "WS042.corp.example",
+      "record_id": 1001,
+      "event_data": {
+        "Image": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "CommandLine": "powershell.exe -nop -w hidden -enc SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQAIABOAGUAdAAuAFcAZQBiAEMAbABpAGUAbgB0ACkA",
+        "ProcessId": 5532,
+        "ProcessGuid": "{213AD3D6-C61E-5ED7-9AED-060FEB16DB36}",
+        "ParentImage": "C:\\Program Files\\Microsoft Office\\root\\Office16\\OUTLOOK.EXE",
+        "ParentProcessId": 4120,
+        "ParentProcessGuid": "{D7D788E1-A891-5DEC-86B8-37DA9DCCF6DD}",
+        "User": "CORP\\jdoe",
+        "IntegrityLevel": "Medium",
+        "CurrentDirectory": "C:\\Users\\jdoe\\",
+        "LogonId": "0x3e7a1"
+      }
+    }
+  }
+}

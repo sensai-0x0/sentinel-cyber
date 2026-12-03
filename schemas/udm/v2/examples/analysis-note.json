@@ -1,0 +1,55 @@
+{
+  "id": "ana--67aec873-c83a-5458-8962-37e638ee6955",
+  "udm_version": "2",
+  "incident_ref": "inc--61353a6a-ee30-5717-8af6-1d1bc7bc7e72",
+  "analyst": {
+    "kind": "agent",
+    "name": "analyst-agent:hypothesis",
+    "version": "0.1.0",
+    "model": "example-model"
+  },
+  "created_at": "2026-11-20T09:36:00Z",
+  "summary": "Credentials harvested on WS042 were reused within 14 minutes to execute on DC01; treat svc_backup as compromised.",
+  "claims": [
+    {
+      "statement": "svc_backup credentials were likely obtained from the LSASS dump on WS042.",
+      "evidence_refs": [
+        "fnd--feb09c84-4611-5bfc-a6b3-aa55d5ea65d7",
+        "evt--b351eb4e-5043-59e3-be1b-533769b93f67",
+        "ent--ff0c7d46-6ead-51eb-87a7-52a3626ce2fb"
+      ],
+      "confidence": 0.8
+    }
+  ],
+  "severity_proposal_id": 5,
+  "hunt_queries": [
+    {
+      "purpose": "Other hosts svc_backup logged on to from WS042 after the dump",
+      "language": "opensearch-dsl",
+      "expected_technique": "T1021.002",
+      "query": {
+        "bool": {
+          "filter": [
+            {
+              "term": {
+                "winlog.event_data.TargetUserName": "svc_backup"
+              }
+            },
+            {
+              "term": {
+                "winlog.event_data.IpAddress": "192.0.2.42"
+              }
+            },
+            {
+              "range": {
+                "@timestamp": {
+                  "gte": "2026-11-20T09:20:41Z"
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

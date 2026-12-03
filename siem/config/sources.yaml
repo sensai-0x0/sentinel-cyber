@@ -1,12 +1,19 @@
-# Source type registry. LogEvent.source.type must be a key here.
+# Source type registry (ADR 0006). A RawRecord's `sentinelsourcetype` (and the `raw.<source_type>`
+# routing key on sentinel.raw) must be a key here. Normalisation is Rust code in
+# crates/sentinel-normalise, one module per source type; records it cannot normalise are
+# dead-lettered with a reason, never dropped silently.
 sources:
   sysmon:
     vendor: Microsoft
     product: Sysmon
     format: json
-    mapping: mappings/sysmon.yaml
+    normaliser: sentinel_normalise::sysmon
+    opensearch_index: "logs-sysmon-*"
+    events: [1, 3, 10]          # process create, network connection, process access
   windows-security:
     vendor: Microsoft
     product: Windows Security Auditing
     format: json
-    mapping: mappings/windows-security.yaml
+    normaliser: sentinel_normalise::windows_security
+    opensearch_index: "logs-windows-security-*"
+    events: [4624, 5140, 7045]  # logon, network share access, service installed

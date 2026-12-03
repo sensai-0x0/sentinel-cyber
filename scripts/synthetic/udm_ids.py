@@ -52,10 +52,6 @@ def incident_id(seed_finding_id: str) -> str:
     return _id("inc", f"incident:{seed_finding_id}")
 
 
-def indicator_id(observable_type: str, value: str) -> str:
-    return _id("ind", f"indicator:{observable_type}:{normalise_key(observable_type, value)}")
-
-
 def scenario_id(name: str) -> str:
     return _id("scn", f"scenario:{name}")
 
