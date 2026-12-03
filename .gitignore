@@ -228,3 +228,15 @@ __marimo__/
 
 # Downloaded reference data (ATT&CK bundles etc.)
 .cache/
+
+# Sentinel data: only synthetic data is ever committed
+/siem/incoming/*
+!/siem/incoming/README.md
+!/siem/incoming/synthetic/
+/siem/processed/*
+!/siem/processed/README.md
+/threat-intel/incoming/*
+!/threat-intel/incoming/README.md
+!/threat-intel/incoming/synthetic/
+/threat-intel/processed/*
+!/threat-intel/processed/README.md

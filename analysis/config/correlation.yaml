@@ -1,0 +1,24 @@
+# Tier 1 deterministic correlation. Consumed by the planned sentinel-correlate crate.
+grouping:
+  # Findings join the same incident when they share any of these entity roles inside the window.
+  join_on: [host, user, process, ip]
+  window: 2h
+  max_incident_span: 24h
+closure:
+  # "Nothing left behind": once an incident exists, pull in everything that makes it up.
+  include_finding_events: true          # every event any member finding cites
+  include_event_entities: true          # every entity those events link to
+  include_matched_indicators: true      # every indicator any member finding cites
+  process_lineage:                      # parent/child process events of member processes
+    enabled: true
+    depth: 2
+    window: 30m
+  keep_member_severity: true            # low-severity steps stay members; they are never filtered
+severity:
+  floor_from_findings: max              # incident severity ≥ the highest member finding
+  amplifiers:
+    tier0_target: critical              # any member event targeting a tier0 entity
+    tactic_progression:                 # distinct tactics in chain order
+      3: high
+      4: critical
+    intel_corroboration: +1             # a member atomic finding raises one level (capped at critical)

@@ -29,7 +29,9 @@
       "Bash(git merge:*)",
       "Bash(git rev-list:*)",
       "Bash(git push origin develop)",
-      "Bash(git push -u origin develop)"
+      "Bash(git push -u origin develop)",
+      "Bash(cargo run -q -p sentinel-eval:*)",
+      "Bash(python3 -I scripts/synthetic/reference_scenario.py)"
     ],
     "deny": [
       "Read(./.env)",
@@ -44,7 +46,9 @@
       "Bash(uv publish:*)",
       "Bash(git push origin main:*)",
       "Bash(git push -u origin main:*)",
-      "Bash(git push --force-with-lease:*)"
+      "Bash(git push --force-with-lease:*)",
+      "Read(./**/restricted_ground_truth/**)",
+      "Edit(./**/restricted_ground_truth/**)"
     ]
   },
   "hooks": {
@@ -68,6 +72,16 @@
             "type": "command",
             "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/format.sh",
             "timeout": 60
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/validate-data.sh",
+            "timeout": 180
           }
         ]
       }

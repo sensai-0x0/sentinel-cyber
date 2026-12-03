@@ -1,0 +1,12 @@
+# Source type registry. LogEvent.source.type must be a key here.
+sources:
+  sysmon:
+    vendor: Microsoft
+    product: Sysmon
+    format: json
+    mapping: mappings/sysmon.yaml
+  windows-security:
+    vendor: Microsoft
+    product: Windows Security Auditing
+    format: json
+    mapping: mappings/windows-security.yaml
