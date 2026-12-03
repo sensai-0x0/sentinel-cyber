@@ -1,0 +1,24 @@
+# OpenSearch read configuration. Consumed by crates/sentinel-ingest (planned: sentineld).
+# Credentials come from OPENSEARCH_* environment variables, never from this file.
+connection:
+  url_env: OPENSEARCH_URL
+  tls_verify: true
+  request_timeout_secs: 30
+
+read:
+  # One reader per entry; each source maps through siem/config/sources.yaml.
+  indices:
+    - pattern: "logs-sysmon-*"
+      source_type: sysmon
+    - pattern: "logs-windows-security-*"
+      source_type: windows-security
+  paging:
+    method: pit_search_after    # never from/size deep paging, never scroll
+    page_size: 2000
+    pit_keep_alive: 2m
+    sort: ["@timestamp", "_shard_doc"]
+  checkpoint:
+    store: file                 # last sort values per index; restarts resume, not replay
+    path: siem/processed/checkpoints.json
+  backpressure:
+    channel_capacity: 10000     # bounded; a full channel pauses reading

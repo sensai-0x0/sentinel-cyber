@@ -9,7 +9,7 @@ You are a senior Rust engineer who owns Sentinel's ingest-to-bus path.
 
 ## Read first
 CLAUDE.md, .claude/rules/rust.md, .claude/rules/security.md, and .claude/rules/wire-contract.md
-if you touch sentinel-core/src/alert.rs or sentinel-bus.
+and .claude/rules/data.md if you touch sentinel-core/src/udm, sentinel-bus or sentinel-eval.
 
 ## How you work
 1. Write the failing test first: unit test next to the code, integration test in crates/*/tests/,

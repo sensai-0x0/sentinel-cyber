@@ -1,0 +1,737 @@
+{
+  "id": "inc--61353a6a-ee30-5717-8af6-1d1bc7bc7e72",
+  "udm_version": "1",
+  "origin": "synthetic",
+  "title": "Credential theft on WS042 followed by PsExec to DC01 as svc_backup",
+  "severity": "critical",
+  "triage_reasons": [
+    "sequence fp-lateral-admin-share-psexec reached tier0 host DC01 (critical)",
+    "kill-chain progression: execution → credential-access → lateral-movement",
+    "C2 indicator corroboration (203.0.113.50)"
+  ],
+  "first_seen": "2026-11-20T09:12:03Z",
+  "last_seen": "2026-11-20T09:34:15Z",
+  "techniques": [
+    {
+      "technique": "T1059.001",
+      "first_seen": "2026-11-20T09:12:03Z",
+      "last_seen": "2026-11-20T09:12:03Z",
+      "finding_refs": [
+        "fnd--c22dfd65-f68c-503f-91d4-4e13bdd30c35"
+      ],
+      "tactic": "execution"
+    },
+    {
+      "technique": "T1071.001",
+      "first_seen": "2026-11-20T09:12:05Z",
+      "last_seen": "2026-11-20T09:12:05Z",
+      "finding_refs": [
+        "fnd--dca221f6-f2a5-510e-9380-386cf8428af5"
+      ],
+      "tactic": "command-and-control"
+    },
+    {
+      "technique": "T1003.001",
+      "first_seen": "2026-11-20T09:20:41Z",
+      "last_seen": "2026-11-20T09:20:42Z",
+      "finding_refs": [
+        "fnd--feb09c84-4611-5bfc-a6b3-aa55d5ea65d7"
+      ],
+      "tactic": "credential-access"
+    },
+    {
+      "technique": "T1078.002",
+      "first_seen": "2026-11-20T09:34:10Z",
+      "last_seen": "2026-11-20T09:34:15Z",
+      "finding_refs": [
+        "fnd--f28f66fe-4f55-51f2-9912-a1b30ed12895"
+      ]
+    },
+    {
+      "technique": "T1021.002",
+      "first_seen": "2026-11-20T09:34:10Z",
+      "last_seen": "2026-11-20T09:34:15Z",
+      "finding_refs": [
+        "fnd--f28f66fe-4f55-51f2-9912-a1b30ed12895"
+      ],
+      "tactic": "lateral-movement"
+    },
+    {
+      "technique": "T1569.002",
+      "first_seen": "2026-11-20T09:34:10Z",
+      "last_seen": "2026-11-20T09:34:15Z",
+      "finding_refs": [
+        "fnd--f28f66fe-4f55-51f2-9912-a1b30ed12895"
+      ],
+      "tactic": "execution"
+    }
+  ],
+  "findings": [
+    {
+      "id": "fnd--c22dfd65-f68c-503f-91d4-4e13bdd30c35",
+      "udm_version": "1",
+      "fingerprint": {
+        "id": "fp-exec-office-encoded-powershell",
+        "version": 1,
+        "layer": "behavioural"
+      },
+      "techniques": [
+        "T1059.001"
+      ],
+      "confidence": 0.8,
+      "severity": "medium",
+      "event_refs": [
+        "evt--9e321644-213a-567a-b8af-4a0736790246"
+      ],
+      "evidence": [
+        "powershell -enc with -w hidden",
+        "parent OUTLOOK.EXE"
+      ],
+      "observed_at": "2026-11-20T09:12:03Z",
+      "producer": {
+        "component": "sentinel-fingerprint",
+        "version": "0.1.0"
+      }
+    },
+    {
+      "id": "fnd--dca221f6-f2a5-510e-9380-386cf8428af5",
+      "udm_version": "1",
+      "fingerprint": {
+        "id": "fp-c2-indicator-ip",
+        "version": 1,
+        "layer": "atomic"
+      },
+      "techniques": [
+        "T1071.001"
+      ],
+      "confidence": 0.9,
+      "severity": "high",
+      "event_refs": [
+        "evt--ce5d9004-e9a0-50e9-9f94-a0a89f410fff"
+      ],
+      "evidence": [
+        "destination 203.0.113.50 matches indicator"
+      ],
+      "observed_at": "2026-11-20T09:12:05Z",
+      "producer": {
+        "component": "sentinel-fingerprint",
+        "version": "0.1.0"
+      },
+      "intel_refs": [
+        "ind--ea041832-7ba2-5fe8-bba7-e21c33a5c993"
+      ]
+    },
+    {
+      "id": "fnd--feb09c84-4611-5bfc-a6b3-aa55d5ea65d7",
+      "udm_version": "1",
+      "fingerprint": {
+        "id": "fp-cred-lsass-dump",
+        "version": 1,
+        "layer": "behavioural"
+      },
+      "techniques": [
+        "T1003.001"
+      ],
+      "confidence": 0.95,
+      "severity": "high",
+      "event_refs": [
+        "evt--0674c5e2-91c4-514c-b186-c75a0cf29a2e",
+        "evt--8cbfd19f-29b4-5556-9c89-b761c7a67e61"
+      ],
+      "evidence": [
+        "procdump -ma lsass.exe",
+        "GrantedAccess 0x1fffff on lsass.exe"
+      ],
+      "observed_at": "2026-11-20T09:20:42Z",
+      "producer": {
+        "component": "sentinel-fingerprint",
+        "version": "0.1.0"
+      }
+    },
+    {
+      "id": "fnd--f28f66fe-4f55-51f2-9912-a1b30ed12895",
+      "udm_version": "1",
+      "fingerprint": {
+        "id": "fp-lateral-admin-share-psexec",
+        "version": 1,
+        "layer": "sequence"
+      },
+      "techniques": [
+        "T1078.002",
+        "T1021.002",
+        "T1569.002"
+      ],
+      "confidence": 0.9,
+      "severity": "critical",
+      "event_refs": [
+        "evt--b351eb4e-5043-59e3-be1b-533769b93f67",
+        "evt--10e0b84e-f78d-5683-941f-a2c55707b3be",
+        "evt--d0748dd3-3cd8-5411-bd7e-279315d02391"
+      ],
+      "evidence": [
+        "svc_backup network logon from workstation to tier0",
+        "ADMIN$ access",
+        "PSEXESVC installed"
+      ],
+      "observed_at": "2026-11-20T09:34:15Z",
+      "producer": {
+        "component": "sentinel-fingerprint",
+        "version": "0.1.0"
+      }
+    }
+  ],
+  "events": [
+    {
+      "id": "evt--9e321644-213a-567a-b8af-4a0736790246",
+      "udm_version": "1",
+      "origin": "synthetic",
+      "timestamp": "2026-11-20T09:12:03Z",
+      "category": "process",
+      "action": "process-start",
+      "outcome": "success",
+      "entities": [
+        {
+          "ref": "ent--49a6a66e-c028-567a-a6a9-062d5713fd18",
+          "role": "host"
+        },
+        {
+          "ref": "ent--de6b6c52-afe8-5349-92b3-b8af87619e94",
+          "role": "actor"
+        },
+        {
+          "ref": "ent--136e694b-1746-55ae-8351-e45be992df0f",
+          "role": "process"
+        },
+        {
+          "ref": "ent--bd3c4142-c240-5c14-88aa-e25170ee9e97",
+          "role": "parent_process"
+        }
+      ],
+      "attributes": {
+        "process": {
+          "name": "powershell.exe",
+          "pid": 5532,
+          "command_line": "powershell.exe -nop -w hidden -enc SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQAIABOAGUAdAAuAFcAZQBiAEMAbABpAGUAbgB0ACkA",
+          "parent": {
+            "name": "OUTLOOK.EXE",
+            "pid": 4120
+          }
+        }
+      },
+      "source_log": "log--9cc84a62-d936-5e60-9bc5-50e07dc17a2f",
+      "producer": {
+        "component": "sentinel-normalise",
+        "version": "0.1.0"
+      },
+      "triage": {
+        "severity": "medium",
+        "reasons": [
+          "encoded PowerShell with hidden window",
+          "parent is an Office application"
+        ]
+      }
+    },
+    {
+      "id": "evt--ce5d9004-e9a0-50e9-9f94-a0a89f410fff",
+      "udm_version": "1",
+      "origin": "synthetic",
+      "timestamp": "2026-11-20T09:12:05Z",
+      "category": "network",
+      "action": "network-connection",
+      "outcome": "success",
+      "entities": [
+        {
+          "ref": "ent--49a6a66e-c028-567a-a6a9-062d5713fd18",
+          "role": "host"
+        },
+        {
+          "ref": "ent--136e694b-1746-55ae-8351-e45be992df0f",
+          "role": "process"
+        },
+        {
+          "ref": "ent--a4451cf2-52a0-51eb-8de0-2f6268a0fcd0",
+          "role": "source"
+        },
+        {
+          "ref": "ent--64097b42-2f2d-583e-8cc7-a4cc9225cdf0",
+          "role": "destination"
+        },
+        {
+          "ref": "ent--de6b6c52-afe8-5349-92b3-b8af87619e94",
+          "role": "actor"
+        }
+      ],
+      "attributes": {
+        "source": {
+          "ip": "192.0.2.42"
+        },
+        "destination": {
+          "ip": "203.0.113.50",
+          "port": 443
+        },
+        "network": {
+          "transport": "tcp"
+        }
+      },
+      "source_log": "log--cf355438-a9b0-548f-ae85-a33022181336",
+      "producer": {
+        "component": "sentinel-normalise",
+        "version": "0.1.0"
+      },
+      "triage": {
+        "severity": "high",
+        "reasons": [
+          "destination matches indicator (C2, confidence 0.9)"
+        ]
+      }
+    },
+    {
+      "id": "evt--0674c5e2-91c4-514c-b186-c75a0cf29a2e",
+      "udm_version": "1",
+      "origin": "synthetic",
+      "timestamp": "2026-11-20T09:20:41Z",
+      "category": "process",
+      "action": "process-start",
+      "outcome": "success",
+      "entities": [
+        {
+          "ref": "ent--49a6a66e-c028-567a-a6a9-062d5713fd18",
+          "role": "host"
+        },
+        {
+          "ref": "ent--de6b6c52-afe8-5349-92b3-b8af87619e94",
+          "role": "actor"
+        },
+        {
+          "ref": "ent--2488d4c5-210c-59c9-886e-1aacf20c8c61",
+          "role": "process"
+        },
+        {
+          "ref": "ent--136e694b-1746-55ae-8351-e45be992df0f",
+          "role": "parent_process"
+        },
+        {
+          "ref": "ent--efc12a9f-22e5-543a-b2b9-8a2edc1452d6",
+          "role": "file"
+        }
+      ],
+      "attributes": {
+        "process": {
+          "name": "procdump64.exe",
+          "pid": 6120,
+          "command_line": "procdump64.exe -accepteula -ma lsass.exe C:\\Users\\Public\\l.dmp",
+          "parent": {
+            "name": "powershell.exe",
+            "pid": 5532
+          }
+        },
+        "file": {
+          "path": "C:\\Users\\Public\\procdump64.exe"
+        }
+      },
+      "source_log": "log--15755bb3-4a3f-5fe9-93cf-bf0d2781aef5",
+      "producer": {
+        "component": "sentinel-normalise",
+        "version": "0.1.0"
+      },
+      "triage": {
+        "severity": "high",
+        "reasons": [
+          "procdump full memory dump targeting lsass.exe"
+        ]
+      }
+    },
+    {
+      "id": "evt--8cbfd19f-29b4-5556-9c89-b761c7a67e61",
+      "udm_version": "1",
+      "origin": "synthetic",
+      "timestamp": "2026-11-20T09:20:42Z",
+      "category": "process",
+      "action": "process-access",
+      "outcome": "success",
+      "entities": [
+        {
+          "ref": "ent--49a6a66e-c028-567a-a6a9-062d5713fd18",
+          "role": "host"
+        },
+        {
+          "ref": "ent--2488d4c5-210c-59c9-886e-1aacf20c8c61",
+          "role": "actor"
+        },
+        {
+          "ref": "ent--326d5de0-2b1a-5bbf-9c10-b70074d2f101",
+          "role": "target"
+        }
+      ],
+      "attributes": {
+        "process": {
+          "name": "procdump64.exe",
+          "pid": 6120
+        },
+        "target": {
+          "process": {
+            "name": "lsass.exe",
+            "pid": 712
+          }
+        },
+        "winlog": {
+          "granted_access": "0x1fffff"
+        }
+      },
+      "source_log": "log--bfff4e70-46f1-51bc-b413-a5202b92e691",
+      "producer": {
+        "component": "sentinel-normalise",
+        "version": "0.1.0"
+      },
+      "triage": {
+        "severity": "high",
+        "reasons": [
+          "full-access handle opened to lsass.exe"
+        ]
+      }
+    },
+    {
+      "id": "evt--b351eb4e-5043-59e3-be1b-533769b93f67",
+      "udm_version": "1",
+      "origin": "synthetic",
+      "timestamp": "2026-11-20T09:34:10Z",
+      "category": "authentication",
+      "action": "logon",
+      "outcome": "success",
+      "entities": [
+        {
+          "ref": "ent--51c65a49-8eb6-56cb-9cf0-6135919c6ac9",
+          "role": "target"
+        },
+        {
+          "ref": "ent--ff0c7d46-6ead-51eb-87a7-52a3626ce2fb",
+          "role": "actor"
+        },
+        {
+          "ref": "ent--a4451cf2-52a0-51eb-8de0-2f6268a0fcd0",
+          "role": "source"
+        },
+        {
+          "ref": "ent--49a6a66e-c028-567a-a6a9-062d5713fd18",
+          "role": "source"
+        }
+      ],
+      "attributes": {
+        "winlog": {
+          "logon": {
+            "type": "Network"
+          }
+        },
+        "source": {
+          "ip": "192.0.2.42"
+        },
+        "authentication": {
+          "package": "NTLM"
+        }
+      },
+      "source_log": "log--1ab4b51d-1ce0-5ea2-9e2a-2c17ca0c1000",
+      "producer": {
+        "component": "sentinel-normalise",
+        "version": "0.1.0"
+      },
+      "triage": {
+        "severity": "low",
+        "reasons": [
+          "network logon to tier0 host by service account from a workstation"
+        ]
+      }
+    },
+    {
+      "id": "evt--10e0b84e-f78d-5683-941f-a2c55707b3be",
+      "udm_version": "1",
+      "origin": "synthetic",
+      "timestamp": "2026-11-20T09:34:12Z",
+      "category": "file",
+      "action": "network-share-access",
+      "outcome": "success",
+      "entities": [
+        {
+          "ref": "ent--51c65a49-8eb6-56cb-9cf0-6135919c6ac9",
+          "role": "target"
+        },
+        {
+          "ref": "ent--ff0c7d46-6ead-51eb-87a7-52a3626ce2fb",
+          "role": "actor"
+        },
+        {
+          "ref": "ent--a4451cf2-52a0-51eb-8de0-2f6268a0fcd0",
+          "role": "source"
+        }
+      ],
+      "attributes": {
+        "share": {
+          "name": "ADMIN$"
+        },
+        "source": {
+          "ip": "192.0.2.42"
+        }
+      },
+      "source_log": "log--9cdd8f53-744b-50d5-8236-8e200d64d5bb",
+      "producer": {
+        "component": "sentinel-normalise",
+        "version": "0.1.0"
+      },
+      "triage": {
+        "severity": "medium",
+        "reasons": [
+          "ADMIN$ share accessed on tier0 host"
+        ]
+      }
+    },
+    {
+      "id": "evt--d0748dd3-3cd8-5411-bd7e-279315d02391",
+      "udm_version": "1",
+      "origin": "synthetic",
+      "timestamp": "2026-11-20T09:34:15Z",
+      "category": "configuration",
+      "action": "service-installed",
+      "outcome": "success",
+      "entities": [
+        {
+          "ref": "ent--51c65a49-8eb6-56cb-9cf0-6135919c6ac9",
+          "role": "host"
+        },
+        {
+          "ref": "ent--68dae847-ed73-5046-8102-aa84e7c30971",
+          "role": "target"
+        },
+        {
+          "ref": "ent--ff0c7d46-6ead-51eb-87a7-52a3626ce2fb",
+          "role": "related"
+        }
+      ],
+      "attributes": {
+        "service": {
+          "name": "PSEXESVC",
+          "image_path": "%SystemRoot%\\PSEXESVC.exe"
+        }
+      },
+      "source_log": "log--fadd3e68-e83e-5b1f-a06f-a955199cfff7",
+      "producer": {
+        "component": "sentinel-normalise",
+        "version": "0.1.0"
+      },
+      "triage": {
+        "severity": "high",
+        "reasons": [
+          "PsExec service installed on tier0 host"
+        ]
+      }
+    }
+  ],
+  "entities": [
+    {
+      "id": "ent--49a6a66e-c028-567a-a6a9-062d5713fd18",
+      "udm_version": "1",
+      "type": "host",
+      "key": "ws042.corp.example",
+      "display_name": "WS042",
+      "criticality": "tier2",
+      "attributes": {
+        "os": {
+          "family": "windows"
+        },
+        "ip": [
+          "192.0.2.42"
+        ]
+      }
+    },
+    {
+      "id": "ent--51c65a49-8eb6-56cb-9cf0-6135919c6ac9",
+      "udm_version": "1",
+      "type": "host",
+      "key": "dc01.corp.example",
+      "display_name": "DC01",
+      "criticality": "tier0",
+      "attributes": {
+        "os": {
+          "family": "windows"
+        },
+        "ip": [
+          "192.0.2.10"
+        ]
+      }
+    },
+    {
+      "id": "ent--de6b6c52-afe8-5349-92b3-b8af87619e94",
+      "udm_version": "1",
+      "type": "user",
+      "key": "corp\\jdoe",
+      "display_name": "CORP\\jdoe",
+      "criticality": "tier3"
+    },
+    {
+      "id": "ent--ff0c7d46-6ead-51eb-87a7-52a3626ce2fb",
+      "udm_version": "1",
+      "type": "user",
+      "key": "corp\\svc_backup",
+      "display_name": "CORP\\svc_backup",
+      "criticality": "tier1",
+      "attributes": {
+        "privileged": true
+      }
+    },
+    {
+      "id": "ent--64097b42-2f2d-583e-8cc7-a4cc9225cdf0",
+      "udm_version": "1",
+      "type": "ip",
+      "key": "203.0.113.50"
+    },
+    {
+      "id": "ent--a4451cf2-52a0-51eb-8de0-2f6268a0fcd0",
+      "udm_version": "1",
+      "type": "ip",
+      "key": "192.0.2.42"
+    },
+    {
+      "id": "ent--bd3c4142-c240-5c14-88aa-e25170ee9e97",
+      "udm_version": "1",
+      "type": "process",
+      "key": "ws042.corp.example|4120|2026-11-20T08:40:00Z",
+      "display_name": "OUTLOOK.EXE",
+      "attributes": {
+        "name": "OUTLOOK.EXE",
+        "pid": 4120
+      }
+    },
+    {
+      "id": "ent--136e694b-1746-55ae-8351-e45be992df0f",
+      "udm_version": "1",
+      "type": "process",
+      "key": "ws042.corp.example|5532|2026-11-20T09:12:03Z",
+      "display_name": "powershell.exe",
+      "attributes": {
+        "name": "powershell.exe",
+        "pid": 5532
+      }
+    },
+    {
+      "id": "ent--2488d4c5-210c-59c9-886e-1aacf20c8c61",
+      "udm_version": "1",
+      "type": "process",
+      "key": "ws042.corp.example|6120|2026-11-20T09:20:41Z",
+      "display_name": "procdump64.exe",
+      "attributes": {
+        "name": "procdump64.exe",
+        "pid": 6120
+      }
+    },
+    {
+      "id": "ent--326d5de0-2b1a-5bbf-9c10-b70074d2f101",
+      "udm_version": "1",
+      "type": "process",
+      "key": "ws042.corp.example|712|2026-11-18T07:00:00Z",
+      "display_name": "lsass.exe",
+      "attributes": {
+        "name": "lsass.exe",
+        "pid": 712
+      }
+    },
+    {
+      "id": "ent--efc12a9f-22e5-543a-b2b9-8a2edc1452d6",
+      "udm_version": "1",
+      "type": "file",
+      "key": "0000000000000000000000000000000000000000000000000000000000000001",
+      "display_name": "procdump64.exe",
+      "attributes": {
+        "path": "C:\\Users\\Public\\procdump64.exe",
+        "note": "fake hash for synthetic data"
+      }
+    },
+    {
+      "id": "ent--68dae847-ed73-5046-8102-aa84e7c30971",
+      "udm_version": "1",
+      "type": "service",
+      "key": "dc01.corp.example|psexesvc",
+      "display_name": "PSEXESVC"
+    }
+  ],
+  "indicators": [
+    {
+      "id": "ind--ea041832-7ba2-5fe8-bba7-e21c33a5c993",
+      "udm_version": "1",
+      "origin": "synthetic",
+      "stix_id": "indicator--5d7c9a1e-3b2f-4c6d-8e9f-0a1b2c3d4e5f",
+      "observable_type": "ip",
+      "value": "203.0.113.50",
+      "techniques": [
+        "T1071.001"
+      ],
+      "valid_from": "2026-11-01T00:00:00Z",
+      "valid_until": "2027-02-01T00:00:00Z",
+      "confidence": 0.9,
+      "tlp": "TLP:AMBER",
+      "source": "synthetic-intel-feed",
+      "labels": [
+        "c2",
+        "synthetic"
+      ]
+    }
+  ],
+  "analysis": [
+    {
+      "id": "ana--67aec873-c83a-5458-8962-37e638ee6955",
+      "udm_version": "1",
+      "incident_ref": "inc--61353a6a-ee30-5717-8af6-1d1bc7bc7e72",
+      "analyst": {
+        "kind": "agent",
+        "name": "analyst-agent:hypothesis",
+        "version": "0.1.0",
+        "model": "example-model"
+      },
+      "created_at": "2026-11-20T09:36:00Z",
+      "summary": "Credentials harvested on WS042 were reused within 14 minutes to execute on DC01; treat svc_backup as compromised.",
+      "claims": [
+        {
+          "statement": "svc_backup credentials were likely obtained from the LSASS dump on WS042.",
+          "evidence_refs": [
+            "fnd--feb09c84-4611-5bfc-a6b3-aa55d5ea65d7",
+            "evt--b351eb4e-5043-59e3-be1b-533769b93f67",
+            "ent--ff0c7d46-6ead-51eb-87a7-52a3626ce2fb"
+          ],
+          "confidence": 0.8
+        }
+      ],
+      "hunt_queries": [
+        {
+          "purpose": "Other hosts svc_backup logged on to from WS042 after the dump",
+          "language": "opensearch-dsl",
+          "expected_technique": "T1021.002",
+          "query": {
+            "bool": {
+              "filter": [
+                {
+                  "term": {
+                    "winlog.event_data.TargetUserName": "svc_backup"
+                  }
+                },
+                {
+                  "term": {
+                    "source.ip": "192.0.2.42"
+                  }
+                },
+                {
+                  "range": {
+                    "@timestamp": {
+                      "gte": "2026-11-20T09:20:41Z"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "producer": {
+    "component": "sentinel-correlate",
+    "version": "0.1.0"
+  },
+  "tlp": "TLP:AMBER"
+}

@@ -1,6 +1,6 @@
 # ADR 0001: Rust for ingest/triage, Python for OpenCTI, joined by a versioned contract
 
-- Status: Accepted (bus choice superseded by ADR 0002: RabbitMQ)
+- Status: Accepted (bus choice superseded by ADR 0002; wire contract superseded by ADR 0003)
 - Date: 2026-12-03
 
 ## Context

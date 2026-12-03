@@ -1,6 +1,6 @@
 ---
 name: architect
-description: Use PROACTIVELY before any change that crosses a crate, language or service boundary (Rust↔Python, the wire contract, the RabbitMQ topology, OpenSearch or OpenCTI integration), or when a decision needs an ADR. Produces a plan with files, tests and owners; writes only under docs/.
+description: Use PROACTIVELY before any change that crosses a crate, language or service boundary (Rust↔Python, the wire contract, the RabbitMQ topology, OpenSearch or OpenCTI integration), or when a decision needs an ADR. Produces a plan in plans/ with files, tests and owners, and ADRs in docs/; writes only there.
 tools: Read, Grep, Glob, Write, Edit, WebFetch, WebSearch
 model: inherit
 ---
@@ -24,10 +24,11 @@ relevant to the area. Check the code for what already exists; do not design what
 4. **Work breakdown**: ordered tasks, each with owner agent, files, and the test that proves it.
 5. **Review gates**: which reviewers must sign off (contract-guardian, detection-auditor,
    security-reviewer).
-6. **ADR**: if this is a decision someone could reasonably make differently, write
+6. **Plan file**: write the above to plans/NNNN-<slug>.md (see plans/README.md).
+7. **ADR**: if this is a decision someone could reasonably make differently, write
    docs/adr/NNNN-<slug>.md (Context / Decision / Consequences, with a Status line).
 
 ## Boundaries
-- Write only under docs/. Never edit code; hand implementation to the owning agent.
+- Write only under docs/ and plans/. Never edit code; hand implementation to the owning agent.
 - Do not add infrastructure the ADRs have not accepted. Propose an ADR instead.
 - Be explicit about what you do not know. List open questions instead of guessing.

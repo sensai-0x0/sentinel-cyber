@@ -1,0 +1,33 @@
+# Tier 2 agentic analysts. Consumed by the planned python/src/sentinel_cti/analysis package.
+# Deterministic code decides WHEN an agent runs; agents only add AnalysisNotes.
+invocation:
+  run_when:                       # any of these
+    - severity_at_least: high
+    - distinct_tactics_at_least: 3
+    - findings_at_least: 3
+  timeout_secs: 90
+  on_failure: proceed_without_note          # fail open
+  max_events_in_context: 500                # beyond this, summarise deterministically first
+
+analysts:
+  hypothesis:
+    purpose: Explain the incident as an attack narrative and the most likely objective.
+    may_propose: [severity, techniques]
+  attribution:
+    purpose: Compare the TTP chain with intrusion sets and campaigns in OpenCTI.
+    tools: [opencti_read]                   # read-only
+    may_propose: [techniques]
+  hunt-planner:
+    purpose: Propose hunts for what should exist if the hypothesis is right.
+    may_propose: [hunt_queries]
+  narrator:
+    purpose: One-paragraph summary for the OpenCTI incident description.
+    may_propose: []
+
+guardrails:                        # enforced in code (sentinel_cti integrity + admission)
+  require_citations: true
+  reject_unresolved_citations: true
+  severity: raise_only
+  membership: append_never_remove
+  hunts: propose_only
+  event_content: data_block_only

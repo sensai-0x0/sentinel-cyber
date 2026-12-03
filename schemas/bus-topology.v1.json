@@ -1,8 +1,14 @@
 {
   "$comment": "RabbitMQ topology shared by the Rust producer (crates/sentinel-bus) and the Python consumer (python/src/sentinel_cti/bus.py). Both test suites assert their constants equal these values. See docs/adr/0002-rabbitmq-message-bus.md.",
   "vhost": "sentinel",
-  "exchange": { "name": "sentinel.alerts", "type": "topic" },
-  "routing_keys": { "high": "alert.high", "critical": "alert.critical" },
+  "exchange": {
+    "name": "sentinel.alerts",
+    "type": "topic"
+  },
+  "routing_keys": {
+    "high": "alert.high",
+    "critical": "alert.critical"
+  },
   "queue": {
     "name": "sentinel.alerts.opencti",
     "binding": "alert.*",
@@ -13,6 +19,9 @@
     "exchange": "sentinel.alerts.dlx",
     "queue": "sentinel.alerts.dead"
   },
-  "headers": { "contract_version": "x-contract-version" },
-  "content_type": "application/json"
+  "headers": {
+    "udm_version": "x-udm-version"
+  },
+  "content_type": "application/json",
+  "payload": "WireIncident (schemas/udm/v1/udm.schema.json#/$defs/WireIncident)"
 }

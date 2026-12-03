@@ -1,0 +1,24 @@
+[package]
+name = "sentinel-eval"
+description = "Deterministic harness: validate UDM data and score predicted incidents against scenario ground truth"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "sentinel-eval"
+path = "src/main.rs"
+
+[dependencies]
+# Command-line parsing for the `validate` and `score` subcommands.
+clap = { version = "4.5", features = ["derive"] }
+jsonschema.workspace = true
+sentinel-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

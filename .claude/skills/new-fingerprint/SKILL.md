@@ -13,11 +13,9 @@ format below, as the first fingerprint commit.
 1. **Map it.** Use the `attack-lookup` skill. Choose the most specific sub-technique, and list
    any secondary techniques.
 2. **Choose the layer**: atomic, behavioural, sequence, or statistical (cheapest that is reliable).
-3. **Fixtures first**, under `fixtures/<technique-id>/`, ECS-shaped JSON with labels:
-   - `tp-*.json`: the attack as a SIEM would record it. `expected_severity`, `expected_techniques`.
-   - `tn-*.json`: the closest benign look-alike. `expected_severity: informational|low`.
-   - `ev-*.json`: at least one evasion variant (or hand to `adversary-emulator`).
-   Reserved names and RFC 5737 IPs only.
+3. **Scenario first**, with the `new-scenario` skill: the attack as a SIEM would record it,
+   the closest benign look-alike in `benign_event_refs`, and at least one evasion variant (or hand
+   that to `adversary-emulator`).
 4. **Fingerprint** at `fingerprints/<layer>/<id>.yaml`:
    ```yaml
    id: fp-<tactic>-<short-name>-NNN

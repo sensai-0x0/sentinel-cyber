@@ -7,7 +7,8 @@ High alerts into OpenCTI as STIX 2.1.
 
 - **Rust** (`crates/`): ingest, triage, fingerprinting. Uses the official `opensearch` crate.
 - **Python** (`python/`): OpenCTI publisher. Uses the official `pycti` SDK.
-- **Contract** (`schemas/`): the versioned `TriagedAlert` both sides agree on.
+- **Unified data model** (`schemas/udm/`): one model from raw log to OpenCTI-bound incident.
+- **Data → analysis → intel**: `siem/`, `analysis/`, `threat-intel/`; plans in `plans/`, decisions in `docs/`.
 
 See [`docs/architecture.md`](docs/architecture.md) and [`CLAUDE.md`](CLAUDE.md).
 

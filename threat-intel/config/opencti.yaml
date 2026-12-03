@@ -1,0 +1,26 @@
+# Publishing to OpenCTI. Consumed by python/src/sentinel_cti. Token and URL: OPENCTI_* env vars.
+connector:
+  name: sentinel
+  type: EXTERNAL_IMPORT          # sends STIX bundles through OpenCTI's own queue and workers
+  scope: [incident, observable, sighting, note, relationship]
+
+author:
+  identity_name: Sentinel
+  identity_class: system
+
+markings:
+  default_tlp: TLP:AMBER          # applied when the incident carries no stricter TLP
+  honour_incident_tlp: true       # never publish at a lower TLP than the incident says
+
+confidence:
+  scale: 100                      # UDM confidence 0..1 → OpenCTI 0..100
+
+mapping:                          # see .claude/rules/opencti.md
+  incident_type: alert
+  attack_patterns: reference_only # link to existing ATT&CK objects by x_mitre_id, never create
+  analysis_notes: note            # each AnalysisNote becomes a STIX Note on the Incident
+  raw_event_fields: minimal       # PII minimisation: only fields an analyst needs
+
+origin_policy:
+  allow_synthetic_env: OPENCTI_ALLOW_SYNTHETIC   # default false: synthetic data never reaches production
+  allow_replay: true

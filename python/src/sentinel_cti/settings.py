@@ -13,6 +13,9 @@ class OpenCTISettings(BaseSettings):
     token: SecretStr
     ssl_verify: bool = True
     default_marking: str = "TLP:AMBER"
+    # Synthetic (test-harness) data must never reach a production OpenCTI. Only a dedicated
+    # test instance sets OPENCTI_ALLOW_SYNTHETIC=true.
+    allow_synthetic: bool = False
 
 
 class RabbitMQSettings(BaseSettings):

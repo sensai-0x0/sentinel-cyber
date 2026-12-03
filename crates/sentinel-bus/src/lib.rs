@@ -16,9 +16,9 @@ use lapin::{
 pub const VHOST: &str = "sentinel";
 /// Topic exchange the producer publishes to.
 pub const EXCHANGE: &str = "sentinel.alerts";
-/// Routing key for `high` alerts.
+/// Routing key for `high` incidents.
 pub const ROUTING_KEY_HIGH: &str = "alert.high";
-/// Routing key for `critical` alerts.
+/// Routing key for `critical` incidents.
 pub const ROUTING_KEY_CRITICAL: &str = "alert.critical";
 /// Durable quorum queue the OpenCTI publisher consumes.
 pub const QUEUE: &str = "sentinel.alerts.opencti";
@@ -30,12 +30,12 @@ pub const DELIVERY_LIMIT: i64 = 5;
 pub const DLX: &str = "sentinel.alerts.dlx";
 /// Dead-letter queue, inspected by humans.
 pub const DEAD_LETTER_QUEUE: &str = "sentinel.alerts.dead";
-/// Header carrying `sentinel_core::CONTRACT_VERSION`.
-pub const HEADER_CONTRACT_VERSION: &str = "x-contract-version";
+/// Header carrying [`sentinel_core::UDM_VERSION`] on every published `WireIncident`.
+pub const HEADER_UDM_VERSION: &str = "x-udm-version";
 /// Body content type.
 pub const CONTENT_TYPE: &str = "application/json";
 
-/// Routing key for a severity, or `None` if that severity must not leave Rust.
+/// Routing key for an incident's severity, or `None` if that severity must not leave Rust.
 #[must_use]
 pub fn routing_key(severity: Severity) -> Option<&'static str> {
     match severity {
@@ -185,7 +185,7 @@ mod tests {
         assert_eq!(t["queue"]["delivery_limit"], DELIVERY_LIMIT);
         assert_eq!(t["dead_letter"]["exchange"], DLX);
         assert_eq!(t["dead_letter"]["queue"], DEAD_LETTER_QUEUE);
-        assert_eq!(t["headers"]["contract_version"], HEADER_CONTRACT_VERSION);
+        assert_eq!(t["headers"]["udm_version"], HEADER_UDM_VERSION);
         assert_eq!(t["content_type"], CONTENT_TYPE);
     }
 }
