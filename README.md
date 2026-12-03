@@ -20,6 +20,23 @@ the gap, translating one into the other by hand. Sentinel is built for that gap.
           └──────────────────── indicators and attack patterns flow back ◄──────────────┘
 ```
 
+## Goals
+1. **A system architecture that bolts on and bridges the SIEM (OpenSearch) and threat intelligence
+   (OpenCTI).** Sentinel sits beside both, changes neither, and joins them over a durable message bus
+   ([ADR 0005](docs/adr/0005-runtime-topology.md)).
+2. **A harness that promotes maximum determinism and keeps higher-latency LLM calls to a minimum.**
+   Deterministic code decides first; an LLM is called only where it adds something, and its output
+   is checked in code ([ADR 0008](docs/adr/0008-hybrid-detection-cascade.md),
+   [plan 0003](plans/0003-evaluation-programme.md)).
+3. **An anomaly detection pipeline that minimises false positives while keeping alert accuracy high
+   at a reasonable latency** ([plan 0004](plans/0004-hybrid-detection-cascade.md)).
+
+**Stack:**
+- **SIEM:** OpenSearch
+- **CTI:** OpenCTI with `pycti` pinned to the platform version; STIX 2.1
+- **Other:** RabbitMQ (CloudEvents 1.0 over AMQP), Rust, Python 3.13 with uv, ONNX for embedded ML,
+  Docker; OCSF 1.10.0, MITRE ATT&CK v20.1 and MITRE ATLAS 2026.11
+
 ## Why the join matters
 Each side is weaker alone.
 
@@ -116,14 +133,6 @@ simulator ──CloudEvents/AMQP──► RabbitMQ ──► Rust: normalise →
 | Built and tested | In progress | Planned |
 |---|---|---|
 | Canonical model v2 with examples; OCSF drift check; reference scenario generator; eval harness (`sentinel-eval validate`, `score`, five gates); offline ATT&CK and ATLAS lookups | Rust normaliser (`sentinel-normalise`); Python uv workspace (model mirror, connector admission, agent guardrails) | OpenSearch read loop; fingerprints and the S0–S3 cascade; LLM analysts; ML models; OpenCTI exercise stack (plan 0005); external corpora adapters |
-
-## Quick start
-```bash
-cp .env.example .env          # fill in credentials locally; never commit .env
-scripts/verify.sh             # every gate: rust | python | data | all
-cargo run -q -p sentinel-eval -- validate schemas/udm/v2/examples
-python3 -I scripts/atlas_lookup.py "prompt injection"   # after scripts/fetch-atlas.sh
-```
 
 ## Developing with agents
 The repository includes its own AI development team: makers and independent, read-only checkers,
