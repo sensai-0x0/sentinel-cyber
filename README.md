@@ -21,15 +21,32 @@ the gap, translating one into the other by hand. Sentinel is built for that gap.
 ```
 
 ## Goals
-1. **A system architecture that bolts on and bridges the SIEM (OpenSearch) and threat intelligence
-   (OpenCTI).** Sentinel sits beside both, changes neither, and joins them over a durable message bus
-   ([ADR 0005](docs/adr/0005-runtime-topology.md)).
-2. **A harness that promotes maximum determinism and keeps higher-latency LLM calls to a minimum.**
-   Deterministic code decides first; an LLM is called only where it adds something, and its output
-   is checked in code ([ADR 0008](docs/adr/0008-hybrid-detection-cascade.md),
+Each goal comes with the hypothesis we are testing and how we will know.
+
+1. **Bolt on, and bridge the SIEM (OpenSearch) and threat intelligence (OpenCTI).**
+   *Hypothesis:* if Sentinel only reads from OpenSearch and only writes STIX 2.1 to OpenCTI, with a
+   durable RabbitMQ bus between its stages, it can join an existing SOC without changing either
+   platform. *Measured by:* nothing in either platform changes beyond a read-only user and a
+   connector ([ADR 0005](docs/adr/0005-runtime-topology.md)).
+2. **A harness that maximises determinism and keeps higher-latency LLM calls to a minimum.**
+   *Hypothesis:* deterministic stages (Rust fingerprints, then embedded ML) can settle most incidents
+   on their own, so an LLM is needed only for the uncertain band, and code checks its output.
+   *Measured by:* the same input gives the same verdict, and LLM calls per incident and their
+   latency stay within budget ([ADR 0008](docs/adr/0008-hybrid-detection-cascade.md),
    [plan 0003](plans/0003-evaluation-programme.md)).
-3. **An anomaly detection pipeline that minimises false positives while keeping alert accuracy high
-   at a reasonable latency** ([plan 0004](plans/0004-hybrid-detection-cascade.md)).
+3. **Anomaly detection with few false positives, high alert accuracy and reasonable latency.**
+   *Hypothesis:* assembling related events into one incident and scoring it with context (asset,
+   identity, intel, baseline) before setting severity cuts false positives compared with
+   single-alert rules, without losing Criticals. *Measured by:* precision and Critical recall
+   against restricted ground truth, and p95 end-to-end latency
+   ([plan 0004](plans/0004-hybrid-detection-cascade.md)).
+
+**Stretch goal:** automated fingerprints, modelled from heuristics and a knowledge graph of the
+actions an adversary takes. A key focal point for Orion Defensive AI.
+*Hypothesis:* if adversary behaviour is a graph of entities linked by ATT&CK-mapped actions, then
+recurring paths in confirmed incidents and OpenCTI intel can be mined and proposed as new
+fingerprints. *Measured by:* the share of proposed fingerprints that pass the eval harness
+(true positive, true negative and evasion cases) before anyone promotes them.
 
 **Stack:**
 - **SIEM:** OpenSearch
