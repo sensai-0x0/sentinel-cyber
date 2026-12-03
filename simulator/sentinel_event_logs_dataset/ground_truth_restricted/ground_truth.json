@@ -1,0 +1,256 @@
+{
+  "simulation_id": "AU-ENTERPRISE-001",
+  "seed": 42017,
+  "warning": "Evaluator-only. Never mount or index this file into Sentinel detection services.",
+  "scenarios": [
+    {
+      "scenario_ref": "GT-T01",
+      "simulation_id": "AU-ENTERPRISE-001",
+      "label": "malicious",
+      "scenario": "known_malicious_indicator_observed",
+      "event_offsets_seconds": [
+        118920,
+        118974,
+        119062
+      ],
+      "event_ids": [
+        "AU-ENTERPRISE-001-000000118921",
+        "AU-ENTERPRISE-001-000000118975",
+        "AU-ENTERPRISE-001-000000119063"
+      ],
+      "expected_loop": [
+        "loop_1"
+      ],
+      "expected_outcome": "investigation_candidate",
+      "description": "Synthetic test indicator fixture match; documentation-range IP only."
+    },
+    {
+      "scenario_ref": "GT-T02",
+      "simulation_id": "AU-ENTERPRISE-001",
+      "label": "malicious",
+      "scenario": "privileged_identity_compromise_indicators",
+      "event_offsets_seconds": [
+        176600,
+        176640,
+        176632,
+        176741,
+        176876,
+        176845,
+        176720,
+        177104
+      ],
+      "event_ids": [
+        "AU-ENTERPRISE-001-000000176601",
+        "AU-ENTERPRISE-001-000000176641",
+        "AU-ENTERPRISE-001-000000176633",
+        "AU-ENTERPRISE-001-000000176742",
+        "AU-ENTERPRISE-001-000000176877",
+        "AU-ENTERPRISE-001-000000176846",
+        "AU-ENTERPRISE-001-000000176721",
+        "AU-ENTERPRISE-001-000000177105"
+      ],
+      "expected_loop": [
+        "loop_1",
+        "loop_2"
+      ],
+      "expected_outcome": "investigation_candidate",
+      "description": "Synthetic unusual authentication and privileged-session sequence."
+    },
+    {
+      "scenario_ref": "GT-T03",
+      "simulation_id": "AU-ENTERPRISE-001",
+      "label": "malicious",
+      "scenario": "sensitive_data_policy_violation",
+      "event_offsets_seconds": [
+        306500,
+        306563,
+        306530,
+        306671,
+        306560
+      ],
+      "event_ids": [
+        "AU-ENTERPRISE-001-000000306501",
+        "AU-ENTERPRISE-001-000000306564",
+        "AU-ENTERPRISE-001-000000306531",
+        "AU-ENTERPRISE-001-000000306672",
+        "AU-ENTERPRISE-001-000000306561"
+      ],
+      "expected_loop": [
+        "loop_1"
+      ],
+      "expected_outcome": "investigation_candidate",
+      "description": "Synthetic denied access to a critical-classified resource."
+    },
+    {
+      "scenario_ref": "GT-T04",
+      "simulation_id": "AU-ENTERPRISE-001",
+      "label": "malicious",
+      "scenario": "service_account_access_deviation",
+      "event_offsets_seconds": [
+        65100,
+        84298,
+        102124,
+        121977,
+        137436,
+        160410,
+        175320,
+        191856,
+        212492,
+        231348,
+        255730,
+        270778,
+        285504,
+        304001,
+        332276,
+        335430,
+        372236,
+        378240
+      ],
+      "event_ids": [
+        "AU-ENTERPRISE-001-000000065101",
+        "AU-ENTERPRISE-001-000000084299",
+        "AU-ENTERPRISE-001-000000102125",
+        "AU-ENTERPRISE-001-000000121978",
+        "AU-ENTERPRISE-001-000000137437",
+        "AU-ENTERPRISE-001-000000160411",
+        "AU-ENTERPRISE-001-000000175321",
+        "AU-ENTERPRISE-001-000000191857",
+        "AU-ENTERPRISE-001-000000212493",
+        "AU-ENTERPRISE-001-000000231349",
+        "AU-ENTERPRISE-001-000000255731",
+        "AU-ENTERPRISE-001-000000270779",
+        "AU-ENTERPRISE-001-000000285505",
+        "AU-ENTERPRISE-001-000000304002",
+        "AU-ENTERPRISE-001-000000332277",
+        "AU-ENTERPRISE-001-000000335431",
+        "AU-ENTERPRISE-001-000000372237",
+        "AU-ENTERPRISE-001-000000378241"
+      ],
+      "expected_loop": [
+        "loop_2",
+        "loop_3"
+      ],
+      "expected_outcome": "investigation_candidate",
+      "description": "Gradual service identity access-pattern deviation across several days."
+    },
+    {
+      "scenario_ref": "GT-T05",
+      "simulation_id": "AU-ENTERPRISE-001",
+      "label": "malicious",
+      "scenario": "customer_record_access_deviation",
+      "event_offsets_seconds": [
+        424900,
+        425087,
+        425112,
+        425914,
+        426216,
+        426295,
+        426694,
+        425530,
+        427516,
+        426790,
+        427530,
+        427001,
+        427672,
+        426083,
+        428876,
+        429145,
+        430004,
+        430867,
+        426934,
+        428035,
+        427020,
+        430759,
+        430928,
+        428281
+      ],
+      "event_ids": [
+        "AU-ENTERPRISE-001-000000424901",
+        "AU-ENTERPRISE-001-000000425088",
+        "AU-ENTERPRISE-001-000000425113",
+        "AU-ENTERPRISE-001-000000425915",
+        "AU-ENTERPRISE-001-000000426217",
+        "AU-ENTERPRISE-001-000000426296",
+        "AU-ENTERPRISE-001-000000426695",
+        "AU-ENTERPRISE-001-000000425531",
+        "AU-ENTERPRISE-001-000000427517",
+        "AU-ENTERPRISE-001-000000426791",
+        "AU-ENTERPRISE-001-000000427531",
+        "AU-ENTERPRISE-001-000000427002",
+        "AU-ENTERPRISE-001-000000427673",
+        "AU-ENTERPRISE-001-000000426084",
+        "AU-ENTERPRISE-001-000000428877",
+        "AU-ENTERPRISE-001-000000429146",
+        "AU-ENTERPRISE-001-000000430005",
+        "AU-ENTERPRISE-001-000000430868",
+        "AU-ENTERPRISE-001-000000426935",
+        "AU-ENTERPRISE-001-000000428036",
+        "AU-ENTERPRISE-001-000000427021",
+        "AU-ENTERPRISE-001-000000430760",
+        "AU-ENTERPRISE-001-000000430929",
+        "AU-ENTERPRISE-001-000000428282"
+      ],
+      "expected_loop": [
+        "loop_2",
+        "loop_3"
+      ],
+      "expected_outcome": "investigation_candidate",
+      "description": "Technically allowed customer-record reads with unusual session volume."
+    },
+    {
+      "scenario_ref": "GT-T06",
+      "simulation_id": "AU-ENTERPRISE-001",
+      "label": "malicious",
+      "scenario": "identity_endpoint_relationship_drift",
+      "event_offsets_seconds": [
+        461400,
+        479612,
+        498662,
+        515517,
+        535956,
+        555845,
+        572568,
+        587750,
+        604799,
+        604799,
+        604799,
+        604799,
+        604799,
+        604799,
+        604799,
+        604799,
+        604799,
+        604799,
+        604799,
+        604799
+      ],
+      "event_ids": [
+        "AU-ENTERPRISE-001-000000461401",
+        "AU-ENTERPRISE-001-000000479613",
+        "AU-ENTERPRISE-001-000000498663",
+        "AU-ENTERPRISE-001-000000515518",
+        "AU-ENTERPRISE-001-000000535957",
+        "AU-ENTERPRISE-001-000000555846",
+        "AU-ENTERPRISE-001-000000572569",
+        "AU-ENTERPRISE-001-000000587751",
+        "AU-ENTERPRISE-001-000000604800",
+        "AU-ENTERPRISE-001-000000604800",
+        "AU-ENTERPRISE-001-000000604800",
+        "AU-ENTERPRISE-001-000000604800",
+        "AU-ENTERPRISE-001-000000604800",
+        "AU-ENTERPRISE-001-000000604800",
+        "AU-ENTERPRISE-001-000000604800",
+        "AU-ENTERPRISE-001-000000604800",
+        "AU-ENTERPRISE-001-000000604800",
+        "AU-ENTERPRISE-001-000000604800",
+        "AU-ENTERPRISE-001-000000604800",
+        "AU-ENTERPRISE-001-000000604800"
+      ],
+      "expected_loop": [
+        "loop_3"
+      ],
+      "expected_outcome": "investigation_candidate",
+      "description": "Gradual new user/device/application relationship."
+    }
+  ]
+}

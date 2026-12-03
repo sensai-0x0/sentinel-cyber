@@ -1,0 +1,50 @@
+simulation:
+  id: AU-ENTERPRISE-001
+  seed: 42
+  duration_days: 7
+  clock_speed: 1
+  average_events_per_second:
+    min: 1
+    max: 5
+
+organisation:
+  endpoints:
+    total: 500
+    windows: 300
+    macos: 125
+    linux: 75
+  customers: 10000
+  financial_transactions: 50000
+  industry: mixed_enterprise
+  operating_model: australian_business_hours_plus_global_teams
+  identity_provider: microsoft_entra
+  productivity: microsoft_365
+  cloud: azure
+
+incidents:
+  total:
+    min: 4
+    max: 7
+  obvious: 3
+  subtle:
+    min: 1
+    max: 4
+  scenarios:
+    - T01_known_malicious_indicator
+    - T02_privileged_identity_compromise_indicators
+    - T03_sensitive_data_policy_violation
+    - T04_service_account_access_deviation
+    - T05_customer_record_access_deviation
+    - T06_identity_endpoint_relationship_drift
+
+privacy:
+  synthetic_data_only: true
+  pseudonymous_detection_ids: true
+  separate_identity_mapping_store: true
+  llm_receives_mapping: false
+  ground_truth_visible_to_detection: false
+
+publishing:
+  initial_transport: jsonl
+  initial_path: wazuh_agent_logcollector
+  future_transport: nats_jetstream

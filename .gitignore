@@ -240,3 +240,6 @@ __marimo__/
 !/threat-intel/incoming/synthetic/
 /threat-intel/processed/*
 !/threat-intel/processed/README.md
+
+# Emitter dataset: too large for GitHub (>100 MB); generate or fetch locally
+/simulator/sentinel_event_logs_dataset/logs/events.jsonl
