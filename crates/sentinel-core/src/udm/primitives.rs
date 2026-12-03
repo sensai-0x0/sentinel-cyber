@@ -361,6 +361,12 @@ pub struct ConstInt<const N: u32>;
 
 impl<const N: u32> ConstInt<N> {
     pub const VALUE: u32 = N;
+
+    /// [`Self::VALUE`], read through an instance.
+    #[must_use]
+    pub const fn value(self) -> u32 {
+        N
+    }
 }
 
 impl<const N: u32> fmt::Debug for ConstInt<N> {

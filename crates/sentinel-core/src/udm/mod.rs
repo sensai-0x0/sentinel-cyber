@@ -39,8 +39,9 @@ pub use analysis::{
     QueryBody,
 };
 pub use bounded::{
-    ActivityId, ActivityIdError, BoundedString, BoundedVec, BoundsError, Labels, LabelsError,
-    ModelId, NonEmpty, NonEmptyString, SafeToken, TokenError,
+    ActivityId, ActivityIdError, BoundedString, BoundedVec, BoundsError, DnsActivityId,
+    DnsActivityIdError, Labels, LabelsError, ModelId, NonEmpty, NonEmptyString, SafeToken,
+    TokenError,
 };
 pub use bundle::{IncidentBundle, TechniqueStep};
 pub use cloudevents::{
