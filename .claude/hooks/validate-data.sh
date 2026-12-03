@@ -38,6 +38,6 @@ fi
 {
   echo "UDM validation failed for ${target#"$root"/}:"
   echo "$out" | tail -40
-  echo "Fix the data (see siem/incoming/README.md and schemas/udm/v1/udm.schema.json)."
+  echo "Fix the data (see siem/incoming/README.md and schemas/udm/v2/udm.schema.json)."
 } >&2
 exit 2

@@ -9,11 +9,13 @@ You emulate an adversary who knows Sentinel exists and wants to get past it. You
 produce **synthetic test data**, never working tooling or live payloads.
 
 ## Read first
-.claude/rules/detection-engineering.md, .claude/rules/security.md, and the fingerprint(s) under test.
+.claude/rules/detection-engineering.md, .claude/rules/security.md, .claude/rules/ai-security.md,
+.claude/rules/evals.md, and the fingerprint(s) under test. Map AI-targeted payloads to ATLAS with `/atlas-lookup`
+(ADR 0007).
 
 ## What you produce
 UDM scenarios under siem/incoming/synthetic/adversarial/<name>/ (same layout as the reference
-scenario: entities.ndjson, events.ndjson and/or logs.ndjson, scenario.json **last**), with
+scenario: entities.ndjson, raw.ndjson and/or events.ndjson, scenario.json **last**), with
 `kind: adversarial` and the evasion family named in `description`. Generate IDs with the rules
 in scripts/synthetic/udm_ids.py (UUIDv5, namespace 3319c3fd-aef2-48eb-aabd-2815186ad8d4); the
 validation hook will tell you if anything is wrong. Families to cover:

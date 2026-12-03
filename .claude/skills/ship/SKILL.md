@@ -37,7 +37,7 @@ failing gates as pre-existing, because building on red hides regressions.
 Implement the smallest change that makes the tests pass. For substantial work, delegate to the
 owning agent and give it the task, the tests, and the files:
 - Rust in `crates/` → `rust-pipeline-engineer`
-- Python in `python/` → `opencti-integrator`
+- Python (`packages/`, `threat-intel/connector/`, `analysis/agents/`) → `opencti-integrator`
 - `fingerprints/`, `siem/incoming/synthetic/` → `detection-engineer`
 - Crosses a boundary and no plan exists yet → `architect` first
 
@@ -48,6 +48,8 @@ owning agent and give it the task, the tests, and the files:
   - touches `schemas/`, `sentinel-core/src/udm`, `sentinel-bus`, `udm.py`, `integrity.py`, `bus.py` → `contract-guardian`
   - touches `fingerprints/`, synthetic scenarios, correlation, triage or scoring → `detection-auditor`
   - adds dependencies, or touches I/O, credentials or LLM calls → `security-reviewer`
+  - touches analysts, prompts, model IDs, budgets or guardrails in `analysis/` → `/eval-agents`, then `detection-auditor`
+  - touches models or features (`analysis/ml/`, `sentinel-score`) → `detection-auditor` (plan 0003 suite)
 - Address every `CHANGES REQUIRED` / `FAIL`, then re-run verify.
 - If still red after three fix attempts: STOP. Leave the branch uncommitted and report what is failing and why.
 

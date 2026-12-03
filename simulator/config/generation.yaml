@@ -1,0 +1,25 @@
+# Event rates, work patterns, data-quality noise and the seed.
+# One seed drives the world, the generators and the scheduler; IDs are UUIDv5 (udm_ids),
+# so the same seed and config reproduce a byte-identical stream.
+simulation_id: AU-ENTERPRISE-001
+seed: 42017
+start: "2026-12-01T00:00:00Z"
+duration_days: 7
+home_timezone: Australia/Sydney
+work:
+  start_mean: "08:45"
+  start_sd_minutes: 40
+  hours_mean: 8.5
+  hours_sd: 1.0
+  lunch_start: "12:15"
+  lunch_minutes: 45
+  lunch_activity_factor: 0.3
+  weekday_attendance: 0.92
+  weekend_attendance: 0.05
+  on_site_probability: 0.55
+# Reference dataset: 1.2 % of sign-ins fail; ingest lag 0.04-1.8 s (p50 0.93 s).
+sign_in_failure_rate: 0.012
+token_refresh_minutes: 65
+ingest_lag_seconds: [0.05, 1.8]
+# At-least-once delivery: a small share of records is re-sent with the same id.
+duplicate_rate: 0.0005

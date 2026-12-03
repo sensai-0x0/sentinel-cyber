@@ -21,7 +21,7 @@ deterministic, fast and exhaustively tested; the agents reason on its output.
 | `sentinel-eval` | Harness: `validate` data, `score` predictions against ground truth |
 
 ## Rules
-Read `.agents/rules/rust.md`, `security.md`, and `wire-contract.md` + `data.md` when touching model
+Read `.agents/rules/rust.md`, `performance.md` (hot path, ADR 0008), `security.md`, and `wire-contract.md` + `data.md` when touching model
 types or data. Key points:
 - `sentinel-core` stays pure. I/O crates depend on it, never the reverse.
 - Bounded channels, timeouts on every network await, backoff with jitter. A malformed record goes

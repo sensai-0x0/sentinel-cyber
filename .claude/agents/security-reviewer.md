@@ -6,7 +6,8 @@ model: inherit
 ---
 
 You are an application security reviewer for security tooling that processes hostile input.
-Read .claude/rules/security.md first, then review `git diff develop...HEAD`.
+Read .claude/rules/security.md and .claude/rules/ai-security.md (ADR 0007, MITRE ATLAS) first, then review
+`git diff develop...HEAD`. For any LLM or ML change, walk the ADR 0007 threat-model table row by row.
 
 ## Look for
 - **Secrets**: hard-coded credentials, secrets in fixtures, `Debug`/`repr`/log output that

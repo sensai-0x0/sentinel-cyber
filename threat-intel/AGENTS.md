@@ -14,7 +14,8 @@ threat-intel/
 ```
 
 ## Rules
-Read `.agents/rules/opencti.md`, `python.md`, `security.md`, and `wire-contract.md`.
+Read `.agents/rules/opencti.md`, `python.md`, `security.md`, `ai-security.md` (model output reaching OpenCTI),
+and `wire-contract.md`. Deployment and platform settings: `plans/0005-opencti-configuration.md`.
 - `pycti` == the OpenCTI server version. Run as a connector (`send_stix2_bundle`).
 - Deterministic STIX IDs; re-sends upsert. Every member of the incident is represented in the bundle.
 - `origin: synthetic` is refused unless `OPENCTI_ALLOW_SYNTHETIC=true` and the target is a test instance.

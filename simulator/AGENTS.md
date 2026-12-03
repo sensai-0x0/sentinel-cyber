@@ -15,7 +15,7 @@ It also writes the ground truth, to the restricted volume only. Structure and ra
   goes on the bus, and is never referenced from emitted data.
 
 ## Rules
-`.agents/rules/python.md`, `data.md`, `security.md`.
+`.agents/rules/simulator.md`, `python.md`, `data.md`, `security.md`.
 - One seed drives the world, generators and scheduler. All time comes from the simulation clock.
 - Reserved names and RFC 5737 IPs only; fake hashes; no real people or organisations.
 - Use the broker credentials scoped to publishing on `sentinel.raw`. Nothing else is reachable.

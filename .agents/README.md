@@ -15,3 +15,17 @@ Tool-specific layers sit on top and never restate these rules:
 
 To change a rule, edit `.agents/rules/<name>.md`. To add a rule, create it here and add a symlink
 in `.claude/rules/`.
+
+## Rules
+| Rule | Governs |
+|---|---|
+| `security.md` | everything (always on) |
+| `ai-security.md` | anything a model reads or writes (ADR 0007, MITRE ATLAS) |
+| `data.md`, `wire-contract.md` | data, the canonical model, the bus |
+| `detection-engineering.md`, `evals.md` | fingerprints, scenarios, the eval harness (plan 0003) |
+| `performance.md` | the Rust hot path (ADR 0008 stages S0, S1) |
+| `ml.md` | classical ML training and scoring (ADR 0008 stage S1) |
+| `analysis.md` | the agent network (ADR 0004) |
+| `simulator.md` | the emitter |
+| `rust.md`, `python.md`, `opencti.md` | language and integration idioms |
+| `docs-and-plans.md` | ADRs, plans, READMEs, agent and skill definitions |

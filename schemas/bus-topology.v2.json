@@ -1,0 +1,59 @@
+{
+  "$comment": "RabbitMQ topology v2 (ADR 0005, ADR 0006): three stage exchanges, each with its own dead-letter exchange. Messages are CloudEvents 1.0 in structured mode (AMQP binding). Mirrored by crates/sentinel-bus and packages/sentinel-udm (bus module); both test suites assert their constants equal these values. Quorum-queue arguments cannot change in place: a change here needs a migration plan.",
+  "topology_version": "2",
+  "vhost": "sentinel",
+  "content_type": "application/cloudevents+json; charset=utf-8",
+  "headers": {
+    "udm_version": "x-udm-version",
+    "traceparent": "traceparent",
+    "tracestate": "tracestate"
+  },
+  "queue_defaults": {
+    "type": "quorum",
+    "delivery_limit": 5,
+    "ack": "manual, after the output is confirmed (publisher confirms)"
+  },
+  "stages": [
+    {
+      "name": "raw",
+      "exchange": { "name": "sentinel.raw", "type": "topic" },
+      "routing_key": "raw.<source_type>",
+      "payload": "RawRecord (schemas/udm/v2/udm.schema.json#/$defs/RawRecord)",
+      "publisher": "simulator",
+      "queues": [
+        { "name": "sentinel.raw.normalise", "bindings": ["raw.#"], "consumer": "pipeline" }
+      ],
+      "dead_letter": { "exchange": "sentinel.raw.dlx", "queue": "sentinel.raw.dead" }
+    },
+    {
+      "name": "incidents",
+      "exchange": { "name": "sentinel.incidents", "type": "topic" },
+      "routing_key": "incident.<severity>",
+      "routing_keys": { "medium": "incident.medium", "high": "incident.high", "critical": "incident.critical" },
+      "payload": "IncidentMessage, type incident.correlated.v2 (schemas/udm/v2/udm.schema.json#/$defs/IncidentMessage)",
+      "publisher": "pipeline",
+      "queues": [
+        { "name": "sentinel.incidents.analysis", "bindings": ["incident.*"], "consumer": "analysis" }
+      ],
+      "dead_letter": { "exchange": "sentinel.incidents.dlx", "queue": "sentinel.incidents.dead" }
+    },
+    {
+      "name": "analysed",
+      "exchange": { "name": "sentinel.analysed", "type": "topic" },
+      "routing_key": "incident.<severity>",
+      "routing_keys": { "medium": "incident.medium", "high": "incident.high", "critical": "incident.critical" },
+      "payload": "IncidentMessage, type incident.analysed.v2 (schemas/udm/v2/udm.schema.json#/$defs/IncidentMessage)",
+      "publisher": "analysis",
+      "queues": [
+        { "name": "sentinel.analysed.opencti", "bindings": ["incident.high", "incident.critical"], "consumer": "connector" }
+      ],
+      "dead_letter": { "exchange": "sentinel.analysed.dlx", "queue": "sentinel.analysed.dead" }
+    }
+  ],
+  "users": {
+    "simulator": { "publish": ["sentinel.raw"], "consume": [] },
+    "pipeline": { "publish": ["sentinel.incidents"], "consume": ["sentinel.raw.normalise"] },
+    "analysis": { "publish": ["sentinel.analysed"], "consume": ["sentinel.incidents.analysis"] },
+    "connector": { "publish": [], "consume": ["sentinel.analysed.opencti"] }
+  }
+}

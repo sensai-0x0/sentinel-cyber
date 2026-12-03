@@ -1,0 +1,78 @@
+# Shape of the simulated organisation.
+# Populations, role/department split, endpoint OS mix and business-data volumes are derived
+# from the AU-ENTERPRISE-001 reference dataset (`python -m emitter profile <events.jsonl>`):
+# 500 identities (400 people, 100 service), 500 endpoints at 60/25/15, 10k customers, 50k txns.
+# Five IT staff are split out as privileged administrators so privileged activity has a benign
+# baseline (in the reference dataset that role only ever appeared inside a planted scenario).
+name: Southern Cross Holdings (synthetic)
+domain: corp.example
+netbios: CORP
+endpoints: { windows: 300, macos: 125, linux: 75 }
+customers: 10000
+financial_transactions: 50000
+azure_resource_groups: 40
+sharepoint_sites: 25
+
+# Where people work from (IANA zone -> share of the human workforce).
+timezones:
+  Australia/Sydney: 0.72
+  Australia/Perth: 0.08
+  Asia/Singapore: 0.08
+  Europe/London: 0.07
+  America/Los_Angeles: 0.05
+
+roles:
+  customer_support:
+    count: 90
+    department: customer_operations
+    tasks_per_hour: 6
+    activities: { crm_case: 6, mail: 2, teams: 1, sharepoint: 1, web: 1 }
+    apps: [browser, office-suite, teams]
+  software_engineer:
+    count: 85
+    department: engineering
+    tasks_per_hour: 4
+    activities: { code: 5, azure_ops: 1.5, web: 2, teams: 1, mail: 1, onedrive: 0.5 }
+    apps: [browser, code-editor, terminal, teams]
+  sales_specialist:
+    count: 65
+    department: sales
+    tasks_per_hour: 4
+    activities: { crm_case: 3, mail: 3, teams: 2, sharepoint: 1, purchase_order: 1, web: 1 }
+    apps: [browser, office-suite, teams]
+  it_operations:
+    count: 50
+    department: information_technology
+    tasks_per_hour: 4
+    activities: { azure_ops: 4, code: 1, web: 2, mail: 1, teams: 1 }
+    apps: [browser, terminal, teams, office-suite]
+  privileged_administrator:
+    count: 5
+    department: information_technology
+    privileged: true
+    tasks_per_hour: 3
+    activities: { azure_ops: 5, mail: 1, teams: 1, web: 1 }
+    apps: [browser, terminal, teams]
+  finance_analyst:
+    count: 55
+    department: finance
+    tasks_per_hour: 5
+    activities: { txn_review: 5, invoice_approval: 2, purchase_order: 1, mail: 2, sharepoint: 1 }
+    apps: [browser, office-suite, teams]
+  people_partner:
+    count: 30
+    department: people_operations
+    tasks_per_hour: 3
+    activities: { mail: 3, sharepoint: 3, teams: 2, onedrive: 1, web: 1 }
+    apps: [browser, office-suite, teams]
+  compliance_analyst:
+    count: 20
+    department: legal_compliance
+    tasks_per_hour: 3
+    activities: { sharepoint: 3, txn_review: 1, crm_case: 1, mail: 2, onedrive: 1 }
+    apps: [browser, office-suite, teams]
+  service_account:
+    count: 100
+    department: platform_operations
+    kind: service
+    jobs: { db_sync: 3, azure_inventory: 2, backup: 1, health_check: 3 }

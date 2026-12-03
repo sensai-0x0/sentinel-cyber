@@ -26,25 +26,44 @@ if [[ "$scope" == all || "$scope" == rust ]]; then
 fi
 
 if [[ "$scope" == all || "$scope" == python ]]; then
-  pushd python >/dev/null || exit 1
-  run "uv sync"      uv sync --quiet
-  run "ruff check"   uv run --quiet ruff check .
-  run "ruff format"  uv run --quiet ruff format --check .
-  run "mypy"         uv run --quiet mypy src tests
-  run "pytest"       uv run --quiet pytest -q -m "not integration"
-  popd >/dev/null || exit 1
+  # uv workspace at the root (members: sentinel-udm, sentinel-cti, sentinel-analysis).
+  run "uv sync"      uv sync --quiet --all-packages --locked
+  # Lint the workspace members only. simulator/ is a separate project (own pyproject.toml and ruff
+  # config) imported ahead of its refactor; it joins these gates when it joins the workspace.
+  members=(packages/sentinel-udm threat-intel/connector analysis/agents)
+  run "ruff check"   uv run --quiet ruff check "${members[@]}"
+  run "ruff format"  uv run --quiet ruff format --check "${members[@]}"
+  # mypy one member at a time: each member has tests/conftest.py, and module names would clash.
+  for m in "${members[@]}"; do
+    run "mypy ${m##*/}" uv run --quiet mypy --strict "$m/src" "$m/tests"
+  done
+  run "pytest udm"      uv run --quiet --package sentinel-udm      pytest -q packages/sentinel-udm
+  run "pytest cti"      uv run --quiet --package sentinel-cti      pytest -q -m "not integration" threat-intel/connector
+  run "pytest analysis" uv run --quiet --package sentinel-analysis pytest -q analysis/agents
 fi
 
 if [[ "$scope" == all || "$scope" == data ]]; then
-  # Every committed UDM file conforms to the schema and every scenario is referentially intact.
-  run "udm validate"     cargo run -q -p sentinel-eval -- validate schemas/udm/v1/examples siem/incoming threat-intel/incoming
-  # Harness self-test: the golden incident must pass every gate against the reference scenario.
+  v2=schemas/udm/v2
+  scn=siem/incoming/synthetic/scenarios
+  # Every committed canonical-model file conforms to the schema; every scenario and bundle is
+  # referentially intact (integrity v2).
+  run "udm validate"     cargo run -q -p sentinel-eval -- validate "$v2/examples" siem/incoming threat-intel/incoming
+  # The model and data use only real OCSF 1.10.0 classes, attributes and enum values.
+  run "ocsf drift"       bash -c 'scripts/fetch-ocsf.sh >/dev/null && python3 -I scripts/check_ocsf_profile.py'
+  # Harness self-test: the golden incident bundle must pass every gate against the reference scenario.
   golden=$(mktemp)
-  jq -c . schemas/udm/v1/examples/incident.json > "$golden"
-  run "harness golden"   cargo run -q -p sentinel-eval -- score --scenarios siem/incoming/synthetic/scenarios --predictions "$golden"
+  jq -c . "$v2/examples/incident-bundle.json" > "$golden"
+  run "harness golden"   cargo run -q -p sentinel-eval -- score --scenarios "$scn" --predictions "$golden"
   rm -f "$golden"
-  # Generated data is reproducible: regenerating the reference scenario changes nothing.
-  run "synthetic repro"  bash -c 'python3 -I scripts/synthetic/reference_scenario.py >/dev/null && git diff --quiet -- siem/incoming/synthetic/scenarios/ws-to-dc-credential-theft schemas/udm/v1/examples'
+  # Regenerating the reference scenario reproduces the files on disk byte for byte.
+  repro() {
+    local before after
+    before=$(find "$scn/ws-to-dc-credential-theft" "$v2/examples" -type f -print0 | sort -z | xargs -0 sha256sum)
+    python3 -I scripts/synthetic/reference_scenario.py >/dev/null || return 1
+    after=$(find "$scn/ws-to-dc-credential-theft" "$v2/examples" -type f -print0 | sort -z | xargs -0 sha256sum)
+    [[ "$before" == "$after" ]] || { diff <(echo "$before") <(echo "$after"); return 1; }
+  }
+  run "synthetic repro"  repro
 fi
 
 if ((${#failed[@]})); then

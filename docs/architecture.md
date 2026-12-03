@@ -15,22 +15,24 @@ dumping on a tier-0 host, and here are the related indicators."
 | Analysis | `analysis/` | Which events belong together, how bad is it, what does it mean, what next? |
 | Intel | `threat-intel/` | What does this tell the wider world, and what does the world tell us back? |
 
-All three speak the unified data model in `schemas/udm/v1/` (ADR 0003).
+All three speak the canonical model in `schemas/udm/v2/` (ADR 0003, ADR 0006): OCSF 1.10.0 for
+events and findings, STIX 2.1 for intel, CloudEvents 1.0 on the bus, ATT&CK v20.1, W3C Trace
+Context. Services are separate, each on its own network, and RabbitMQ is the only shared hop (ADR 0005).
 
 ## Pipeline stages
 
-| # | Stage | Zone | Lang | UDM in → out | Key properties |
+| # | Stage | Zone | Lang | In → out | Key properties |
 |---|---|---|---|---|---|
-| 1 | **Ingest** | data | Rust | OpenSearch → `LogEvent` | PIT + `search_after`, checkpointed, bounded concurrency |
-| 2 | **Normalise** | data | Rust | `LogEvent` → `Event` + `Entity` | Declarative mappings (`siem/config/mappings/`); unknown shapes are dead-lettered, not a crash |
-| 3 | **Fingerprint** | analysis | Rust | `Event` → `Finding` | Four layers; deterministic |
-| 4 | **Correlate + close** | analysis | Rust | `Finding` → `Incident` | Groups by shared entities and time; closes under reference: nothing left behind |
-| 5 | **Score** | analysis | Rust | `Incident` | Pure, monotonic, explainable (`triage_reasons`) |
-| 6 | **Agentic analysis** | analysis | Python | `Incident` → `+AnalysisNote` | Only when criteria say it adds value; claims verified, raise-only (ADR 0004) |
-| 7 | **Gate** | analysis | Rust | `WireIncident` | Only high/critical leave, with every member |
-| 8 | **Bus** | — | — | `WireIncident` | RabbitMQ quorum queue, DLX, at-least-once (ADR 0002) |
-| 9 | **Admit + publish** | intel | Python | `WireIncident` → STIX 2.1 | Integrity, origin policy, idempotent IDs, every member represented |
-| 10 | **Feedback** | intel | Python | OpenCTI → `Indicator` | Compiled into the atomic fingerprint layer |
+| 1 | **Ingest** | data | Rust | OpenSearch or `sentinel.raw` → `RawRecord` | One `Source` trait: PIT + `search_after` (production) or AMQP (emitter, harness); checkpointed, bounded concurrency |
+| 2 | **Normalise** | data | Rust | `RawRecord` → OCSF events + `Entity` | One `Normaliser` per source (`crates/sentinel-normalise`); every source field kept (`unmapped`, `raw_data`); unknown shapes dead-lettered with a reason |
+| 3 | **Fingerprint** | analysis | Rust | OCSF events → OCSF Detection Finding (2004) | Four layers; deterministic; atomic hits carry the OCSF osint profile → STIX indicator |
+| 4 | **Correlate + close** | analysis | Rust | findings → `IncidentBundle` (OCSF Incident Finding 2005) | Groups by shared entities and time; closed under reference: nothing left behind |
+| 5 | **Score** | analysis | Rust | `IncidentBundle` | Pure, monotonic, explainable (`triage_reasons`) |
+| 6 | **Bus** | — | — | `IncidentMessage` on `sentinel.incidents` | CloudEvents, quorum queues, DLX, at-least-once (ADR 0002, topology v2) |
+| 7 | **Agentic analysis** | analysis | Python | bundle → bundle + `AnalysisNote` → `sentinel.analysed` | Only when criteria say it adds value; claims verified, raise-only, fail open (ADR 0004) |
+| 8 | **Admit** | intel | Python | `WireIncidentBundle` | High/critical only, integrity, origin policy, size limit |
+| 9 | **Publish** | intel | Python | bundle → STIX 2.1 → OpenCTI | Idempotent IDs, every member represented, TLP marking |
+| 10 | **Feedback** | intel | Python | OpenCTI → STIX `Indicator` | Compiled into the atomic fingerprint layer |
 
 ## Fingerprint layers
 
@@ -39,6 +41,14 @@ All three speak the unified data model in `schemas/udm/v1/` (ADR 0003).
 3. **Sequence**: ordered technique chains per entity within a window. Kill-chain progression
    is the strongest severity amplifier, because individual steps are often benign alone.
 4. **Statistical**: rarity and anomaly. Raises confidence, never sole basis for Critical.
+
+## Planned: the hybrid cascade and the AI threat model
+
+The layers above are stage **S0** of the detection cascade decided in ADR 0008: S0 deterministic
+Rust on every event, S1 calibrated ML embedded in Rust (ONNX), S2 LLM analysts on the uncertain band
+only, S3 offline distillation and rule proposals. Lowering severity needs two independent keys, and
+never the LLM alone. ADR 0007 threat-models every AI component on MITRE ATLAS 2026.11. Neither is built
+yet; plans 0003 (evaluation) and 0004 (cascade) are the work.
 
 ## Why this split
 
@@ -50,8 +60,9 @@ All three speak the unified data model in `schemas/udm/v1/` (ADR 0003).
 
 ## Measuring accuracy and completeness
 
-`sentinel-eval` is the harness. `validate` checks that any UDM data conforms to the schema and is
-referentially intact. `score` matches predicted incidents to the ground truth in
+`sentinel-eval` is the harness. `validate` checks that any canonical-model data conforms to the schema and is
+referentially intact (integrity v2). `scripts/check_ocsf_profile.py` checks it uses only real
+OCSF 1.10.0 classes, attributes and enums. `score` matches predicted incidents to the ground truth in
 `siem/incoming/synthetic/**/scenario.json` and reports:
 
 - precision, recall and F1 per severity, and recall per ATT&CK technique;
@@ -66,5 +77,5 @@ agents (`/new-scenario`, `adversary-emulator`); every production false negative 
 ## Open questions
 
 - Source: raw indices vs OpenSearch Security Analytics findings vs both.
-- Where LLM assistance adds value (alert summarisation for the Incident description is a safe
-  start; anything that lowers severity is out of bounds).
+- Where LLM assistance adds value: answered by ADR 0008 (S2 adjudicates the uncertain band and explains
+  chains; it never lowers severity).

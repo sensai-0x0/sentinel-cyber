@@ -48,7 +48,7 @@ explain every decision it makes.
 
 ## RabbitMQ (`lapin`)
 - Publisher confirms on. `message_id` = incident `id`, `delivery_mode` = persistent, the
-  `x-udm-version` header set. Route via `sentinel_bus::routing_key(severity)`; `None`
+  `x-udm-version` header set. Route via `sentinel_bus::routing_key(severity)` (a `SentinelSeverityId`: Sentinel never assigns Fatal); `None`
   means the alert must not be published.
 - If the broker is down, buffer in a bounded channel and apply back-pressure upstream. Never drop.
 
