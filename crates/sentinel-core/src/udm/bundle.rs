@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use super::ocsf::Tactic;
 use super::{
     AnalysisNote, DetectionFinding, Entity, FindingId, IncidentFinding, IncidentId, Indicator,
-    OcsfEvent, Origin, Producer, SeverityId, TechniqueId, Timestamp, Tlp, UdmVersion,
+    NonEmpty, NonEmptyString, OcsfEvent, Origin, Producer, SentinelSeverityId, TechniqueId,
+    Timestamp, Tlp, UdmVersion,
 };
 
 /// One step of the observed TTP chain.
@@ -19,7 +20,7 @@ pub struct TechniqueStep {
     pub tactic: Option<Tactic>,
     pub first_seen: Timestamp,
     pub last_seen: Timestamp,
-    pub finding_refs: Vec<FindingId>,
+    pub finding_refs: NonEmpty<FindingId>,
 }
 
 /// An incident and all its members; see [`integrity`](super::integrity). Its ID is UUIDv5 of
@@ -33,14 +34,14 @@ pub struct IncidentBundle {
     pub tlp: Tlp,
     pub title: String,
     /// Why the incident has its severity. Never empty.
-    pub triage_reasons: Vec<String>,
+    pub triage_reasons: NonEmpty<NonEmptyString>,
     pub incident: IncidentFinding,
-    pub findings: Vec<DetectionFinding>,
+    pub findings: NonEmpty<DetectionFinding>,
     /// Member events keep their own severity: low steps of a high chain are carried.
-    pub events: Vec<OcsfEvent>,
+    pub events: NonEmpty<OcsfEvent>,
     pub entities: Vec<Entity>,
     /// Ordered by `first_seen`: the observed TTP chain.
-    pub chain: Vec<TechniqueStep>,
+    pub chain: NonEmpty<TechniqueStep>,
     pub indicators: Vec<Indicator>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub analysis: Option<Vec<AnalysisNote>>,
@@ -50,7 +51,7 @@ pub struct IncidentBundle {
 impl IncidentBundle {
     /// The incident's severity.
     #[must_use]
-    pub fn severity_id(&self) -> SeverityId {
+    pub fn severity_id(&self) -> SentinelSeverityId {
         self.incident.base.severity_id
     }
 

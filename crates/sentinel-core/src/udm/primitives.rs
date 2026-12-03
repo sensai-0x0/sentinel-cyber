@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, Timelike, Utc};
 use serde::de::{self, Unexpected};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Number, Value};
@@ -41,14 +41,21 @@ impl<'de> Deserialize<'de> for UdmVersion {
 pub enum TimestampError {
     #[error("timestamp must be UTC with a `Z` suffix")]
     NotUtc,
-    #[error("timestamp is not RFC 3339 (`YYYY-MM-DDTHH:MM:SS[.fff]Z`)")]
+    #[error(
+        "timestamp is not `YYYY-MM-DDTHH:MM:SS[.ffffff]Z` (uppercase T and Z, at most 6 fraction \
+         digits, no leap seconds)"
+    )]
     Malformed,
 }
 
-/// An RFC 3339 UTC instant with a `Z` suffix.
+/// An RFC 3339 UTC instant in the schema's `Timestamp` form:
+/// `^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,6})?Z$`,
+/// and a real calendar date.
 ///
 /// Keeps the original text so that serialisation round-trips byte for byte, while
-/// equality, ordering and hashing use the instant (`…:03.5Z` == `…:03.500Z`).
+/// equality, ordering and hashing use the instant (`…:03.5Z` == `…:03.500Z`). At most six
+/// fraction digits means instants compare at microsecond precision, as Python's `datetime`
+/// does.
 #[derive(Clone)]
 pub struct Timestamp {
     instant: DateTime<Utc>,
@@ -68,11 +75,50 @@ impl Timestamp {
 }
 
 impl From<DateTime<Utc>> for Timestamp {
+    /// Truncates to microseconds; a leap second becomes the last microsecond of its minute.
     fn from(instant: DateTime<Utc>) -> Self {
+        let micros = (instant.nanosecond() / 1_000).min(999_999);
+        let instant = instant.with_nanosecond(micros * 1_000).unwrap_or(instant);
         Self {
             instant,
             text: instant.to_rfc3339_opts(SecondsFormat::AutoSi, true),
         }
+    }
+}
+
+/// The schema's `Timestamp` pattern, checked byte by byte.
+fn is_timestamp_form(text: &str) -> bool {
+    let b = text.as_bytes();
+    let digit = |i: usize| {
+        b.get(i)
+            .copied()
+            .filter(u8::is_ascii_digit)
+            .map(|d| d - b'0')
+    };
+    let at = |i: usize, c: u8| b.get(i) == Some(&c);
+    let two = |i: usize, lo: u8, hi: u8| -> bool {
+        matches!((digit(i), digit(i + 1)), (Some(t), Some(u)) if (lo..=hi).contains(&(t * 10 + u)))
+    };
+    let shape = (0..4).all(|i| digit(i).is_some())
+        && at(4, b'-')
+        && two(5, 1, 12)
+        && at(7, b'-')
+        && two(8, 1, 31)
+        && at(10, b'T')
+        && two(11, 0, 23)
+        && at(13, b':')
+        && two(14, 0, 59)
+        && at(16, b':')
+        && two(17, 0, 59);
+    if !shape {
+        return false;
+    }
+    match b.get(19..) {
+        Some(b"Z") => true,
+        Some([b'.', fraction @ .., b'Z']) => {
+            (1..=6).contains(&fraction.len()) && fraction.iter().all(u8::is_ascii_digit)
+        }
+        _ => false,
     }
 }
 
@@ -83,10 +129,10 @@ impl TryFrom<String> for Timestamp {
         if !text.ends_with('Z') {
             return Err(TimestampError::NotUtc);
         }
-        // chrono also accepts a space separator; RFC 3339 `date-time` does not.
-        if !matches!(text.as_bytes().get(10), Some(b'T' | b't')) {
+        if !is_timestamp_form(&text) {
             return Err(TimestampError::Malformed);
         }
+        // The pattern admits 31 February; chrono checks the calendar.
         let parsed = DateTime::parse_from_rfc3339(&text).map_err(|_| TimestampError::Malformed)?;
         Ok(Self {
             instant: parsed.with_timezone(&Utc),
@@ -525,7 +571,137 @@ impl TryFrom<SeverityId> for ForwardedSeverityId {
     }
 }
 
-/// A source type key, e.g. `sysmon`: `^[a-z0-9]+([._-][a-z0-9]+)*$`.
+/// The severity Sentinel assigns to findings and incidents (`SentinelSeverityId`): OCSF
+/// `severity_id` without 6 Fatal. Sentinel never assigns Fatal, so nothing it produces ranks
+/// above Critical yet is unforwardable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "u8", into = "u8")]
+pub enum SentinelSeverityId {
+    Unknown,
+    Informational,
+    Low,
+    Medium,
+    High,
+    Critical,
+    Other,
+}
+
+impl SentinelSeverityId {
+    pub const ALL: [Self; 7] = [
+        Self::Unknown,
+        Self::Informational,
+        Self::Low,
+        Self::Medium,
+        Self::High,
+        Self::Critical,
+        Self::Other,
+    ];
+
+    /// The OCSF severity.
+    #[must_use]
+    pub const fn ocsf(self) -> SeverityId {
+        match self {
+            Self::Unknown => SeverityId::Unknown,
+            Self::Informational => SeverityId::Informational,
+            Self::Low => SeverityId::Low,
+            Self::Medium => SeverityId::Medium,
+            Self::High => SeverityId::High,
+            Self::Critical => SeverityId::Critical,
+            Self::Other => SeverityId::Other,
+        }
+    }
+
+    #[must_use]
+    pub const fn id(self) -> u8 {
+        self.ocsf().id()
+    }
+
+    #[must_use]
+    pub const fn caption(self) -> &'static str {
+        self.ocsf().caption()
+    }
+
+    /// See [`SeverityId::rank`].
+    #[must_use]
+    pub const fn rank(self) -> u8 {
+        self.ocsf().rank()
+    }
+
+    /// High or Critical: published to OpenCTI. Every severity that ranks High or above is.
+    #[must_use]
+    pub const fn is_forwarded(self) -> bool {
+        self.ocsf().is_forwarded()
+    }
+}
+
+/// Not a severity Sentinel assigns (0–5 or 99).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("severity_id must be 0-5 or 99 (Sentinel never assigns 6 Fatal)")]
+pub struct SentinelSeverityIdError;
+
+impl TryFrom<SeverityId> for SentinelSeverityId {
+    type Error = SentinelSeverityIdError;
+
+    fn try_from(severity: SeverityId) -> Result<Self, Self::Error> {
+        Self::ALL
+            .into_iter()
+            .find(|s| s.ocsf() == severity)
+            .ok_or(SentinelSeverityIdError)
+    }
+}
+
+impl TryFrom<u8> for SentinelSeverityId {
+    type Error = SentinelSeverityIdError;
+
+    fn try_from(id: u8) -> Result<Self, Self::Error> {
+        Self::ALL
+            .into_iter()
+            .find(|s| s.id() == id)
+            .ok_or(SentinelSeverityIdError)
+    }
+}
+
+impl From<SentinelSeverityId> for SeverityId {
+    fn from(severity: SentinelSeverityId) -> Self {
+        severity.ocsf()
+    }
+}
+
+impl From<SentinelSeverityId> for u8 {
+    fn from(severity: SentinelSeverityId) -> Self {
+        severity.id()
+    }
+}
+
+impl From<ForwardedSeverityId> for SentinelSeverityId {
+    fn from(severity: ForwardedSeverityId) -> Self {
+        match severity {
+            ForwardedSeverityId::High => Self::High,
+            ForwardedSeverityId::Critical => Self::Critical,
+        }
+    }
+}
+
+impl From<Severity> for SentinelSeverityId {
+    fn from(severity: Severity) -> Self {
+        match severity {
+            Severity::Informational => Self::Informational,
+            Severity::Low => Self::Low,
+            Severity::Medium => Self::Medium,
+            Severity::High => Self::High,
+            Severity::Critical => Self::Critical,
+        }
+    }
+}
+
+impl fmt::Display for SentinelSeverityId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.ocsf().fmt(f)
+    }
+}
+
+/// A source type key, e.g. `windows-security`: `^[a-z0-9]+(-[a-z0-9]+)*$`, the alphabet of
+/// the `RawRecord` `type` segment.
 ///
 /// Safe to embed in a routing key or a dead-letter reason: it cannot carry control or
 /// routing-wildcard characters.
@@ -535,7 +711,7 @@ pub struct SourceType(String);
 
 /// Not a valid source type key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("source type must match ^[a-z0-9]+([._-][a-z0-9]+)*$")]
+#[error("source type must match ^[a-z0-9]+(-[a-z0-9]+)*$")]
 pub struct SourceTypeError;
 
 impl SourceType {
@@ -552,7 +728,7 @@ impl SourceType {
                 && w.bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
         };
-        s.split(['.', '_', '-']).all(word)
+        s.split('-').all(word)
     }
 }
 
@@ -725,6 +901,68 @@ mod tests {
     }
 
     #[test]
+    fn timestamp_follows_the_schema_pattern() {
+        for ok in [
+            "2026-11-20T09:12:03Z",
+            "2026-11-20T09:12:03.1Z",
+            "2026-11-20T09:12:03.123456Z",
+            "2024-02-29T23:59:59Z",
+        ] {
+            assert!(Timestamp::try_from(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "2026-11-20t09:12:03Z",
+            "2026-11-20T09:12:03z",
+            "2026-11-20T09:12:03.1234567Z",
+            "2026-11-20T09:12:03.Z",
+            "2016-12-31T23:59:60Z",
+            "2026-11-20T24:00:00Z",
+            "2026-13-20T09:12:03Z",
+            "2026-11-00T09:12:03Z",
+            "2026-02-30T09:12:03Z",
+            "2026-11-20T09:12Z",
+            "+2026-11-20T09:12:03Z",
+            "2026-11-20T09:12:03+00:00Z",
+            "２026-11-20T09:12:03Z",
+        ] {
+            assert!(Timestamp::try_from(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn timestamps_compare_at_microsecond_precision() {
+        let a = Timestamp::try_from("2026-11-20T09:12:03.000001Z").unwrap();
+        let b = Timestamp::try_from("2026-11-20T09:12:03.000002Z").unwrap();
+        assert!(a < b);
+        assert_eq!(
+            Timestamp::try_from("2026-11-20T09:12:03.00001Z").unwrap(),
+            Timestamp::try_from("2026-11-20T09:12:03.000010Z").unwrap()
+        );
+        let nanos = DateTime::parse_from_rfc3339("2026-11-20T09:12:03.123456789Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let t = Timestamp::from(nanos);
+        assert_eq!(t.as_str(), "2026-11-20T09:12:03.123456Z");
+        assert!(Timestamp::try_from(t.as_str()).is_ok());
+    }
+
+    #[test]
+    fn sentinel_severity_ids_exclude_fatal() {
+        assert!(serde_json::from_str::<SentinelSeverityId>("6").is_err());
+        for s in SentinelSeverityId::ALL {
+            let json = serde_json::to_value(s).unwrap();
+            assert_eq!(
+                serde_json::from_value::<SentinelSeverityId>(json).unwrap(),
+                s
+            );
+            assert_eq!(SentinelSeverityId::try_from(s.ocsf()), Ok(s));
+            // Ranked High or above means forwarded: no unforwardable top severity exists.
+            assert_eq!(s.rank() >= SeverityId::High.rank(), s.is_forwarded(), "{s}");
+        }
+        assert!(SentinelSeverityId::try_from(SeverityId::Fatal).is_err());
+    }
+
+    #[test]
     fn timestamp_requires_utc_z() {
         assert_eq!(
             Timestamp::try_from("2026-11-20T09:12:03+00:00"),
@@ -827,11 +1065,21 @@ mod tests {
 
     #[test]
     fn source_types() {
-        for ok in ["sysmon", "windows-security", "aws.cloudtrail", "a1_b2"] {
+        for ok in ["sysmon", "windows-security", "aws-cloudtrail", "a1-b2-c3"] {
             assert!(SourceType::try_from(ok).is_ok(), "{ok}");
         }
         for bad in [
-            "", "Sysmon", "a..b", "-a", "a-", "raw.#", "a*", "a b", "a\nb",
+            "",
+            "Sysmon",
+            "a--b",
+            "-a",
+            "a-",
+            "raw.#",
+            "a*",
+            "a b",
+            "a\nb",
+            "aws.cloudtrail",
+            "a1_b2",
         ] {
             assert!(SourceType::try_from(bad).is_err(), "{bad:?}");
         }

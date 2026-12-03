@@ -166,7 +166,7 @@ def test_every_integrity_code_has_a_mutation() -> None:
     assert covered == set(ViolationCode) - {ViolationCode.SEVERITY_NOT_FORWARDABLE}
 
 
-@pytest.mark.parametrize("severity", [0, 1, 2, 3, 6, 99])
+@pytest.mark.parametrize("severity", [0, 1, 2, 3, 99])
 def test_severity_not_forwardable_is_wire_only(bundle_raw: Raw, severity: int) -> None:
     bundle_raw["incident"]["severity_id"] = severity
     bundle = IncidentBundle.model_validate(bundle_raw)
@@ -312,7 +312,7 @@ def test_unknown_and_other_rank_lowest(bundle_raw: Raw, incident: int, finding: 
     assert _check(bundle_raw) == [("severity_below_member", INC)]
 
 
-@pytest.mark.parametrize(("incident", "finding"), [(1, 0), (1, 99), (5, 99), (6, 5)])
+@pytest.mark.parametrize(("incident", "finding"), [(1, 0), (1, 99), (5, 99), (0, 99), (99, 0)])
 def test_findings_at_unknown_or_other_never_exceed(
     bundle_raw: Raw, incident: int, finding: int
 ) -> None:

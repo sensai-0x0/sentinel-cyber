@@ -12,21 +12,22 @@ use super::ocsf::{
     Actor, ConnectionInfo, Device, Extra, File, Metadata, NetworkEndpoint, Observable, Process,
     User, WinService,
 };
-use super::{ConstInt, EventId, SeverityId, Timestamp};
+use super::{ActivityId, ConstInt, EventId, SeverityId, Timestamp};
 
 /// The attributes every OCSF event, finding and incident shares (`base_event`), with the
-/// Sentinel profile. `U` is the type of `metadata.uid`.
+/// Sentinel profile. `U` is the type of `metadata.uid`; `S` of `severity_id`
+/// ([`SentinelSeverityId`](super::SentinelSeverityId) on findings and incidents, which
+/// cannot be Fatal).
 ///
-/// `class_uid` and `category_uid` live on the class struct; `start_time`/`end_time` are
-/// modelled only where the profile requires them (the incident finding) and are otherwise
-/// kept in [`Self::extra`].
+/// `class_uid`, `category_uid`, `activity_id` and `status_id` live on the class struct,
+/// which knows their enums; `start_time`/`end_time` are modelled only where the profile
+/// requires them (the incident finding) and are otherwise kept in [`Self::extra`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct BaseEvent<U> {
+pub struct BaseEvent<U, S = SeverityId> {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub class_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category_name: Option<String>,
-    pub activity_id: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity_name: Option<String>,
     /// `class_uid * 100 + activity_id`; checked by [`integrity`](super::integrity).
@@ -37,11 +38,9 @@ pub struct BaseEvent<U> {
     pub time: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_dt: Option<Timestamp>,
-    pub severity_id: SeverityId,
+    pub severity_id: S,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub severity: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status_id: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -69,6 +68,10 @@ pub struct FileActivity {
     pub category_uid: ConstInt<1>,
     #[serde(flatten)]
     pub base: BaseEvent<EventId>,
+    /// `0..=14` or 99.
+    pub activity_id: ActivityId<14>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_id: Option<i64>,
     pub file: File,
 }
 
@@ -79,6 +82,10 @@ pub struct ProcessActivity {
     pub category_uid: ConstInt<1>,
     #[serde(flatten)]
     pub base: BaseEvent<EventId>,
+    /// `0..=5` or 99.
+    pub activity_id: ActivityId<5>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_id: Option<i64>,
     pub process: Process,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requested_permissions: Option<i64>,
@@ -93,6 +100,10 @@ pub struct Authentication {
     pub category_uid: ConstInt<3>,
     #[serde(flatten)]
     pub base: BaseEvent<EventId>,
+    /// `0..=7` or 99.
+    pub activity_id: ActivityId<7>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_id: Option<i64>,
     pub user: User,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub src_endpoint: Option<NetworkEndpoint>,
@@ -117,6 +128,10 @@ pub struct NetworkActivity {
     pub category_uid: ConstInt<4>,
     #[serde(flatten)]
     pub base: BaseEvent<EventId>,
+    /// `0..=7` or 99.
+    pub activity_id: ActivityId<7>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_id: Option<i64>,
     pub src_endpoint: NetworkEndpoint,
     pub dst_endpoint: NetworkEndpoint,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -130,6 +145,10 @@ pub struct SmbActivity {
     pub category_uid: ConstInt<4>,
     #[serde(flatten)]
     pub base: BaseEvent<EventId>,
+    /// `0..=6` or 99.
+    pub activity_id: ActivityId<6>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_id: Option<i64>,
     pub share: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share_type_id: Option<i64>,
@@ -150,6 +169,10 @@ pub struct WindowsServiceActivity {
     pub category_uid: ConstInt<1>,
     #[serde(flatten)]
     pub base: BaseEvent<EventId>,
+    /// `0..=7` or 99.
+    pub activity_id: ActivityId<7>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_id: Option<i64>,
     pub win_service: WinService,
 }
 
@@ -201,6 +224,19 @@ impl OcsfEvent {
             Self::Network(_) => ConstInt::<4001>::VALUE,
             Self::Smb(_) => ConstInt::<4006>::VALUE,
             Self::WindowsService(_) => ConstInt::<201_004>::VALUE,
+        }
+    }
+
+    /// `activity_id`, valid for the class.
+    #[must_use]
+    pub fn activity_id(&self) -> u8 {
+        match self {
+            Self::File(e) => e.activity_id.id(),
+            Self::Process(e) => e.activity_id.id(),
+            Self::Authentication(e) => e.activity_id.id(),
+            Self::Network(e) => e.activity_id.id(),
+            Self::Smb(e) => e.activity_id.id(),
+            Self::WindowsService(e) => e.activity_id.id(),
         }
     }
 
@@ -313,6 +349,13 @@ mod tests {
         v["category_uid"] = Value::from(3);
         assert!(serde_json::from_value::<OcsfEvent>(v.clone()).is_err());
         v["category_uid"] = Value::from(1);
+        v["activity_id"] = Value::from(6);
+        assert!(
+            serde_json::from_value::<OcsfEvent>(v.clone()).is_err(),
+            "Process Activity has no activity 6"
+        );
+        v["activity_id"] = Value::from(99);
+        assert!(serde_json::from_value::<OcsfEvent>(v.clone()).is_ok());
         v.as_object_mut().unwrap().remove("class_uid");
         assert!(serde_json::from_value::<OcsfEvent>(v).is_err());
     }

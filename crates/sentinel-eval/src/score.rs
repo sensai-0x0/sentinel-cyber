@@ -16,8 +16,8 @@ use serde_json::Value;
 
 use sentinel_core::UDM_VERSION;
 use sentinel_core::udm::{
-    ExpectedIncident, IncidentBundle, IncidentMessage, IntegrityViolation, ObjectKind, Scenario,
-    SeverityId, TechniqueId, check_wire, ids,
+    ExpectedIncident, IncidentBundle, IncidentMessage, IntegrityViolation, KindError, ObjectKind,
+    Scenario, SeverityId, TechniqueId, check_wire, ids,
 };
 
 use crate::load::{self, Format, read_lines};
@@ -96,8 +96,13 @@ fn prediction(
 ) -> Result<IncidentBundle, EvalError> {
     let kind = ObjectKind::of(&value);
     let def = match kind {
-        Some(kind @ (ObjectKind::IncidentBundle | ObjectKind::IncidentMessage)) => {
-            kind.schema_def()
+        Ok(kind @ (ObjectKind::IncidentBundle | ObjectKind::IncidentMessage)) => kind.schema_def(),
+        Err(KindError::UnknownEnvelopeType) => {
+            return Err(EvalError::input(
+                path,
+                line,
+                "prediction has an unknown envelope type (neither a raw record nor an incident message)",
+            ));
         }
         _ => {
             return Err(EvalError::input(
@@ -117,7 +122,7 @@ fn prediction(
     }
     let rejected =
         |e: serde_json::Error| EvalError::input(path, line, format!("prediction rejected: {e}"));
-    if kind == Some(ObjectKind::IncidentMessage) {
+    if kind == Ok(ObjectKind::IncidentMessage) {
         let message: IncidentMessage = serde_json::from_value(value).map_err(rejected)?;
         if message.id != message.data.id {
             return Err(EvalError::input(
@@ -480,7 +485,7 @@ pub fn score(
                     .then(b.id.cmp(&a.id))
             });
         let min_severity_id = truth.min_severity_id;
-        let detected = best.is_some_and(|(_, p)| at_least(p.severity_id(), min_severity_id));
+        let detected = best.is_some_and(|(_, p)| at_least(p.severity_id().ocsf(), min_severity_id));
         let chain: Vec<&str> = best
             .map(|(_, p)| p.chain.iter().map(|s| s.technique.as_str()).collect())
             .unwrap_or_default();
@@ -532,7 +537,7 @@ pub fn score(
             min_severity_id,
             matched: best.map(|(overlap, p)| Match {
                 prediction: p.id.to_string(),
-                severity_id: p.severity_id(),
+                severity_id: p.severity_id().ocsf(),
                 overlap,
                 expected_events: truth.events.len(),
             }),
@@ -564,7 +569,7 @@ pub fn score(
             };
             PredictionResult {
                 id: p.id.to_string(),
-                severity_id: p.severity_id(),
+                severity_id: p.severity_id().ocsf(),
                 forwarded: p.is_forwarded(),
                 true_positive: !matches.is_empty(),
                 matches,

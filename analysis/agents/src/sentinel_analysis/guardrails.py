@@ -12,6 +12,12 @@ bundle. It returns a **new** bundle and never mutates its input. The rules:
 * **Membership is append-only.** The note is appended to ``analysis``; every existing member,
   including earlier notes, is kept. Re-applying an identical note is a no-op (idempotent
   redelivery); a different note under an existing ID is rejected, so nothing can be replaced.
+* **Output is inert.** Model text (summary, claim statements, hunt purposes) is stripped of
+  markdown links and images, HTML and URLs before it is stored (:mod:`sentinel_analysis.sanitise`).
+  Hunt queries themselves are kept exactly as written: they are data for a human, never rendered.
+* **Only checked tokens reach a reason.** The triage reason names the analyst by ``name`` and
+  ``version``, both re-checked here as safe tokens, and the note by its validated ID. The model ID
+  and any model text never enter it.
 * **Proposals stay proposals.** Technique proposals and hunt queries are stored on the note as
   written. Nothing here, or anywhere in this package, executes a hunt query.
 
@@ -21,20 +27,25 @@ Rejection reasons carry codes and IDs only, never claim text or event content.
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
-from sentinel_udm import IncidentBundle, dump
+from pydantic import ValidationError
+
+from sentinel_analysis.sanitise import sanitise_text
+from sentinel_udm import AnalysisNote, IncidentBundle, dump
 from sentinel_udm.integrity import evidence_ids
-from sentinel_udm.primitives import SEVERITY_NAMES, severity_rank
+from sentinel_udm.model import Claim, HuntQuery
+from sentinel_udm.primitives import SAFE_TOKEN_PATTERN, SEVERITY_NAMES, severity_rank
 
 if TYPE_CHECKING:
-    from sentinel_udm import AnalysisNote
+    from pydantic import BaseModel
 
 CRITICAL: Final = 5
 _UNRANKED: Final = frozenset({0, 99})  # Unknown and Other: never a raise target
 _MAX_REPORTED_IDS: Final = 5
-# The analyst name is written into a triage reason that reaches OpenCTI: keep it to a plain token.
-_SAFE_ANALYST_NAME: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}\Z")
+# The analyst name and version are written into a triage reason that reaches OpenCTI. The model
+# validates them already; this re-check holds even for a note built without validation.
+_SAFE_TOKEN: Final = re.compile(SAFE_TOKEN_PATTERN)
 
 
 class NoteRejectedError(ValueError):
@@ -56,6 +67,8 @@ def raised_severity(current: int, proposal: int | None) -> int | None:
 
 def apply_note(bundle: IncidentBundle, note: AnalysisNote) -> IncidentBundle:
     """``bundle`` plus ``note``, under the guardrails above. Raises :class:`NoteRejectedError`."""
+    _check_analyst_tokens(note)
+    note = _sanitised(note)
     _check_note(bundle, note)
 
     existing = next((n for n in bundle.analysis or () if n.id == note.id), None)
@@ -88,15 +101,44 @@ def apply_note(bundle: IncidentBundle, note: AnalysisNote) -> IncidentBundle:
     return result
 
 
+def _check_analyst_tokens(note: AnalysisNote) -> None:
+    for token in (note.analyst.name, note.analyst.version):
+        if not (isinstance(token, str) and _SAFE_TOKEN.fullmatch(token)):
+            raise NoteRejectedError(
+                "analyst_identity_unsafe", "analyst name or version is not a safe token"
+            )
+
+
+def _max_length(model: type[BaseModel], field: str) -> int:
+    """The ``max_length`` the shared model declares for ``field`` (one source for the bound)."""
+    bounds = [getattr(m, "max_length", None) for m in model.model_fields[field].metadata]
+    return next(b for b in bounds if isinstance(b, int))
+
+
+_SUMMARY_MAX: Final = _max_length(AnalysisNote, "summary")
+_STATEMENT_MAX: Final = _max_length(Claim, "statement")
+_PURPOSE_MAX: Final = _max_length(HuntQuery, "purpose")
+
+
+def _sanitised(note: AnalysisNote) -> AnalysisNote:
+    """``note`` with inert model text, re-validated whole (it may have been built unchecked)."""
+    data: dict[str, Any] = dump(note)
+    data["summary"] = sanitise_text(note.summary, max_length=_SUMMARY_MAX)
+    for claim in data["claims"]:
+        claim["statement"] = sanitise_text(claim["statement"], max_length=_STATEMENT_MAX)
+    for hunt in data.get("hunt_queries") or ():
+        hunt["purpose"] = sanitise_text(hunt["purpose"], max_length=_PURPOSE_MAX)
+    try:
+        return AnalysisNote.model_validate(data)
+    except ValidationError:
+        raise NoteRejectedError("note_invalid", "note does not validate") from None
+
+
 def _check_note(bundle: IncidentBundle, note: AnalysisNote) -> None:
     if note.incident_ref != bundle.id:
         raise NoteRejectedError(
             "analysis_incident_mismatch",
             f"note {note.id} is for {note.incident_ref}, not {bundle.id}",
-        )
-    if not _SAFE_ANALYST_NAME.match(note.analyst.name):
-        raise NoteRejectedError(
-            "analyst_name_unsafe", f"note {note.id} has an unusable analyst name"
         )
     members = evidence_ids(bundle)
     cited = dict.fromkeys(ref for claim in note.claims for ref in claim.evidence_refs)

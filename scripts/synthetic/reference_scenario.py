@@ -23,6 +23,10 @@ Normalisation conventions this file pins (the Rust normaliser must match them by
                 source path, plus winlog.record_id and winlog.channel. Nothing is discarded.
   * time      = @timestamp as epoch milliseconds; time_dt = @timestamp.
   * observables carry the normalised entity key as `value`, so each resolves to an Entity.
+    An empty key makes no observable and no entity.
+  * a consumed value the mapping cannot represent stays in `unmapped` under its source path
+    and never becomes an entity: a lookup that falls back to Other (99), an IP address that
+    does not parse, a Hashes value with an entry that is not a known, well-formed digest.
   * process entity key = "<host fqdn lower>|<process guid lower, no braces>".
   * user entity key    = "<domain lower>\\<name lower>".
 """
@@ -30,6 +34,7 @@ Normalisation conventions this file pins (the Rust normaliser must match them by
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import sys
 import uuid
@@ -189,11 +194,64 @@ def entity(kind: str, key: str, **attributes: object) -> str:
     return str(obj["id"])
 
 
-def obs(path: str, kind: str, key: str, /, **attributes: object) -> dict[str, Any]:
-    """An OCSF observable at attribute `path`, resolved to the entity `kind`/`key`."""
+def obs(
+    path: str, kind: str, key: str, /, **attributes: object
+) -> dict[str, Any] | None:
+    """An OCSF observable at attribute `path`, resolved to the entity `kind`/`key`.
+
+    None for an empty key: it would resolve every empty value to one shared entity.
+    """
+    if not key:
+        return None
     entity(kind, key, **attributes)
     type_id, type_name = OBSERVABLE[kind]
     return {"name": path, "type_id": type_id, "type": type_name, "value": key}
+
+
+def observe(ev: dict[str, Any], *observables: dict[str, Any] | None) -> None:
+    """Append the observables that exist."""
+    ev["observables"] += [o for o in observables if o is not None]
+
+
+def keep(ev: dict[str, Any], ed: dict[str, Any], field: str) -> None:
+    """Keep a consumed source value the mapping could not represent in `unmapped`."""
+    if field in ed:
+        ev["unmapped"][f"winlog.event_data.{field}"] = ed[field]
+
+
+I64 = 2**63
+
+
+def pid(value: object) -> int:
+    """A process ID: a JSON integer, or a string of ASCII digits, within int64."""
+    if isinstance(value, str) and value.isascii() and value.isdigit():
+        value = int(value)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("process ID is not an integer")
+    if not -I64 <= value < I64:
+        raise ValueError("process ID out of range")
+    return value
+
+
+def valid_ip(value: object) -> str | None:
+    """The value if it is a valid IPv4 or IPv6 address (no zone index), else None."""
+    if not isinstance(value, str) or "%" in value:
+        return None
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        return None
+    return value
+
+
+def py_int(value: object) -> int | None:
+    """Python int(value) of ASCII input, or None when it raises."""
+    if isinstance(value, str) and not value.isascii():
+        return None
+    try:
+        return int(value)  # type: ignore[call-overload]
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 # =========================================================================== raw records
@@ -261,26 +319,41 @@ def basename(path: str) -> str:
     return path.rsplit("\\", 1)[-1]
 
 
-def file_obj(path: str, hashes: str | None = None) -> dict[str, Any]:
-    f: dict[str, Any] = {
-        "name": basename(path),
-        "path": path,
-        "type_id": 1,
-        "type": "Regular File",
-    }
-    if hashes:
-        algos = {
-            "MD5": (1, "MD5"),
-            "SHA1": (2, "SHA-1"),
-            "SHA256": (3, "SHA-256"),
-            "IMPHASH": (18, "Imphash"),
-        }
-        f["hashes"] = [
-            {"algorithm_id": algos[k][0], "algorithm": algos[k][1], "value": v.lower()}
-            for k, v in (p.split("=", 1) for p in hashes.split(","))
-            if k in algos
-        ]
-    return f
+HASH_ALGORITHMS = {
+    "MD5": (1, "MD5", 32),
+    "SHA1": (2, "SHA-1", 40),
+    "SHA256": (3, "SHA-256", 64),
+    "IMPHASH": (18, "Imphash", 32),
+}
+HEX = frozenset("0123456789abcdefABCDEF")
+
+
+def file_obj(path: str) -> dict[str, Any]:
+    return {"name": basename(path), "path": path, "type_id": 1, "type": "Regular File"}
+
+
+def hashed_file_obj(path: str, hashes: str) -> tuple[dict[str, Any], bool]:
+    """The file with the well-formed digests of known algorithms in a Sysmon `Hashes` value.
+
+    The flag is True when an entry was dropped, so the caller keeps the value in unmapped.
+    """
+    f = file_obj(path)
+    f["hashes"] = []
+    dropped = False
+    for entry in hashes.split(","):
+        algorithm, sep, value = entry.partition("=")
+        known = HASH_ALGORITHMS.get(algorithm) if sep else None
+        if known and len(value) == known[2] and set(value) <= HEX:
+            f["hashes"].append(
+                {
+                    "algorithm_id": known[0],
+                    "algorithm": known[1],
+                    "value": value.lower(),
+                }
+            )
+        else:
+            dropped = True
+    return f, dropped
 
 
 def proc_key(host: str, process_guid: str) -> str:
@@ -339,7 +412,9 @@ def base(
             "hostname": host,
             "os": {"name": "Windows", "type_id": 100, "type": "Windows"},
         },
-        "observables": [obs("device.hostname", "host", host.lower())],
+        "observables": [
+            o for o in [obs("device.hostname", "host", host.lower())] if o is not None
+        ],
         "raw_data": json.dumps(data, ensure_ascii=False, separators=(",", ":")),
         "unmapped": unmapped,
     }
@@ -366,17 +441,22 @@ def sysmon_1(rec: dict[str, Any]) -> dict[str, Any]:
     )
     domain, name = split_user(ed["User"])
     user = user_obj(domain, name)
+    image = file_obj(ed["Image"])
+    if ed.get("Hashes"):
+        image, dropped = hashed_file_obj(ed["Image"], ed["Hashes"])
+        if dropped:
+            keep(ev, ed, "Hashes")
     process: dict[str, Any] = {
-        "pid": ed["ProcessId"],
+        "pid": pid(ed["ProcessId"]),
         "uid": ed["ProcessGuid"],
         "name": basename(ed["Image"]),
         "cmd_line": ed["CommandLine"],
         "created_time": ev["time"],
-        "file": file_obj(ed["Image"], ed.get("Hashes")),
+        "file": image,
         "user": user,
     }
     parent: dict[str, Any] = {
-        "pid": ed["ParentProcessId"],
+        "pid": pid(ed["ParentProcessId"]),
         "uid": ed["ParentProcessGuid"],
         "name": basename(ed["ParentImage"]),
         "file": file_obj(ed["ParentImage"]),
@@ -386,7 +466,8 @@ def sysmon_1(rec: dict[str, Any]) -> dict[str, Any]:
     process["parent_process"] = parent
     ev["process"] = process
     ev["actor"] = {"user": user, "process": parent}
-    ev["observables"] += [
+    observe(
+        ev,
         obs("actor.user", "user", user_key(domain, name)),
         obs(
             "process",
@@ -400,16 +481,17 @@ def sysmon_1(rec: dict[str, Any]) -> dict[str, Any]:
             proc_key(host, ed["ParentProcessGuid"]),
             name=parent["name"],
         ),
-    ]
+    )
     for h in process["file"].get("hashes", []):
         if h["algorithm_id"] == 3:
-            ev["observables"].append(
+            observe(
+                ev,
                 obs(
                     "process.file.hashes",
                     "file",
                     h["value"],
                     name=process["file"]["name"],
-                )
+                ),
             )
     return ev
 
@@ -437,21 +519,30 @@ def sysmon_3(rec: dict[str, Any]) -> dict[str, Any]:
     ev["actor"] = {
         "user": user_obj(domain, name),
         "process": {
-            "pid": ed["ProcessId"],
+            "pid": pid(ed["ProcessId"]),
             "uid": ed["ProcessGuid"],
             "name": basename(ed["Image"]),
             "file": file_obj(ed["Image"]),
         },
     }
-    ev["src_endpoint"] = {"ip": ed["SourceIp"], "port": ed["SourcePort"]}
-    ev["dst_endpoint"] = {"ip": ed["DestinationIp"], "port": ed["DestinationPort"]}
+    src_ip, dst_ip = valid_ip(ed["SourceIp"]), valid_ip(ed["DestinationIp"])
+    ev["src_endpoint"] = {"ip": src_ip, "port": ed["SourcePort"]}
+    ev["dst_endpoint"] = {"ip": dst_ip, "port": ed["DestinationPort"]}
+    for endpoint, field in (
+        ("src_endpoint", "SourceIp"),
+        ("dst_endpoint", "DestinationIp"),
+    ):
+        if ev[endpoint]["ip"] is None:
+            del ev[endpoint]["ip"]
+            keep(ev, ed, field)
     ev["connection_info"] = {
         "protocol_name": ed["Protocol"],
         "protocol_num": proto,
         "direction_id": 2 if outbound else 1,
         "direction": "Outbound" if outbound else "Inbound",
     }
-    ev["observables"] += [
+    observe(
+        ev,
         obs("actor.user", "user", user_key(domain, name)),
         obs(
             "actor.process",
@@ -459,9 +550,9 @@ def sysmon_3(rec: dict[str, Any]) -> dict[str, Any]:
             proc_key(host, ed["ProcessGuid"]),
             name=basename(ed["Image"]),
         ),
-        obs("src_endpoint.ip", "ip", ed["SourceIp"]),
-        obs("dst_endpoint.ip", "ip", ed["DestinationIp"]),
-    ]
+        obs("src_endpoint.ip", "ip", src_ip or ""),
+        obs("dst_endpoint.ip", "ip", dst_ip or ""),
+    )
     return ev
 
 
@@ -487,20 +578,21 @@ def sysmon_10(rec: dict[str, Any]) -> dict[str, Any]:
     ev["actor"] = {
         "user": user_obj(domain, name),
         "process": {
-            "pid": ed["SourceProcessId"],
+            "pid": pid(ed["SourceProcessId"]),
             "uid": ed["SourceProcessGUID"],
             "name": basename(ed["SourceImage"]),
             "file": file_obj(ed["SourceImage"]),
         },
     }
     ev["process"] = {
-        "pid": ed["TargetProcessId"],
+        "pid": pid(ed["TargetProcessId"]),
         "uid": ed["TargetProcessGUID"],
         "name": basename(ed["TargetImage"]),
         "file": file_obj(ed["TargetImage"]),
     }
     ev["actual_permissions"] = int(ed["GrantedAccess"], 16)
-    ev["observables"] += [
+    observe(
+        ev,
         obs("actor.user", "user", user_key(domain, name)),
         obs(
             "actor.process",
@@ -514,7 +606,7 @@ def sysmon_10(rec: dict[str, Any]) -> dict[str, Any]:
             proc_key(host, ed["TargetProcessGUID"]),
             name=basename(ed["TargetImage"]),
         ),
-    ]
+    )
     return ev
 
 
@@ -528,6 +620,8 @@ LOGON_TYPES = {
     9: "New Credentials",
     10: "Remote Interactive",
     11: "Cached Interactive",
+    12: "Cached Remote Interactive",
+    13: "Cached Unlock",
 }
 AUTH_PROTOCOLS = {"NTLM": (1, "NTLM"), "Kerberos": (2, "Kerberos")}
 
@@ -560,24 +654,38 @@ def winsec_4624(rec: dict[str, Any]) -> dict[str, Any]:
     ev["user"] = user_obj(
         ed["TargetDomainName"], ed["TargetUserName"], ed.get("TargetUserSid")
     )
-    lt = int(ed["LogonType"])
-    ev["logon_type_id"], ev["logon_type"] = (
-        (lt, LOGON_TYPES[lt]) if lt in LOGON_TYPES else (99, "Other")
-    )
-    ev["auth_protocol_id"], ev["auth_protocol"] = AUTH_PROTOCOLS.get(
-        ed["AuthenticationPackageName"], (99, "Other")
-    )
+    lt = py_int(ed["LogonType"])
+    if lt in LOGON_TYPES:
+        ev["logon_type_id"], ev["logon_type"] = lt, LOGON_TYPES[lt]
+    else:
+        ev["logon_type_id"], ev["logon_type"] = 99, "Other"
+        keep(ev, ed, "LogonType")
+    package = ed["AuthenticationPackageName"]
+    if isinstance(package, str) and package in AUTH_PROTOCOLS:
+        ev["auth_protocol_id"], ev["auth_protocol"] = AUTH_PROTOCOLS[package]
+    else:
+        ev["auth_protocol_id"], ev["auth_protocol"] = 99, "Other"
+        keep(ev, ed, "AuthenticationPackageName")
     ev["is_remote"] = lt in {3, 8, 10, 12}
-    ev["src_endpoint"] = {
-        "ip": ed["IpAddress"],
-        "port": int(ed["IpPort"]),
-        "hostname": ed["WorkstationName"],
-    }
+    # Windows writes "-" for "no source address" (local logons): absent, not unmapped.
+    ip = None
+    if ed["IpAddress"] != "-":
+        ip = valid_ip(ed["IpAddress"])
+        if ip is None:
+            keep(ev, ed, "IpAddress")
+    src: dict[str, Any] = {}
+    if ip is not None:
+        src["ip"] = ip
+    if ed["IpPort"] != "-":
+        src["port"] = int(ed["IpPort"])
+    src["hostname"] = ed["WorkstationName"]
+    ev["src_endpoint"] = src
     ev["dst_endpoint"] = {"hostname": host}
-    ev["observables"] += [
+    observe(
+        ev,
         obs("user", "user", user_key(ed["TargetDomainName"], ed["TargetUserName"])),
-        obs("src_endpoint.ip", "ip", ed["IpAddress"]),
-    ]
+        obs("src_endpoint.ip", "ip", ip or ""),
+    )
     return ev
 
 
@@ -607,15 +715,21 @@ def winsec_5140(rec: dict[str, Any]) -> dict[str, Any]:
     }
     ev["share"] = ed["ShareName"]
     ev["share_type_id"], ev["share_type"] = 1, "File"
-    ev["src_endpoint"] = {"ip": ed["IpAddress"], "port": int(ed["IpPort"])}
-    ev["observables"] += [
+    ip = valid_ip(ed["IpAddress"])
+    ev["src_endpoint"] = {"port": int(ed["IpPort"])}
+    if ip is None:
+        keep(ev, ed, "IpAddress")
+    else:
+        ev["src_endpoint"] = {"ip": ip, **ev["src_endpoint"]}
+    observe(
+        ev,
         obs(
             "actor.user",
             "user",
             user_key(ed["SubjectDomainName"], ed["SubjectUserName"]),
         ),
-        obs("src_endpoint.ip", "ip", ed["IpAddress"]),
-    ]
+        obs("src_endpoint.ip", "ip", ip or ""),
+    )
     return ev
 
 
@@ -648,17 +762,26 @@ def winsec_7045(rec: dict[str, Any]) -> dict[str, Any]:
         "Create",
         consumed,
     )
+    lookups: dict[str, int] = {}
+    for field, table in (("StartType", START_TYPES), ("ServiceType", SERVICE_TYPES)):
+        value = ed[field]
+        if isinstance(value, str) and value in table:
+            lookups[field] = table[value]
+        else:
+            lookups[field] = 99
+            keep(ev, ed, field)
     ev["win_service"] = {
         "name": ed["ServiceName"],
         "cmd_line": ed["ImagePath"],
-        "service_start_type_id": START_TYPES.get(ed["StartType"], 99),
-        "service_type_id": SERVICE_TYPES.get(ed["ServiceType"], 99),
+        "service_start_type_id": lookups["StartType"],
+        "service_type_id": lookups["ServiceType"],
         "service_start_name": ed["AccountName"],
     }
-    ev["observables"].append(
+    observe(
+        ev,
         obs(
             "win_service.name", "service", f"{host.lower()}|{ed['ServiceName'].lower()}"
-        )
+        ),
     )
     return ev
 

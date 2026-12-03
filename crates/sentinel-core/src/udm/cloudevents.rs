@@ -33,11 +33,16 @@ pub struct RawEventType(String);
 pub struct RawEventTypeError;
 
 impl RawEventType {
-    /// The type for a source type key, e.g. `…raw.sysmon.v2`. `None` if the key contains a
-    /// character the type pattern forbids (`.` or `_`).
+    /// The type for a source type key, e.g. `…raw.sysmon.v2`. A [`SourceType`] uses only the
+    /// type segment's alphabet, so this cannot fail.
     #[must_use]
-    pub fn for_source(source_type: &SourceType) -> Option<Self> {
-        Self::try_from(format!("{CE_TYPE_PREFIX}.raw.{source_type}.v2")).ok()
+    pub fn for_source(source_type: &SourceType) -> Self {
+        let mut text = String::with_capacity(CE_TYPE_PREFIX.len() + source_type.as_str().len() + 8);
+        text.push_str(CE_TYPE_PREFIX);
+        text.push_str(".raw.");
+        text.push_str(source_type.as_str());
+        text.push_str(".v2");
+        Self(text)
     }
 
     #[must_use]
@@ -168,10 +173,11 @@ mod tests {
         }
         let sysmon = SourceType::try_from("sysmon").unwrap();
         assert_eq!(
-            RawEventType::for_source(&sysmon).unwrap().as_str(),
+            RawEventType::for_source(&sysmon).as_str(),
             "com.github.sensai-0x0.sentinel.raw.sysmon.v2"
         );
-        let dotted = SourceType::try_from("aws.cloudtrail").unwrap();
-        assert!(RawEventType::for_source(&dotted).is_none());
+        let hyphenated = SourceType::try_from("windows-security").unwrap();
+        let t = RawEventType::for_source(&hyphenated);
+        assert!(RawEventType::try_from(t.as_str().to_owned()).is_ok());
     }
 }

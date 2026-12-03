@@ -13,7 +13,6 @@ byte-for-byte lossless; :func:`parse_timestamp` gives a ``datetime`` when code c
 
 from __future__ import annotations
 
-import re
 from datetime import UTC, datetime
 from typing import Annotated, Any, Final, Literal
 
@@ -70,20 +69,19 @@ EpochMillis = Annotated[int, Strict(), Field(ge=0)]
 
 # ------------------------------------------------------------------------------------ timestamps
 
-_RFC3339_UTC: Final = re.compile(
-    r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z\Z"
+TIMESTAMP_PATTERN: Final = (
+    r"^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])"
+    r"T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,6})?Z$"
 )
 
 
-def _check_timestamp(value: str) -> str:
-    if not _RFC3339_UTC.match(value):
-        raise ValueError("must be an RFC 3339 UTC timestamp ending in Z")
-    parse_timestamp(value)  # range check: month 13, Feb 30, ... are rejected
+def _check_calendar(value: str) -> str:
+    parse_timestamp(value)  # the pattern allows Feb 30 and Apr 31; the calendar does not
     return value
 
 
-Timestamp = Annotated[str, AfterValidator(_check_timestamp)]
-"""RFC 3339 UTC with ``Z`` (CloudEvents, STIX and the Sentinel layer)."""
+Timestamp = Annotated[str, Field(pattern=TIMESTAMP_PATTERN), AfterValidator(_check_calendar)]
+"""RFC 3339 UTC: uppercase T and Z, at most 6 fraction digits, no leap seconds (= schema, Rust)."""
 
 
 def parse_timestamp(value: str) -> datetime:
@@ -116,7 +114,12 @@ TechniqueId = Annotated[str, Field(pattern=r"^(AML\.)?T[0-9]{4}(\.[0-9]{3})?$")]
 """MITRE ATT&CK (``T1003.001``) or MITRE ATLAS (``AML.T0051.001``) technique or sub-technique."""
 TacticId = Annotated[str, Field(pattern=r"^(AML\.)?TA[0-9]{4}$")]
 """MITRE ATT&CK (``TA0006``) or MITRE ATLAS (``AML.TA0005``) tactic."""
-SourceType = Annotated[str, Field(pattern=r"^[a-z0-9]+([._-][a-z0-9]+)*$")]
+SourceType = Annotated[str, Field(pattern=r"^[a-z0-9]+(-[a-z0-9]+)*$")]
+
+SAFE_TOKEN_PATTERN: Final = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$"  # noqa: S105 - a regex, not a secret
+SafeToken = Annotated[str, Field(pattern=SAFE_TOKEN_PATTERN)]
+"""A plain identifier that is safe to write into triage reasons (analyst names and versions)."""
+ModelId = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$")]
 
 # ---------------------------------------------------------------------------------------- enums
 
@@ -130,6 +133,8 @@ Tlp = Literal["TLP:CLEAR", "TLP:GREEN", "TLP:AMBER", "TLP:AMBER+STRICT", "TLP:RE
 
 SeverityId = Annotated[Literal[0, 1, 2, 3, 4, 5, 6, 99], StrictIntCheck]
 """OCSF: 0 Unknown, 1 Informational, 2 Low, 3 Medium, 4 High, 5 Critical, 6 Fatal, 99 Other."""
+SentinelSeverityId = Annotated[Literal[0, 1, 2, 3, 4, 5, 99], StrictIntCheck]
+"""What Sentinel assigns to findings and incidents: OCSF severity without 6 Fatal."""
 ForwardedSeverityId = Annotated[Literal[4, 5], StrictIntCheck]
 FORWARDED_SEVERITY_IDS: Final[frozenset[int]] = frozenset({4, 5})
 SEVERITY_NAMES: Final[dict[int, str]] = {

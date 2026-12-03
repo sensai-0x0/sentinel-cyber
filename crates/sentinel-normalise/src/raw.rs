@@ -16,12 +16,15 @@ use sentinel_core::udm::{
     DataContentType, LogId, Origin, RawEventType, SourceType, SpecVersion, Timestamp, TraceParent,
 };
 
-use crate::error::{FieldPath, FieldProblem, NormaliseError};
+use crate::error::{FieldPath, FieldProblem, JsonProblem, NormaliseError};
 
 /// A [`RawRecord`](sentinel_core::udm::RawRecord) read without copying `data`.
 ///
 /// Closed like the schema's `RawRecord`: an unknown envelope attribute is malformed.
-#[derive(Debug, Deserialize)]
+///
+/// `Debug` shows only the validated envelope attributes; `source`, `subject`, `dataschema`
+/// and `data` are attacker-controlled and print as their length.
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RawRecordRef<'a> {
     pub specversion: SpecVersion,
@@ -48,13 +51,26 @@ pub struct RawRecordRef<'a> {
 impl<'a> RawRecordRef<'a> {
     /// Parse a structured-mode `CloudEvents` event (an AMQP body or an NDJSON line).
     pub fn parse(text: &'a str) -> Result<Self, NormaliseError> {
-        let record: Self = serde_json::from_str(text).map_err(NormaliseError::Envelope)?;
-        for (field, value) in [("source", &record.source), ("subject", &record.subject)] {
+        let record: Self = serde_json::from_str(text)
+            .map_err(|e| NormaliseError::Envelope(JsonProblem::from(&e)))?;
+        record.checked()
+    }
+
+    /// Parse an AMQP body. Invalid UTF-8 is malformed.
+    pub fn parse_slice(body: &'a [u8]) -> Result<Self, NormaliseError> {
+        let record: Self = serde_json::from_slice(body)
+            .map_err(|e| NormaliseError::Envelope(JsonProblem::from(&e)))?;
+        record.checked()
+    }
+
+    /// The checks the schema makes that serde does not: `source` and `subject` are non-empty.
+    fn checked(self) -> Result<Self, NormaliseError> {
+        for (field, value) in [("source", &self.source), ("subject", &self.subject)] {
             if value.is_empty() {
                 return Err(NormaliseError::EmptyEnvelopeField { field });
             }
         }
-        Ok(record)
+        Ok(self)
     }
 
     /// The source index: `subject` up to the first `/` (`<index>/<document id>`).
@@ -66,9 +82,61 @@ impl<'a> RawRecordRef<'a> {
     }
 }
 
-/// A string that borrows from the input when it has no escapes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl fmt::Debug for RawRecordRef<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RawRecordRef")
+            .field("specversion", &self.specversion)
+            .field("id", &self.id)
+            .field("source", &Redacted(self.source.len()))
+            .field("type", &self.event_type)
+            .field("time", &self.time)
+            .field("subject", &Redacted(self.subject.len()))
+            .field("datacontenttype", &self.datacontenttype)
+            .field(
+                "dataschema",
+                &self.dataschema.as_ref().map(|s| Redacted(s.len())),
+            )
+            .field("sentinelorigin", &self.sentinelorigin)
+            .field("sentinelsourcetype", &self.sentinelsourcetype)
+            .field("traceparent", &self.traceparent)
+            .field("data", &Redacted(self.data.get().len()))
+            .finish()
+    }
+}
+
+/// Attacker-controlled content in `Debug` output: only its length in bytes is shown.
+#[derive(Clone, Copy)]
+pub(crate) struct Redacted(pub(crate) usize);
+
+impl fmt::Debug for Redacted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<redacted {} bytes>", self.0)
+    }
+}
+
+/// `Debug` for a type holding attacker-controlled strings: the type name only.
+macro_rules! redacted_debug {
+    ($($ty:ident),+ $(,)?) => {$(
+        impl ::std::fmt::Debug for $ty<'_> {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                f.debug_struct(stringify!($ty)).finish_non_exhaustive()
+            }
+        }
+    )+};
+}
+pub(crate) use redacted_debug;
+
+/// A string that borrows from the input when it has no escapes. `Debug` shows its length.
+#[derive(Clone, PartialEq, Eq)]
 pub struct CowStr<'a>(pub Cow<'a, str>);
+
+impl fmt::Debug for CowStr<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("CowStr")
+            .field(&Redacted(self.0.len()))
+            .finish()
+    }
+}
 
 impl<'de> Deserialize<'de> for CowStr<'de> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -100,9 +168,18 @@ impl<'de> Deserialize<'de> for CowStr<'de> {
 ///
 /// Lookups use the last occurrence of a key, like Python's `json.loads` (the reference
 /// generator, `scripts/synthetic/reference_scenario.py`, is the normalisation spec).
-#[derive(Debug, Default)]
+/// `Debug` shows the number of entries, not the keys or values.
+#[derive(Default)]
 pub struct RawObject<'a> {
     entries: Vec<(Cow<'a, str>, &'a RawValue)>,
+}
+
+impl fmt::Debug for RawObject<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RawObject")
+            .field("entries", &self.entries.len())
+            .finish()
+    }
 }
 
 impl<'de> Deserialize<'de> for RawObject<'de> {
@@ -234,6 +311,42 @@ impl<'a> Fields<'_, 'a> {
             .map_err(|_| self.path(name).problem(FieldProblem::NotInteger))
     }
 
+    /// A process ID: a JSON integer, or a string of ASCII digits (some collectors send one).
+    /// A value beyond `i64` is [`FieldProblem::OutOfRange`].
+    pub(crate) fn pid(&self, name: &'static str) -> Result<i64, NormaliseError> {
+        let raw = self.raw(name)?;
+        let is_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        let (digits, parsed) = if let Some(s) = as_str(raw) {
+            (is_digits(&s), s.parse::<i64>())
+        } else {
+            let text = raw.get();
+            (
+                is_digits(text.strip_prefix('-').unwrap_or(text)),
+                text.parse::<i64>(),
+            )
+        };
+        match (digits, parsed) {
+            (true, Ok(pid)) => Ok(pid),
+            (true, Err(_)) => Err(self.path(name).problem(FieldProblem::OutOfRange)),
+            (false, _) => Err(self.path(name).problem(FieldProblem::NotInteger)),
+        }
+    }
+
+    /// An IP address field: [`IpField::Valid`] for a string `std::net::IpAddr` parses (no
+    /// zone index, no leading zeros), [`IpField::Invalid`] for any other present value.
+    pub(crate) fn ip(&self, name: &'static str) -> Result<IpField<'a>, NormaliseError> {
+        let raw = self.raw(name)?;
+        Ok(match as_str(raw) {
+            Some(s) if s.parse::<std::net::IpAddr>().is_ok() => IpField::Valid(s),
+            _ => IpField::Invalid,
+        })
+    }
+
+    /// Whether the field is the string `-`, which Windows writes for "no value".
+    pub(crate) fn is_dash(&self, name: &'static str) -> Result<bool, NormaliseError> {
+        Ok(as_str(self.raw(name)?).as_deref() == Some("-"))
+    }
+
     /// A JSON integer that must fit a port number.
     pub(crate) fn port(&self, name: &'static str) -> Result<u16, NormaliseError> {
         let value = self.int(name)?;
@@ -245,6 +358,15 @@ impl<'a> Fields<'_, 'a> {
     pub(crate) fn int_coerced(&self, name: &'static str) -> Result<i64, NormaliseError> {
         let raw = self.raw(name)?;
         python_int(raw).ok_or_else(|| self.path(name).problem(FieldProblem::NotInteger))
+    }
+
+    /// Python `int(value)`, or `None` when the value is not an integer (the lookup it keys
+    /// then falls back to Other).
+    pub(crate) fn opt_int_coerced(
+        &self,
+        name: &'static str,
+    ) -> Result<Option<i64>, NormaliseError> {
+        Ok(python_int(self.raw(name)?))
     }
 
     /// Python `int(value)` that must fit a port number.
@@ -273,6 +395,43 @@ impl<'a> Fields<'_, 'a> {
     }
 }
 
+/// An IP address field as the mapping reads it.
+#[derive(Clone, PartialEq, Eq)]
+pub enum IpField<'a> {
+    /// A valid IPv4 or IPv6 address, as written.
+    Valid(Cow<'a, str>),
+    /// Anything else: no endpoint IP and no entity; the source value goes to `unmapped`.
+    Invalid,
+}
+
+impl<'a> IpField<'a> {
+    /// The address, if valid.
+    #[must_use]
+    pub fn valid(&self) -> Option<&str> {
+        match self {
+            Self::Valid(s) => Some(s),
+            Self::Invalid => None,
+        }
+    }
+
+    #[must_use]
+    pub fn into_valid(self) -> Option<Cow<'a, str>> {
+        match self {
+            Self::Valid(s) => Some(s),
+            Self::Invalid => None,
+        }
+    }
+}
+
+impl fmt::Debug for IpField<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Valid(s) => f.debug_tuple("Valid").field(&Redacted(s.len())).finish(),
+            Self::Invalid => f.write_str("Invalid"),
+        }
+    }
+}
+
 /// The string a raw value holds, borrowed when it has no escapes.
 pub(crate) fn as_str(raw: &RawValue) -> Option<Cow<'_, str>> {
     serde_json::from_str::<CowStr<'_>>(raw.get())
@@ -282,7 +441,7 @@ pub(crate) fn as_str(raw: &RawValue) -> Option<Cow<'_, str>> {
 
 /// A raw value as an owned JSON value (for `unmapped`).
 pub(crate) fn to_value(raw: &RawValue) -> Result<Value, NormaliseError> {
-    serde_json::from_str(raw.get()).map_err(NormaliseError::Data)
+    serde_json::from_str(raw.get()).map_err(|e| NormaliseError::Data(JsonProblem::from(&e)))
 }
 
 fn python_int(raw: &RawValue) -> Option<i64> {
@@ -370,9 +529,12 @@ pub fn compact_json(text: &str) -> Result<String, NormaliseError> {
                     .and_then(|end| text.get(start..=end))
                     .ok_or(NormaliseError::UnterminatedString)?;
                 if has_escape {
-                    let decoded: String =
-                        serde_json::from_str(token).map_err(NormaliseError::Data)?;
-                    out.push_str(&serde_json::to_string(&decoded).map_err(NormaliseError::Data)?);
+                    let decoded: String = serde_json::from_str(token)
+                        .map_err(|e| NormaliseError::Data(JsonProblem::from(&e)))?;
+                    out.push_str(
+                        &serde_json::to_string(&decoded)
+                            .map_err(|e| NormaliseError::Data(JsonProblem::from(&e)))?,
+                    );
                 } else {
                     out.push_str(token);
                 }
@@ -414,6 +576,59 @@ mod tests {
         assert!(matches!(as_str(raw), Some(Cow::Owned(s)) if s == "a\tb"));
         let raw: &RawValue = serde_json::from_str("5").unwrap();
         assert!(as_str(raw).is_none());
+    }
+
+    fn fields(json: &'static str) -> RawObject<'static> {
+        let raw: &RawValue = serde_json::from_str(json).unwrap();
+        RawObject::parse(raw, FieldPath::root("x")).unwrap()
+    }
+
+    #[test]
+    fn pids_are_integers_or_digit_strings() {
+        let o = fields(
+            r#"{"a": 5532, "b": "5532", "c": -1, "d": "-1", "e": "", "f": true, "g": 1.0,
+                "h": "99999999999999999999", "i": 99999999999999999999, "j": " 1", "k": "1e3"}"#,
+        );
+        let f = Fields {
+            object: &o,
+            section: "",
+        };
+        let problem = |name| match f.pid(name) {
+            Err(NormaliseError::Field { problem, .. }) => Some(problem),
+            _ => None,
+        };
+        assert_eq!(f.pid("a").unwrap(), 5532);
+        assert_eq!(f.pid("b").unwrap(), 5532);
+        assert_eq!(f.pid("c").unwrap(), -1);
+        for name in ["d", "e", "f", "g", "j", "k"] {
+            assert_eq!(problem(name), Some(FieldProblem::NotInteger), "{name}");
+        }
+        for name in ["h", "i"] {
+            assert_eq!(problem(name), Some(FieldProblem::OutOfRange), "{name}");
+        }
+    }
+
+    #[test]
+    fn ips_are_parsed_strictly() {
+        let o = fields(
+            r#"{"v4": "192.0.2.1", "v6": "2001:db8::1", "mapped": "::ffff:192.0.2.1",
+                "zone": "fe80::1%eth0", "octal": "192.0.02.1", "big": "192.0.2.256",
+                "space": "192.0.2.1 ", "num": 3221225985, "dash": "-", "esc": "192.0.2.\u0031"}"#,
+        );
+        let f = Fields {
+            object: &o,
+            section: "",
+        };
+        for name in ["v4", "v6", "mapped"] {
+            assert!(f.ip(name).unwrap().valid().is_some(), "{name}");
+        }
+        assert_eq!(f.ip("esc").unwrap().valid(), Some("192.0.2.1"));
+        for name in ["zone", "octal", "big", "space", "num", "dash"] {
+            assert_eq!(f.ip(name).unwrap(), IpField::Invalid, "{name}");
+        }
+        assert!(f.is_dash("dash").unwrap());
+        assert!(!f.is_dash("v4").unwrap());
+        assert!(f.ip("missing").is_err());
     }
 
     #[test]

@@ -8,7 +8,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use sentinel_core::udm::{
-    BenignRef, Entity, IncidentBundle, IncidentId, LogId, OcsfEvent, SeverityId, ViolationCode, ids,
+    BenignRef, Entity, IncidentBundle, IncidentId, LogId, NonEmpty, OcsfEvent, SentinelSeverityId,
+    SeverityId, ViolationCode, ids,
 };
 use sentinel_eval::score::{
     Baseline, GATE_BENIGN_LEAKAGE, GATE_COMPLETENESS, GATE_CRITICAL_RECALL, GATE_HIGH_PRECISION,
@@ -74,7 +75,7 @@ fn only_gate_fails(report: &Report, failing: &str) {
 
 /// Set the incident's severity, lowering any finding above it so the bundle stays consistent
 /// (`severity_below_member`) and only the gate under test is at stake.
-fn set_severity(bundle: &mut IncidentBundle, severity: SeverityId) {
+fn set_severity(bundle: &mut IncidentBundle, severity: SentinelSeverityId) {
     bundle.incident.base.severity_id = severity;
     bundle.incident.base.severity = Some(severity.caption().to_owned());
     for finding in &mut bundle.findings {
@@ -165,17 +166,41 @@ fn other_object_kinds_are_not_predictions() {
     );
 }
 
+#[test]
+fn predictions_with_an_unknown_envelope_type_are_rejected() {
+    let text =
+        fs::read_to_string(repo().join("schemas/udm/v2/examples/incident-message.json")).unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    value["type"] = "com.example.incident.v2".into();
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("score-envelope-type");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("messages.ndjson");
+    fs::write(&path, format!("{value}\n")).unwrap();
+    let err = load_predictions(&path, &UdmSchema::load().unwrap()).unwrap_err();
+    assert!(err.to_string().contains("unknown envelope type"), "{err}");
+}
+
 /// (a) One member event dropped (with its finding ref): the incident is incomplete.
 #[test]
 fn missing_member_event_fails_completeness() {
     let mut bundle = example();
-    bundle
+    let events: Vec<OcsfEvent> = bundle
         .events
-        .retain(|e| e.uid().as_str() != ADMIN_SHARE_EVENT);
+        .iter()
+        .filter(|e| e.uid().as_str() != ADMIN_SHARE_EVENT)
+        .cloned()
+        .collect();
+    bundle.events = events.try_into().unwrap();
     for finding in &mut bundle.findings {
-        if let Some(related) = &mut finding.finding_info.related_events {
-            related.retain(|r| r.uid.as_str() != ADMIN_SHARE_EVENT);
-        }
+        let related: Vec<_> = finding
+            .finding_info
+            .related_events
+            .iter()
+            .filter(|r| r.uid.as_str() != ADMIN_SHARE_EVENT)
+            .cloned()
+            .collect();
+        // Every finding has another member event.
+        finding.finding_info.related_events = related.try_into().unwrap();
     }
     let report = run(&[bundle], None);
     only_gate_fails(&report, GATE_COMPLETENESS);
@@ -197,7 +222,7 @@ fn missing_member_event_fails_completeness() {
 #[test]
 fn high_instead_of_critical_fails_critical_recall() {
     let mut bundle = example();
-    set_severity(&mut bundle, SeverityId::High);
+    set_severity(&mut bundle, SentinelSeverityId::High);
     let report = run(&[bundle], None);
     only_gate_fails(&report, GATE_CRITICAL_RECALL);
     assert_eq!(report.metrics.recall.critical.value, Some(0.0));
@@ -233,7 +258,7 @@ fn add_member(bundle: &mut IncidentBundle, event: OcsfEvent) {
     let time = event.base().time;
     bundle.incident.start_time = bundle.incident.start_time.min(time);
     bundle.incident.end_time = bundle.incident.end_time.max(time);
-    bundle.events.push(event);
+    bundle.events.push(event).unwrap();
 }
 
 fn benign_event() -> OcsfEvent {
@@ -317,7 +342,7 @@ fn swapped_chain_fails_order_and_integrity() {
 #[test]
 fn integrity_violation_fails_the_integrity_gate() {
     let mut bundle = example();
-    bundle.triage_reasons = vec!["  ".to_owned()];
+    bundle.triage_reasons = NonEmpty::one("  ".try_into().unwrap());
     let report = run(&[bundle], None);
     only_gate_fails(&report, GATE_INTEGRITY);
     assert!(
@@ -343,7 +368,7 @@ fn no_predictions_means_zero_recall() {
 fn high_precision_regression_against_baseline() {
     // A second forwarded incident at high that matches nothing better than the critical one.
     let mut duplicate = renamed(OTHER_ID);
-    set_severity(&mut duplicate, SeverityId::High);
+    set_severity(&mut duplicate, SentinelSeverityId::High);
     let predictions = [example(), duplicate];
 
     let baseline = Baseline {
@@ -372,7 +397,7 @@ fn tie_break_prefers_higher_severity_then_smaller_id() {
         OTHER_ID
     );
     // Higher severity beats a smaller ID.
-    set_severity(&mut twin, SeverityId::High);
+    set_severity(&mut twin, SentinelSeverityId::High);
     let report = run(&[example(), twin], None);
     assert_eq!(
         report.expected[0].matched.as_ref().unwrap().prediction,
@@ -382,12 +407,10 @@ fn tie_break_prefers_higher_severity_then_smaller_id() {
 
 #[test]
 fn unforwarded_predictions_are_ignored() {
-    for severity in [
-        SeverityId::Medium,
-        SeverityId::Low,
-        SeverityId::Unknown,
-        SeverityId::Other,
-    ] {
+    for severity in SentinelSeverityId::ALL
+        .into_iter()
+        .filter(|s| !s.is_forwarded())
+    {
         let mut bundle = example();
         set_severity(&mut bundle, severity);
         let report = run(&[bundle], None);

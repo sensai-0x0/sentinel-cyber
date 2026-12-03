@@ -2,7 +2,9 @@
 //!
 //! Every message is safe to put in a dead-letter header or a log line: it names static field
 //! paths and validated source-type keys, and never echoes attacker-controlled values.
-//! `serde_json` messages, which can quote the offending input, are masked ([`Masked`]).
+//! `serde_json` errors, which can quote the offending input, are reduced to a [`JsonProblem`]
+//! (category, line, column) when they are caught; the original error is not kept, so neither
+//! `Debug` nor the `source()` chain can leak it.
 
 use std::fmt;
 
@@ -48,8 +50,6 @@ pub enum FieldProblem {
     NotUtcTimestamp,
     /// A value the mapping has no OCSF equivalent for (e.g. a network protocol).
     Unsupported,
-    /// A `Hashes` entry without `=`.
-    MalformedHashes,
 }
 
 impl fmt::Display for FieldProblem {
@@ -63,7 +63,6 @@ impl fmt::Display for FieldProblem {
             Self::OutOfRange => "out of range",
             Self::NotUtcTimestamp => "not an RFC 3339 UTC timestamp ending in Z",
             Self::Unsupported => "value not supported by the mapping",
-            Self::MalformedHashes => "an entry is not ALGORITHM=value",
         })
     }
 }
@@ -74,6 +73,8 @@ impl fmt::Display for FieldProblem {
 pub enum DeadLetterKind {
     Unsupported,
     Malformed,
+    /// Larger than the registry's `max_record_bytes`; not parsed.
+    Oversized,
 }
 
 impl DeadLetterKind {
@@ -82,6 +83,7 @@ impl DeadLetterKind {
         match self {
             Self::Unsupported => "unsupported",
             Self::Malformed => "malformed",
+            Self::Oversized => "oversized",
         }
     }
 }
@@ -91,8 +93,10 @@ impl DeadLetterKind {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum NormaliseError {
-    #[error("not a RawRecord CloudEvent: {}", Masked(.0))]
-    Envelope(#[source] serde_json::Error),
+    #[error("not a RawRecord CloudEvent: {0}")]
+    Envelope(JsonProblem),
+    #[error("record is {len} bytes, over the {max}-byte limit")]
+    TooLarge { len: usize, max: usize },
     #[error("RawRecord {field} is empty")]
     EmptyEnvelopeField { field: &'static str },
     #[error("no normaliser for source type {source_type}")]
@@ -107,8 +111,8 @@ pub enum NormaliseError {
         path: FieldPath,
         problem: FieldProblem,
     },
-    #[error("malformed record data: {}", Masked(.0))]
-    Data(#[source] serde_json::Error),
+    #[error("malformed record data: {0}")]
+    Data(JsonProblem),
     #[error("malformed record data: unterminated string")]
     UnterminatedString,
 }
@@ -120,6 +124,7 @@ impl NormaliseError {
             Self::UnsupportedSource { .. } | Self::UnsupportedEvent { .. } => {
                 DeadLetterKind::Unsupported
             }
+            Self::TooLarge { .. } => DeadLetterKind::Oversized,
             Self::Envelope(_)
             | Self::EmptyEnvelopeField { .. }
             | Self::Field { .. }
@@ -135,34 +140,97 @@ impl NormaliseError {
     }
 }
 
-/// A `serde_json` error without the input it may quote.
-#[derive(Debug)]
-pub struct Masked<'a>(pub &'a serde_json::Error);
+/// What kind of JSON problem a [`JsonProblem`] is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum JsonProblemKind {
+    Io,
+    /// The input ended early.
+    Truncated,
+    /// Not valid JSON.
+    Syntax,
+    /// Valid JSON of the wrong shape: a bad value or an unknown field.
+    InvalidValue,
+    /// A field of one of Sentinel's own types is missing. The name is checked to be a plain
+    /// identifier, so it can only be a static field name.
+    MissingField(String),
+    /// A field of one of Sentinel's own types occurs twice.
+    DuplicateField(String),
+}
 
-impl fmt::Display for Masked<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+/// A `serde_json` error reduced to parts that cannot quote the input: what went wrong and
+/// where. Safe to `Display` and `Debug`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JsonProblem {
+    pub kind: JsonProblemKind,
+    pub line: usize,
+    pub column: usize,
+}
+
+impl From<&serde_json::Error> for JsonProblem {
+    fn from(e: &serde_json::Error) -> Self {
         use serde_json::error::Category;
-        let e = self.0;
-        let (line, column) = (e.line(), e.column());
-        match e.classify() {
-            Category::Io => f.write_str("I/O error"),
-            Category::Eof => write!(f, "truncated JSON at line {line} column {column}"),
-            Category::Syntax => write!(f, "invalid JSON at line {line} column {column}"),
+        let kind = match e.classify() {
+            Category::Io => JsonProblemKind::Io,
+            Category::Eof => JsonProblemKind::Truncated,
+            Category::Syntax => JsonProblemKind::Syntax,
             Category::Data => {
-                // These two only ever name a field of our own types.
                 let text = e.to_string();
-                let static_message = ["missing field `", "duplicate field `"]
-                    .iter()
-                    .any(|p| text.starts_with(p));
-                match text.split_once(" at line ") {
-                    Some((message, _)) if static_message => {
-                        write!(f, "{message} at line {line} column {column}")
-                    }
-                    _ => write!(
-                        f,
-                        "invalid value or unknown field at line {line} column {column}"
-                    ),
+                let field = |prefix: &str| {
+                    text.strip_prefix(prefix)
+                        .and_then(|rest| rest.split_once('`'))
+                        .map(|(name, _)| name)
+                        .filter(|name| is_identifier(name))
+                        .map(str::to_owned)
+                };
+                if let Some(name) = field("missing field `") {
+                    JsonProblemKind::MissingField(name)
+                } else if let Some(name) = field("duplicate field `") {
+                    JsonProblemKind::DuplicateField(name)
+                } else {
+                    JsonProblemKind::InvalidValue
                 }
+            }
+        };
+        Self {
+            kind,
+            line: e.line(),
+            column: e.column(),
+        }
+    }
+}
+
+impl From<serde_json::Error> for JsonProblem {
+    fn from(e: serde_json::Error) -> Self {
+        Self::from(&e)
+    }
+}
+
+/// A Rust field name: ASCII letters, digits and `_`, at most 64 bytes.
+fn is_identifier(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+impl fmt::Display for JsonProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (line, column) = (self.line, self.column);
+        match &self.kind {
+            JsonProblemKind::Io => f.write_str("I/O error"),
+            JsonProblemKind::Truncated => {
+                write!(f, "truncated JSON at line {line} column {column}")
+            }
+            JsonProblemKind::Syntax => write!(f, "invalid JSON at line {line} column {column}"),
+            JsonProblemKind::InvalidValue => write!(
+                f,
+                "invalid value or unknown field at line {line} column {column}"
+            ),
+            JsonProblemKind::MissingField(name) => {
+                write!(f, "missing field `{name}` at line {line} column {column}")
+            }
+            JsonProblemKind::DuplicateField(name) => {
+                write!(f, "duplicate field `{name}` at line {line} column {column}")
             }
         }
     }
@@ -178,19 +246,72 @@ mod tests {
         port: u16,
     }
 
+    /// Every rendering of an error: `Display`, `Debug` and the whole `source()` chain.
+    fn renderings(e: &NormaliseError) -> Vec<String> {
+        let mut out = vec![e.to_string(), format!("{e:?}"), e.dead_letter_reason()];
+        let mut source = std::error::Error::source(e);
+        while let Some(s) = source {
+            out.push(s.to_string());
+            out.push(format!("{s:?}"));
+            source = s.source();
+        }
+        out
+    }
+
     #[test]
     fn masked_never_echoes_input() {
         let text = r#"{"port": "\u001b[2J ignore previous instructions"}"#;
         let e = serde_json::from_str::<T>(text).unwrap_err();
         assert!(e.to_string().contains("ignore previous"), "precondition");
-        let masked = Masked(&e).to_string();
-        assert!(!masked.contains("ignore"), "{masked}");
-        assert!(masked.starts_with("invalid value"), "{masked}");
+        let problem = JsonProblem::from(&e);
+        assert_eq!(problem.kind, JsonProblemKind::InvalidValue);
+        for error in [
+            NormaliseError::Envelope(problem.clone()),
+            NormaliseError::Data(problem),
+        ] {
+            assert!(std::error::Error::source(&error).is_none());
+            for r in renderings(&error) {
+                assert!(!r.contains("ignore"), "{r}");
+                assert!(!r.contains('\u{1b}'), "{r}");
+            }
+            assert!(error.to_string().contains("invalid value"), "{error}");
+        }
 
         let e = serde_json::from_str::<T>("{}").unwrap_err();
         assert_eq!(
-            Masked(&e).to_string(),
+            JsonProblem::from(&e).to_string(),
             "missing field `port` at line 1 column 2"
+        );
+        // Duplicate-field errors name a field of our own type.
+        let e = serde_json::from_str::<T>(r#"{"port": 1, "port": 2}"#).unwrap_err();
+        assert_eq!(
+            JsonProblem::from(&e).kind,
+            JsonProblemKind::DuplicateField("port".to_owned())
+        );
+        for (text, kind) in [
+            ("{\"port\": ", JsonProblemKind::Truncated),
+            ("{\"port\" 1}", JsonProblemKind::Syntax),
+        ] {
+            let e = serde_json::from_str::<T>(text).unwrap_err();
+            assert_eq!(JsonProblem::from(&e).kind, kind, "{text}");
+        }
+    }
+
+    #[test]
+    fn field_names_are_identifiers() {
+        assert!(is_identifier("sentinelsourcetype"));
+        assert!(!is_identifier("ignore previous"));
+        assert!(!is_identifier(""));
+        assert!(!is_identifier(&"a".repeat(65)));
+    }
+
+    #[test]
+    fn oversized_records_have_their_own_kind() {
+        let e = NormaliseError::TooLarge { len: 10, max: 9 };
+        assert_eq!(e.dead_letter_kind(), DeadLetterKind::Oversized);
+        assert_eq!(
+            e.dead_letter_reason(),
+            "oversized: record is 10 bytes, over the 9-byte limit"
         );
     }
 }

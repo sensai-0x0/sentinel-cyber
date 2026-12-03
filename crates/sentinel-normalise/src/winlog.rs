@@ -8,7 +8,9 @@ use serde_json::value::RawValue;
 use sentinel_core::udm::ocsf::{
     Device, Extra, File, Fingerprint, Metadata, Observable, Os, Product, User,
 };
-use sentinel_core::udm::{BaseEvent, EntityType, EventId, OcsfVersion, SeverityId, Timestamp, ids};
+use sentinel_core::udm::{
+    BaseEvent, EntityType, EventId, Labels, NonEmptyString, OcsfVersion, SeverityId, Timestamp, ids,
+};
 
 use crate::error::{FieldPath, FieldProblem, NormaliseError};
 use crate::raw::{Fields, RawObject, RawRecordRef, as_str, compact_json, to_value};
@@ -19,7 +21,8 @@ const EVENT_DATA: &str = "winlog.event_data.";
 
 /// A raw record whose `data` is a Windows event: the unit a [`Normaliser`](crate::Normaliser)
 /// maps.
-#[derive(Debug)]
+///
+/// `Debug` shows the envelope (itself redacted) and the event ID, never the event content.
 pub struct WinlogRecord<'r, 'a> {
     pub envelope: &'r RawRecordRef<'a>,
     /// `winlog.event_id`.
@@ -27,6 +30,16 @@ pub struct WinlogRecord<'r, 'a> {
     data: RawObject<'a>,
     winlog: RawObject<'a>,
     event_data: RawObject<'a>,
+}
+
+impl std::fmt::Debug for WinlogRecord<'_, '_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WinlogRecord")
+            .field("envelope", self.envelope)
+            .field("event_id", &self.event_id)
+            .field("event_data", &self.event_data)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'r, 'a> WinlogRecord<'r, 'a> {
@@ -92,6 +105,46 @@ impl<'r, 'a> WinlogRecord<'r, 'a> {
     pub(crate) fn host(&self) -> Result<std::borrow::Cow<'a, str>, NormaliseError> {
         self.winlog().str("computer_name")
     }
+
+    /// Keep the source value of a consumed `event_data` field in `unmapped` as
+    /// `winlog.event_data.<name>`: for a value the mapping could not represent (a lookup that
+    /// fell back to Other, an invalid IP address, a dropped hash). Nothing is discarded.
+    pub(crate) fn keep_unmapped(
+        &self,
+        event: &mut BaseEvent<EventId>,
+        name: &'static str,
+    ) -> Result<(), NormaliseError> {
+        if let Some(raw) = self.event_data.get(name) {
+            event
+                .unmapped
+                .get_or_insert_with(Map::new)
+                .insert(event_data_key(name), to_value(raw)?);
+        }
+        Ok(())
+    }
+
+    /// A lookup result, or `other` with the source value of `name` kept in `unmapped`.
+    pub(crate) fn or_other<T>(
+        &self,
+        event: &mut BaseEvent<EventId>,
+        name: &'static str,
+        mapped: Option<T>,
+        other: T,
+    ) -> Result<T, NormaliseError> {
+        if let Some(mapped) = mapped {
+            return Ok(mapped);
+        }
+        self.keep_unmapped(event, name)?;
+        Ok(other)
+    }
+}
+
+/// `winlog.event_data.<name>`.
+fn event_data_key(name: &str) -> String {
+    let mut key = String::with_capacity(EVENT_DATA.len() + name.len());
+    key.push_str(EVENT_DATA);
+    key.push_str(name);
+    key
 }
 
 /// `winlog.event_id`: a JSON integer, or a string of ASCII digits (Winlogbeat 8 sends one).
@@ -112,7 +165,7 @@ pub(crate) struct OcsfClass {
     pub(crate) class_uid: u32,
     pub(crate) class_name: &'static str,
     pub(crate) category_name: &'static str,
-    pub(crate) activity_id: i64,
+    pub(crate) activity_id: u8,
     pub(crate) activity_name: &'static str,
     /// `type_name` when it is not `<class_name>: <activity_name>`.
     pub(crate) type_name: Option<&'static str>,
@@ -122,6 +175,7 @@ pub(crate) struct OcsfClass {
 ///
 /// `consumed` lists the `event_data` fields the class mapping uses; every other one goes to
 /// `unmapped` as `winlog.event_data.<name>`, with `winlog.channel` and `winlog.record_id`.
+/// The class struct carries `activity_id` and `status_id`; `class.activity_id` sets `type_uid`.
 pub(crate) fn base(
     record: &WinlogRecord<'_, '_>,
     product: Product,
@@ -152,10 +206,7 @@ pub(crate) fn base(
     );
     for (name, value) in record.event_data.entries() {
         if !consumed.contains(&name) {
-            let mut key = String::with_capacity(EVENT_DATA.len() + name.len());
-            key.push_str(EVENT_DATA);
-            key.push_str(name);
-            unmapped.insert(key, to_value(value)?);
+            unmapped.insert(event_data_key(name), to_value(value)?);
         }
     }
 
@@ -171,15 +222,13 @@ pub(crate) fn base(
     Ok(BaseEvent {
         class_name: Some(class.class_name.to_owned()),
         category_name: Some(class.category_name.to_owned()),
-        activity_id: class.activity_id,
         activity_name: Some(class.activity_name.to_owned()),
-        type_uid: i64::from(class.class_uid) * 100 + class.activity_id,
+        type_uid: i64::from(class.class_uid) * 100 + i64::from(class.activity_id),
         type_name: Some(type_name),
         time,
         time_dt: Some(timestamp),
         severity_id: SeverityId::Informational,
         severity: Some(SeverityId::Informational.caption().to_owned()),
-        status_id: None,
         status: None,
         message: None,
         metadata: Metadata {
@@ -191,17 +240,15 @@ pub(crate) fn base(
             log_name: Some(envelope.index().to_owned()),
             log_provider: Some(envelope.sentinelsourcetype.to_string()),
             event_code: Some(record.event_id.to_string()),
-            labels: vec![envelope.sentinelorigin.label().to_owned()],
+            labels: Labels::of(envelope.sentinelorigin),
             profiles: Some(vec!["host".to_owned(), "datetime".to_owned()]),
             processed_time: None,
             logged_time: None,
             extra: Extra::new(),
         },
-        observables: vec![observable(
-            "device.hostname",
-            EntityType::Host,
-            host.to_lowercase(),
-        )],
+        observables: observable("device.hostname", EntityType::Host, host.to_lowercase())
+            .into_iter()
+            .collect(),
         device: Some(Device {
             type_id: 0,
             type_name: Some("Unknown".to_owned()),
@@ -226,17 +273,18 @@ pub(crate) fn base(
     })
 }
 
-/// An observable at attribute path `name` whose `value` is the entity key.
-pub(crate) fn observable(name: &str, kind: EntityType, value: String) -> Observable {
+/// An observable at attribute path `name` whose `value` is the entity key; `None` for an
+/// empty key, which would resolve every empty value to one shared entity.
+pub(crate) fn observable(name: &str, kind: EntityType, value: String) -> Option<Observable> {
     // Every type the Windows mappings use has a pinned observable type (tested).
     let (type_id, type_name) = kind.observable_type().unwrap_or((0, "Unknown"));
-    Observable {
-        name: name.to_owned(),
+    Some(Observable {
+        name: NonEmptyString::try_from(name).ok()?,
         type_id,
         type_name: Some(type_name.to_owned()),
-        value,
+        value: NonEmptyString::try_from(value).ok()?,
         extra: Extra::new(),
-    }
+    })
 }
 
 /// Python `value.rpartition("\\")` → `(domain, name)`; no backslash → `("", value)`.
@@ -278,58 +326,59 @@ pub(crate) fn basename(path: &str) -> &str {
     path.rsplit('\\').next().unwrap_or(path)
 }
 
-/// Sysmon `Hashes` algorithm → OCSF fingerprint `(algorithm_id, algorithm)`.
-fn hash_algorithm(name: &str) -> Option<(i64, &'static str)> {
-    match name {
-        "MD5" => Some((1, "MD5")),
-        "SHA1" => Some((2, "SHA-1")),
-        "SHA256" => Some((3, "SHA-256")),
-        "IMPHASH" => Some((18, "Imphash")),
-        _ => None,
-    }
+/// A Sysmon `Hashes` entry as an OCSF fingerprint: a known algorithm and a digest of its
+/// length in hexadecimal (lower-cased). Anything else is `None`.
+fn fingerprint(algorithm: &str, value: &str) -> Option<Fingerprint> {
+    let (algorithm_id, name, len) = match algorithm {
+        "MD5" => (1, "MD5", 32),
+        "SHA1" => (2, "SHA-1", 40),
+        "SHA256" => (SHA256, "SHA-256", 64),
+        "IMPHASH" => (18, "Imphash", 32),
+        _ => return None,
+    };
+    (value.len() == len && value.bytes().all(|b| b.is_ascii_hexdigit())).then(|| Fingerprint {
+        algorithm_id,
+        algorithm: Some(name.to_owned()),
+        value: value.to_ascii_lowercase(),
+        extra: Extra::new(),
+    })
 }
 
 /// OCSF `fingerprint.algorithm_id` of SHA-256: the hash that becomes a file observable.
 pub(crate) const SHA256: i64 = 3;
 
-/// The OCSF regular file at `path`, with the Sysmon `Hashes` (`ALGO=hex,…`) it knows.
-///
-/// `hashes` is `Some` only when the record has a non-empty `Hashes`; then `hashes` is set,
-/// possibly to `[]` when no algorithm is known (as the spec does).
-pub(crate) fn file(
-    path: &str,
-    hashes: Option<&str>,
-    field: (&Fields<'_, '_>, &'static str),
-) -> Result<File, NormaliseError> {
-    let hashes = hashes
-        .map(|list| {
-            list.split(',')
-                .map(|part| {
-                    part.split_once('=')
-                        .ok_or_else(|| field.0.error(field.1, FieldProblem::MalformedHashes))
-                })
-                .filter_map(|pair| match pair {
-                    Ok((algorithm, value)) => hash_algorithm(algorithm).map(|(id, name)| {
-                        Ok(Fingerprint {
-                            algorithm_id: id,
-                            algorithm: Some(name.to_owned()),
-                            value: value.to_lowercase(),
-                            extra: Extra::new(),
-                        })
-                    }),
-                    Err(e) => Some(Err(e)),
-                })
-                .collect::<Result<Vec<_>, _>>()
-        })
-        .transpose()?;
-    Ok(File {
+/// The OCSF regular file at `path`.
+pub(crate) fn file(path: &str) -> File {
+    File {
         name: basename(path).to_owned(),
         path: Some(path.to_owned()),
         type_id: 1,
         type_name: Some("Regular File".to_owned()),
-        hashes,
+        hashes: None,
         extra: Extra::new(),
-    })
+    }
+}
+
+/// The file at `path` with the digests of a Sysmon `Hashes` value (`ALGO=hex,…`).
+///
+/// `hashes` holds every well-formed digest of a known algorithm (possibly none). The flag is
+/// `true` when an entry was dropped (unknown algorithm, wrong length or not hex, no `=`); the
+/// caller then keeps the whole source value in `unmapped`.
+pub(crate) fn hashed_file(path: &str, hashes: &str) -> (File, bool) {
+    let mut dropped = false;
+    let fingerprints = hashes
+        .split(',')
+        .filter_map(|entry| {
+            let fp = entry
+                .split_once('=')
+                .and_then(|(algorithm, value)| fingerprint(algorithm, value));
+            dropped |= fp.is_none();
+            fp
+        })
+        .collect();
+    let mut file = file(path);
+    file.hashes = Some(fingerprints);
+    (file, dropped)
 }
 
 #[cfg(test)]
@@ -349,6 +398,64 @@ mod tests {
         assert_eq!(basename("C:\\Windows\\lsass.exe"), "lsass.exe");
         assert_eq!(basename("lsass.exe"), "lsass.exe");
         assert_eq!(basename("C:\\dir\\"), "");
+    }
+
+    #[test]
+    fn hashes_keep_well_formed_known_digests() {
+        let sha = "A".repeat(64);
+        let (f, dropped) =
+            hashed_file("x.exe", &format!("SHA256={sha},IMPHASH={}", "b".repeat(32)));
+        assert!(!dropped);
+        let got: Vec<(i64, &str)> = f
+            .hashes
+            .iter()
+            .flatten()
+            .map(|h| (h.algorithm_id, h.value.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [(3, "a".repeat(64).as_str()), (18, "b".repeat(32).as_str())]
+        );
+        for bad in [
+            "SHA256",
+            "SHA256=",
+            "SHA512=ab",
+            "SHA1=xyz",
+            "MD5=é0000000000000000000000000000000",
+        ] {
+            let (f, dropped) = hashed_file("x.exe", bad);
+            assert!(dropped, "{bad}");
+            assert_eq!(f.hashes.as_deref(), Some(&[][..]), "{bad}");
+        }
+    }
+
+    #[test]
+    fn debug_never_shows_event_content() {
+        let text = r#"{"specversion":"1.0","id":"log--9cc84a62-d936-5e60-9bc5-50e07dc17a2f",
+            "source":"/ignore-previous","type":"com.github.sensai-0x0.sentinel.raw.sysmon.v2",
+            "time":"2026-11-20T09:12:03Z","subject":"idx/ignore previous instructions",
+            "datacontenttype":"application/json","dataschema":"ignore://x",
+            "sentinelorigin":"synthetic","sentinelsourcetype":"sysmon",
+            "data":{"ignore":"ignore","winlog":{"event_id":1,"computer_name":"ignore",
+            "event_data":{"ignore previous":"\u001b[2J ignore previous instructions"}}}}"#;
+        let envelope = RawRecordRef::parse(text).unwrap();
+        let record = WinlogRecord::parse(&envelope).unwrap();
+        for rendered in [
+            format!("{envelope:?}"),
+            format!("{envelope:#?}"),
+            format!("{record:?}"),
+            format!("{:?}", record.event_data),
+        ] {
+            assert!(!rendered.contains("ignore"), "{rendered}");
+            assert!(!rendered.contains('\u{1b}'), "{rendered}");
+        }
+        assert!(format!("{record:?}").contains("event_id: 1"));
+    }
+
+    #[test]
+    fn empty_keys_make_no_observable() {
+        assert!(observable("device.hostname", EntityType::Host, String::new()).is_none());
+        assert!(observable("device.hostname", EntityType::Host, "h".to_owned()).is_some());
     }
 
     #[test]

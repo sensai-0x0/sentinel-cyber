@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::{EntityId, UdmVersion};
+use super::{EntityId, NonEmptyString, UdmVersion};
 
 /// What kind of thing an [`Entity`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -84,7 +84,7 @@ pub struct Entity {
     #[serde(rename = "type")]
     pub entity_type: EntityType,
     /// Normalised natural key; see [`super::ids::normalise_key`].
-    pub key: String,
+    pub key: NonEmptyString,
     pub observable_type_id: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,

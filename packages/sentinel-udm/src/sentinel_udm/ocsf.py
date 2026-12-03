@@ -19,10 +19,13 @@ from sentinel_udm.primitives import (
     EpochMillis,
     EventId,
     FindingId,
+    IncidentId,
     Int,
     JsonObject,
     Labels,
+    LogId,
     NonEmptyStr,
+    SentinelSeverityId,
     SeverityId,
     StandardModel,
     StixIndicatorId,
@@ -48,7 +51,8 @@ class Metadata(StandardModel):
     version: OcsfVersion
     product: Product
     uid: NonEmptyStr
-    original_event_uid: str | None = None
+    original_event_uid: LogId | None = None
+    event_code: str | None = None
     correlation_uid: str | None = None
     log_name: str | None = None
     log_provider: str | None = None
@@ -61,6 +65,24 @@ class Metadata(StandardModel):
     def origin(self) -> str | None:
         """The origin named by the ``origin:*`` label."""
         return origin_of(self.labels)
+
+
+class EventMetadata(Metadata):
+    """An event's metadata: ``uid`` is an event ID (``evt--``)."""
+
+    uid: EventId
+
+
+class FindingMetadata(Metadata):
+    """A detection finding's metadata: ``uid`` is a finding ID (``fnd--``)."""
+
+    uid: FindingId
+
+
+class IncidentMetadata(Metadata):
+    """The incident finding's metadata: ``uid`` is an incident ID (``inc--``)."""
+
+    uid: IncidentId
 
 
 class Os(StandardModel):
@@ -299,6 +321,7 @@ class BaseEvent(StandardModel):
 
 class FileActivity(BaseEvent):
     class_uid: Literal[1001]
+    metadata: EventMetadata
     category_uid: Annotated[Literal[1], StrictIntCheck]
     activity_id: Annotated[
         Literal[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 99], StrictIntCheck
@@ -308,6 +331,7 @@ class FileActivity(BaseEvent):
 
 class ProcessActivity(BaseEvent):
     class_uid: Literal[1007]
+    metadata: EventMetadata
     category_uid: Annotated[Literal[1], StrictIntCheck]
     activity_id: Annotated[Literal[0, 1, 2, 3, 4, 5, 99], StrictIntCheck]
     process: Process
@@ -318,6 +342,7 @@ class ProcessActivity(BaseEvent):
 
 class Authentication(BaseEvent):
     class_uid: Literal[3002]
+    metadata: EventMetadata
     category_uid: Annotated[Literal[3], StrictIntCheck]
     activity_id: Annotated[Literal[0, 1, 2, 3, 4, 5, 6, 7, 99], StrictIntCheck]
     user: User
@@ -336,6 +361,7 @@ class Authentication(BaseEvent):
 
 class NetworkActivity(BaseEvent):
     class_uid: Literal[4001]
+    metadata: EventMetadata
     category_uid: Annotated[Literal[4], StrictIntCheck]
     activity_id: Annotated[Literal[0, 1, 2, 3, 4, 5, 6, 7, 99], StrictIntCheck]
     src_endpoint: NetworkEndpoint
@@ -345,6 +371,7 @@ class NetworkActivity(BaseEvent):
 
 class SmbActivity(BaseEvent):
     class_uid: Literal[4006]
+    metadata: EventMetadata
     category_uid: Annotated[Literal[4], StrictIntCheck]
     activity_id: Annotated[Literal[0, 1, 2, 3, 4, 5, 6, 99], StrictIntCheck]
     share: str
@@ -357,6 +384,7 @@ class SmbActivity(BaseEvent):
 
 class WindowsServiceActivity(BaseEvent):
     class_uid: Literal[201004]
+    metadata: EventMetadata
     category_uid: Annotated[Literal[1], StrictIntCheck]
     activity_id: Annotated[Literal[0, 1, 2, 3, 4, 5, 6, 7, 99], StrictIntCheck]
     win_service: WinService
@@ -391,6 +419,8 @@ class DetectionFinding(BaseEvent):
     """OCSF 2004: one fingerprint matched one or more events."""
 
     class_uid: Literal[2004]
+    metadata: FindingMetadata
+    severity_id: SentinelSeverityId
     category_uid: Annotated[Literal[2], StrictIntCheck]
     activity_id: Annotated[Literal[0, 1, 2, 3, 99], StrictIntCheck]
     finding_info: DetectionFindingInfo
@@ -411,6 +441,8 @@ class IncidentFinding(BaseEvent):
     """OCSF 2005: the incident itself. Its members travel in the enclosing bundle."""
 
     class_uid: Literal[2005]
+    metadata: IncidentMetadata
+    severity_id: SentinelSeverityId
     category_uid: Annotated[Literal[2], StrictIntCheck]
     activity_id: Annotated[Literal[0, 1, 2, 3, 99], StrictIntCheck]
     finding_info_list: Annotated[tuple[FindingInfo, ...], Field(min_length=1)]

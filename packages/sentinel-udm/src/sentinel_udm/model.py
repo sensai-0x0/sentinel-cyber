@@ -25,8 +25,10 @@ from sentinel_udm.primitives import (
     Int,
     JsonObject,
     LogId,
+    ModelId,
     NonEmptyStr,
     Origin,
+    SafeToken,
     ScenarioId,
     SentinelModel,
     SeverityId,
@@ -80,8 +82,8 @@ class TechniqueStep(SentinelModel):
 
 
 class Claim(SentinelModel):
-    statement: NonEmptyStr
-    evidence_refs: Annotated[tuple[EvidenceRef, ...], Field(min_length=1)]
+    statement: Annotated[str, Field(min_length=1, max_length=2000)]
+    evidence_refs: Annotated[tuple[EvidenceRef, ...], Field(min_length=1, max_length=100)]
     confidence: Annotated[Float, Field(ge=0, le=1)]
 
 
@@ -91,17 +93,20 @@ HuntLanguage = Literal["opensearch-dsl", "ppl", "sigma", "ocsf-filter"]
 class HuntQuery(SentinelModel):
     """A proposed hunt. Never executed by the agent that proposed it."""
 
-    purpose: NonEmptyStr
+    purpose: Annotated[str, Field(min_length=1, max_length=1000)]
     language: HuntLanguage
-    query: dict[str, Any] | str
+    query: (
+        Annotated[str, Field(min_length=1, max_length=8000)]
+        | Annotated[dict[str, Any], Field(max_length=64)]
+    )
     expected_technique: TechniqueId | None = None
 
 
 class Analyst(SentinelModel):
     kind: Literal["deterministic", "agent"]
-    name: NonEmptyStr
-    version: NonEmptyStr
-    model: str | None = None
+    name: SafeToken
+    version: SafeToken
+    model: ModelId | None = None
 
     @model_validator(mode="after")
     def _agent_names_its_model(self) -> Self:
@@ -116,11 +121,11 @@ class AnalysisNote(SentinelModel):
     incident_ref: IncidentId
     analyst: Analyst
     created_at: Timestamp
-    summary: NonEmptyStr
-    claims: tuple[Claim, ...]
+    summary: Annotated[str, Field(min_length=1, max_length=4000)]
+    claims: Annotated[tuple[Claim, ...], Field(max_length=50)]
     severity_proposal_id: SeverityId | None = None
     technique_proposals: tuple[TechniqueId, ...] | None = None
-    hunt_queries: tuple[HuntQuery, ...] | None = None
+    hunt_queries: Annotated[tuple[HuntQuery, ...], Field(max_length=20)] | None = None
 
 
 class IncidentBundle(SentinelModel):

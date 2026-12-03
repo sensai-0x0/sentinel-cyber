@@ -3,8 +3,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::ocsf::{Extra, origin_labels};
-use super::{IndicatorType, StixIndicatorId, StixSpecVersion, Timestamp};
+use super::ocsf::Extra;
+use super::{IndicatorType, Labels, StixIndicatorId, StixSpecVersion, Timestamp};
 
 /// A kill chain phase (closed in the schema).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,7 +39,7 @@ pub struct Indicator {
     pub valid_until: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confidence: Option<u8>,
-    pub labels: Vec<String>,
+    pub labels: Labels,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kill_chain_phases: Option<Vec<KillChainPhase>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -55,6 +55,6 @@ pub struct Indicator {
 impl Indicator {
     /// Every `origin:*` label.
     pub fn origin_labels(&self) -> impl Iterator<Item = &str> {
-        origin_labels(&self.labels)
+        self.labels.origin_labels()
     }
 }

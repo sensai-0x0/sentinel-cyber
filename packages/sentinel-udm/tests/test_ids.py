@@ -76,7 +76,7 @@ KEYED_INPUTS = [
 
 @pytest.mark.parametrize(("kind", "key"), KEYED_INPUTS)
 def test_keyed_ids_match_script(script: ModuleType, kind: str, key: str) -> None:
-    for name in ("normalise_key", "entity_id", "indicator_id", "stix_indicator_id"):
+    for name in ("normalise_key", "entity_id", "stix_indicator_id"):
         assert getattr(ids, name)(kind, key) == getattr(script, name)(kind, key), name
 
 
@@ -98,6 +98,12 @@ OTHER_INPUTS: list[tuple[str, tuple[object, ...]]] = [
 @pytest.mark.parametrize(("name", "args"), OTHER_INPUTS, ids=lambda v: str(v)[:40])
 def test_other_ids_match_script(script: ModuleType, name: str, args: tuple[object, ...]) -> None:
     assert getattr(ids, name)(*args) == getattr(script, name)(*args)
+
+
+def test_v1_indicator_id_is_gone(script: ModuleType) -> None:
+    """N6: UDM v2 intel IDs are STIX (indicator--); the v1 ind-- form is removed on both sides."""
+    assert not hasattr(ids, "indicator_id")
+    assert not hasattr(script, "indicator_id")
 
 
 def test_finding_id_ignores_event_order() -> None:

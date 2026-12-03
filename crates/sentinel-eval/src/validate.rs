@@ -13,8 +13,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use sentinel_core::udm::{
-    BenignRef, EventId, IncidentMessage, IntegrityViolation, ObjectKind, OcsfEvent, RawRecord,
-    Scenario, check_integrity, ids,
+    BenignRef, EventId, IncidentMessage, IntegrityViolation, KindError, ObjectKind, OcsfEvent,
+    RawRecord, Scenario, check_integrity, ids,
 };
 
 use crate::load::{self, Format, Obj, id_of, kind_of, read_lines};
@@ -205,7 +205,12 @@ fn validate_file(
     let lines = read_lines(path, format)?;
     let any_udm = lines
         .iter()
-        .any(|l| l.value.as_ref().is_ok_and(|v| kind_of(v).is_some()));
+        // An envelope of unknown type is still an envelope: report it, do not skip the file.
+        .any(|l| {
+            l.value
+                .as_ref()
+                .is_ok_and(|v| !matches!(kind_of(v), Err(KindError::NotCanonical)))
+        });
     let any_broken = lines.iter().any(|l| l.value.is_err());
     if !any_udm && !any_broken {
         report.skipped += 1;
@@ -225,14 +230,26 @@ fn validate_file(
             }
         };
         let id = id_of(&value).map(str::to_owned);
-        let Some(kind) = kind_of(&value) else {
-            report.problems.push(problem(
-                path,
-                l.line,
-                id.as_deref(),
-                "not a canonical-model object (matches no type in the schema's dispatch rule)",
-            ));
-            continue;
+        let kind = match kind_of(&value) {
+            Ok(kind) => kind,
+            Err(KindError::UnknownEnvelopeType) => {
+                report.problems.push(problem(
+                    path,
+                    l.line,
+                    id.as_deref(),
+                    "unknown envelope type (CloudEvents type is neither a raw record nor an incident message)",
+                ));
+                continue;
+            }
+            Err(_) => {
+                report.problems.push(problem(
+                    path,
+                    l.line,
+                    id.as_deref(),
+                    "not a canonical-model object (matches no type in the schema's dispatch rule)",
+                ));
+                continue;
+            }
         };
         report.objects += 1;
         let def = kind.schema_def();

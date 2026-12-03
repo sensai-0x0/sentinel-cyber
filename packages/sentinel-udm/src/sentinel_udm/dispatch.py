@@ -1,6 +1,7 @@
 """Find the canonical type of a JSON object, per the dispatch rule in ``udm.schema.json``.
 
-* has ``specversion`` → ``RawRecord`` or ``IncidentMessage`` (by ``type``)
+* has ``specversion`` → ``RawRecord`` or ``IncidentMessage`` (by ``type``; any other envelope
+  type is an error)
 * has ``class_uid`` → ``ocsf.DetectionFinding`` (2004), ``ocsf.IncidentFinding`` (2005),
   else ``ocsf.Event``
 * ``type`` = ``indicator`` → ``stix.Indicator``
@@ -47,6 +48,7 @@ _FINDINGS_BY_CLASS: Final = {
     _DETECTION_FINDING: "ocsf.DetectionFinding",
     _INCIDENT_FINDING: "ocsf.IncidentFinding",
 }
+_INCIDENT_TYPES: Final = frozenset({bus.CE_TYPE_INCIDENT_CORRELATED, bus.CE_TYPE_INCIDENT_ANALYSED})
 _BY_ID_PREFIX: Final = (("ent--", "Entity"), ("ana--", "AnalysisNote"), ("scn--", "Scenario"))
 
 
@@ -54,8 +56,11 @@ def classify(obj: JsonObject) -> str:
     """The ``$defs`` name of ``obj``'s type. Raises :class:`UnknownTypeError`."""
     if "specversion" in obj:
         kind = obj.get("type")
-        raw = isinstance(kind, str) and kind.startswith(_RAW_TYPE_PREFIX)
-        return "RawRecord" if raw else "IncidentMessage"
+        if isinstance(kind, str) and kind.startswith(_RAW_TYPE_PREFIX):
+            return "RawRecord"
+        if kind in _INCIDENT_TYPES:
+            return "IncidentMessage"
+        raise UnknownTypeError("unknown envelope type")
     if "class_uid" in obj:
         class_uid = obj["class_uid"]
         known = isinstance(class_uid, int) and not isinstance(class_uid, bool)

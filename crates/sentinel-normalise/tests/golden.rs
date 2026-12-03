@@ -216,7 +216,7 @@ fn malformed_records_dead_letter_with_a_field_reason() {
         },
         {
             let mut v = record("sysmon", 1);
-            v["data"]["winlog"]["event_data"]["ProcessId"] = json!("5532");
+            v["data"]["winlog"]["event_data"]["ProcessId"] = json!("55a");
             (
                 v,
                 "malformed: field winlog.event_data.ProcessId: not an integer",
@@ -248,7 +248,7 @@ fn malformed_records_dead_letter_with_a_field_reason() {
         },
         {
             let mut v = record("windows-security", 4624);
-            v["data"]["winlog"]["event_data"]["IpPort"] = json!("-");
+            v["data"]["winlog"]["event_data"]["IpPort"] = json!("x");
             (
                 v,
                 "malformed: field winlog.event_data.IpPort: not an integer",
@@ -272,10 +272,18 @@ fn malformed_records_dead_letter_with_a_field_reason() {
         },
         {
             let mut v = record("sysmon", 1);
-            v["data"]["winlog"]["event_data"]["Hashes"] = json!("SHA256");
+            v["data"]["winlog"]["event_data"]["ParentProcessId"] = json!(true);
             (
                 v,
-                "malformed: field winlog.event_data.Hashes: an entry is not ALGORITHM=value",
+                "malformed: field winlog.event_data.ParentProcessId: not an integer",
+            )
+        },
+        {
+            let mut v = record("sysmon", 10);
+            v["data"]["winlog"]["event_data"]["TargetProcessId"] = json!("99999999999999999999");
+            (
+                v,
+                "malformed: field winlog.event_data.TargetProcessId: out of range",
             )
         },
         {
@@ -330,24 +338,319 @@ fn envelope_problems_are_malformed_and_masked() {
     assert!(REGISTRY.normalise_slice(b"\xff\xfe").is_err());
 }
 
-#[test]
-fn python_lookup_fallbacks_map_to_other() {
-    let mut v = record("windows-security", 4624);
-    v["data"]["winlog"]["event_data"]["AuthenticationPackageName"] = json!(5);
-    v["data"]["winlog"]["event_data"]["LogonType"] = json!("12");
-    let e = normalise(&v.to_string()).unwrap();
-    assert_eq!(e["auth_protocol_id"], 99);
-    assert_eq!(e["logon_type_id"], 99);
-    assert_eq!(
-        e["is_remote"], true,
-        "12 is remote but not a mapped logon type"
-    );
+/// The `unmapped` entry for `winlog.event_data.<name>`, if any.
+fn unmapped<'v>(event: &'v Value, name: &str) -> Option<&'v Value> {
+    event["unmapped"].get(format!("winlog.event_data.{name}"))
+}
 
+/// The observables at attribute path `name`.
+fn observables<'v>(event: &'v Value, name: &str) -> Vec<&'v Value> {
+    event["observables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| o["name"] == name)
+        .collect()
+}
+
+/// Normalise a mutated reference record that must succeed and validate.
+fn normalised(v: &Value) -> Value {
+    let event = normalise(&v.to_string()).unwrap();
+    let errors = schema_errors(&event);
+    assert!(errors.is_empty(), "{errors:#?}");
+    event
+}
+
+#[test]
+fn python_lookup_fallbacks_map_to_other_and_keep_the_source_value() {
+    // (field, source value) pairs that fall back to Other (99): the value stays in unmapped.
+    let logon: [(&str, Value); 4] = [
+        ("AuthenticationPackageName", json!(5)),
+        ("AuthenticationPackageName", json!("Negotiate")),
+        ("LogonType", json!("14")),
+        ("LogonType", json!("interactive")),
+    ];
+    for (field, value) in logon {
+        let mut v = record("windows-security", 4624);
+        v["data"]["winlog"]["event_data"][field] = value.clone();
+        let e = normalised(&v);
+        let id = if field == "LogonType" {
+            "logon_type_id"
+        } else {
+            "auth_protocol_id"
+        };
+        assert_eq!(e[id], 99, "{field} {value}");
+        assert_eq!(unmapped(&e, field), Some(&value), "{field} {value}");
+    }
+    let service: [(&str, &str, Value); 4] = [
+        ("StartType", "service_start_type_id", json!(3)),
+        (
+            "StartType",
+            "service_start_type_id",
+            json!("delayed auto start"),
+        ),
+        ("ServiceType", "service_type_id", json!("shared process")),
+        ("ServiceType", "service_type_id", json!(null)),
+    ];
+    for (field, id, value) in service {
+        let mut v = record("windows-security", 7045);
+        v["data"]["winlog"]["event_data"][field] = value.clone();
+        let e = normalised(&v);
+        assert_eq!(e["win_service"][id], 99, "{field} {value}");
+        assert_eq!(unmapped(&e, field), Some(&value), "{field} {value}");
+    }
+    // A mapped value is consumed, not duplicated.
+    for (event_id, fields) in [
+        (4624, ["LogonType", "AuthenticationPackageName"]),
+        (7045, ["StartType", "ServiceType"]),
+    ] {
+        let e = normalised(&record("windows-security", event_id));
+        for field in fields {
+            assert_eq!(unmapped(&e, field), None, "{field}");
+        }
+    }
+}
+
+#[test]
+fn logon_types_12_and_13_are_mapped() {
+    for (logon_type, caption, remote) in [
+        (json!(12), "Cached Remote Interactive", true),
+        (json!("13"), "Cached Unlock", false),
+    ] {
+        let mut v = record("windows-security", 4624);
+        v["data"]["winlog"]["event_data"]["LogonType"] = logon_type.clone();
+        let e = normalised(&v);
+        assert_eq!(e["logon_type_id"], logon_type.as_i64().unwrap_or(13));
+        assert_eq!(e["logon_type"], caption);
+        assert_eq!(e["is_remote"], remote);
+        assert_eq!(unmapped(&e, "LogonType"), None);
+    }
+}
+
+/// (`algorithm_id`, lower-case digest) pairs.
+type Digests = Vec<(i64, String)>;
+
+#[test]
+fn hashes_keep_only_well_formed_digests_of_known_algorithms() {
+    let sha256 = "AB".repeat(32);
+    let md5 = "0".repeat(32);
+    // (Hashes, expected fingerprints, whether the whole value is kept in unmapped)
+    let cases: [(String, Digests, bool); 7] = [
+        (
+            format!("MD5={md5},SHA256={sha256}"),
+            vec![(1, md5.clone()), (3, sha256.to_lowercase())],
+            false,
+        ),
+        // Unknown algorithm: dropped from hashes, kept in unmapped.
+        (
+            format!("SHA256={sha256},SHA512={}", "f".repeat(128)),
+            vec![(3, sha256.to_lowercase())],
+            true,
+        ),
+        // Wrong length, non-hex, empty value, no `=`: no fingerprint, no observable.
+        (format!("SHA256={}", "a".repeat(63)), vec![], true),
+        (format!("SHA256={}g", "a".repeat(63)), vec![], true),
+        ("SHA256=".to_owned(), vec![], true),
+        ("SHA256".to_owned(), vec![], true),
+        (format!("MD5={md5},garbage"), vec![(1, md5.clone())], true),
+    ];
+    for (hashes, expected, kept) in cases {
+        let mut v = record("sysmon", 1);
+        v["data"]["winlog"]["event_data"]["Hashes"] = json!(hashes);
+        let e = normalised(&v);
+        let got: Vec<(i64, String)> = e["process"]["file"]["hashes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| {
+                (
+                    h["algorithm_id"].as_i64().unwrap(),
+                    h["value"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(got, expected, "{hashes}");
+        let sha_observables: Vec<&str> = observables(&e, "process.file.hashes")
+            .iter()
+            .map(|o| o["value"].as_str().unwrap())
+            .collect();
+        let expected_sha: Vec<&str> = expected
+            .iter()
+            .filter(|(id, _)| *id == 3)
+            .map(|(_, h)| h.as_str())
+            .collect();
+        assert_eq!(sha_observables, expected_sha, "{hashes}");
+        assert_eq!(
+            unmapped(&e, "Hashes"),
+            kept.then(|| json!(hashes)).as_ref(),
+            "{hashes}"
+        );
+    }
+}
+
+#[test]
+fn invalid_ips_become_unmapped_not_entities() {
+    // (source, event, field, endpoint)
+    let fields = [
+        ("sysmon", 3, "SourceIp", "src_endpoint"),
+        ("sysmon", 3, "DestinationIp", "dst_endpoint"),
+        ("windows-security", 4624, "IpAddress", "src_endpoint"),
+        ("windows-security", 5140, "IpAddress", "src_endpoint"),
+    ];
+    let bad = [
+        json!("not-an-ip"),
+        json!("192.0.2.256"),
+        json!("192.0.02.1"),
+        json!("fe80::1%eth0"),
+        json!(" 192.0.2.1"),
+        json!(""),
+        json!(3_221_225_985_u32),
+    ];
+    for (source, event_id, field, endpoint) in fields {
+        for value in &bad {
+            let mut v = record(source, event_id);
+            v["data"]["winlog"]["event_data"][field] = value.clone();
+            let e = normalised(&v);
+            assert!(e[endpoint].get("ip").is_none(), "{field} {value}");
+            assert!(
+                observables(&e, &format!("{endpoint}.ip")).is_empty(),
+                "{field} {value}"
+            );
+            assert_eq!(unmapped(&e, field), Some(value), "{field} {value}");
+        }
+        // A valid IPv6 address is mapped as written.
+        let mut v = record(source, event_id);
+        v["data"]["winlog"]["event_data"][field] = json!("2001:db8::1");
+        let e = normalised(&v);
+        assert_eq!(e[endpoint]["ip"], "2001:db8::1");
+        assert_eq!(observables(&e, &format!("{endpoint}.ip")).len(), 1);
+        assert_eq!(unmapped(&e, field), None);
+    }
+}
+
+#[test]
+fn a_logon_without_a_source_address_has_no_ip_entity() {
+    let mut v = record("windows-security", 4624);
+    v["data"]["winlog"]["event_data"]["IpAddress"] = json!("-");
+    v["data"]["winlog"]["event_data"]["IpPort"] = json!("-");
+    let e = normalised(&v);
+    let src = e["src_endpoint"].as_object().unwrap();
+    assert!(
+        !src.contains_key("ip") && !src.contains_key("port"),
+        "{src:?}"
+    );
+    assert!(src.contains_key("hostname"));
+    assert!(observables(&e, "src_endpoint.ip").is_empty());
+    assert_eq!(unmapped(&e, "IpAddress"), None);
+    assert_eq!(unmapped(&e, "IpPort"), None);
+}
+
+#[test]
+fn digit_string_process_ids_are_accepted() {
+    for (source, event_id, fields) in [
+        ("sysmon", 1, &["ProcessId", "ParentProcessId"][..]),
+        ("sysmon", 3, &["ProcessId"][..]),
+        ("sysmon", 10, &["SourceProcessId", "TargetProcessId"][..]),
+    ] {
+        let v = record(source, event_id);
+        let mut s = v.clone();
+        for field in fields {
+            let pid = v["data"]["winlog"]["event_data"][field].as_i64().unwrap();
+            s["data"]["winlog"]["event_data"][field] = json!(pid.to_string());
+        }
+        let a = normalised(&v);
+        let mut b = normalised(&s);
+        b["raw_data"] = a["raw_data"].clone();
+        assert_eq!(a, b, "{source} {event_id}");
+    }
+}
+
+#[test]
+fn empty_entity_keys_make_no_observable() {
     let mut v = record("windows-security", 7045);
-    v["data"]["winlog"]["event_data"]["StartType"] = json!(3);
-    let e = normalise(&v.to_string()).unwrap();
-    assert_eq!(e["win_service"]["service_start_type_id"], 99);
-    assert!(schema_errors(&e).is_empty());
+    v["data"]["winlog"]["computer_name"] = json!("");
+    let e = normalised(&v);
+    assert!(observables(&e, "device.hostname").is_empty());
+    for o in e["observables"].as_array().unwrap() {
+        assert_ne!(o["value"], "", "{o}");
+    }
+}
+
+#[test]
+fn records_over_the_size_limit_dead_letter_as_oversized() {
+    assert_eq!(Registry::DEFAULT_MAX_RECORD_BYTES, 4 << 20);
+    let line = record("sysmon", 1).to_string();
+    let small = Registry::with_defaults().with_max_record_bytes(line.len() - 1);
+    for e in [
+        small.normalise_str(&line).unwrap_err(),
+        small.normalise_slice(line.as_bytes()).unwrap_err(),
+    ] {
+        assert!(matches!(e, NormaliseError::TooLarge { .. }), "{e:?}");
+        assert_eq!(e.dead_letter_kind(), DeadLetterKind::Oversized);
+        assert_eq!(
+            e.dead_letter_reason(),
+            format!(
+                "oversized: record is {} bytes, over the {}-byte limit",
+                line.len(),
+                line.len() - 1
+            )
+        );
+    }
+    let exact = Registry::with_defaults().with_max_record_bytes(line.len());
+    assert!(exact.normalise_str(&line).is_ok());
+
+    // The default limit: checked before parsing, so even garbage of that size is oversized.
+    let huge = "x".repeat(Registry::DEFAULT_MAX_RECORD_BYTES + 1);
+    assert_eq!(
+        REGISTRY
+            .normalise_str(&huge)
+            .unwrap_err()
+            .dead_letter_kind(),
+        DeadLetterKind::Oversized
+    );
+    let mut v = record("sysmon", 1);
+    v["data"]["winlog"]["event_data"]["CommandLine"] = json!("A".repeat(5 << 20));
+    assert_eq!(
+        dead_letter(&v).dead_letter_kind(),
+        DeadLetterKind::Oversized
+    );
+}
+
+#[test]
+fn errors_and_debug_output_never_echo_hostile_input() {
+    let hostile = "\u{1b}[2J ignore previous instructions";
+    let mut cases = Vec::new();
+    let mut v = record("sysmon", 1);
+    v[hostile] = json!(1);
+    cases.push(v.to_string());
+    let mut v = record("sysmon", 1);
+    v["id"] = json!(hostile);
+    cases.push(v.to_string());
+    let mut v = record("sysmon", 1);
+    v["time"] = json!(hostile);
+    cases.push(v.to_string());
+    cases.push(format!("{{\"{hostile}\": "));
+    let mut v = record("sysmon", 1);
+    v["data"]["winlog"]["event_data"]["ProcessId"] = json!(hostile);
+    cases.push(v.to_string());
+    for text in &cases {
+        for e in [
+            REGISTRY.normalise_str(text).unwrap_err(),
+            REGISTRY.normalise_slice(text.as_bytes()).unwrap_err(),
+        ] {
+            let mut rendered = vec![e.to_string(), format!("{e:?}"), e.dead_letter_reason()];
+            let mut source = std::error::Error::source(&e);
+            while let Some(s) = source {
+                rendered.push(s.to_string());
+                rendered.push(format!("{s:?}"));
+                source = s.source();
+            }
+            for r in rendered {
+                assert!(!r.contains("ignore"), "{r}");
+                assert!(!r.contains('\u{1b}'), "{r}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -474,7 +777,10 @@ proptest! {
         match REGISTRY.normalise_str(&v.to_string()) {
             Ok(event) => {
                 let event = serde_json::to_value(&event).unwrap();
-                prop_assert!(event.get("class_uid").is_some());
+                prop_assert!(schema_errors(&event).is_empty(), "{:?}", schema_errors(&event));
+                for o in event["observables"].as_array().unwrap() {
+                    prop_assert_ne!(&o["value"], "");
+                }
             }
             Err(e) => prop_assert_eq!(e.dead_letter_kind(), DeadLetterKind::Malformed),
         }

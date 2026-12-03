@@ -6,6 +6,10 @@ and one log line says why. The line carries the analyst name (configuration), th
 an outcome and an error *type* or rejection code. It never carries event content, model output or
 exception messages, because those can echo attacker-controlled text.
 
+The result must also fit a size budget (:data:`DEFAULT_MAX_BUNDLE_BYTES`, half the connector's
+8 MiB message limit). A note that would push the serialised bundle over it is dropped, so an
+analyst can never make an incident too large to publish.
+
 Analysts are coroutines: a provider call must be awaitable so the timeout can cancel it.
 Each run gets its own deep copy of the bundle, so an analyst cannot alter the bundle that passes
 through, and analysts keep no state between incidents.
@@ -17,15 +21,17 @@ import asyncio
 import logging
 import math
 from enum import StrEnum
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Final, Protocol
 
 from sentinel_analysis.guardrails import NoteRejectedError, apply_note
-from sentinel_udm import AnalysisNote
+from sentinel_udm import AnalysisNote, dumps
 
 if TYPE_CHECKING:
     from sentinel_udm import IncidentBundle
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_MAX_BUNDLE_BYTES: Final = 4 * 1024 * 1024
 
 
 class Outcome(StrEnum):
@@ -34,6 +40,7 @@ class Outcome(StrEnum):
     ERROR = "error"
     REJECTED = "rejected"
     INVALID_TIMEOUT = "invalid_timeout"
+    INVALID_BUDGET = "invalid_budget"
 
 
 class Analyst(Protocol):
@@ -47,15 +54,24 @@ class Analyst(Protocol):
     async def analyse(self, bundle: IncidentBundle) -> AnalysisNote: ...
 
 
-async def run_analyst(analyst: Analyst, bundle: IncidentBundle, timeout: float) -> IncidentBundle:
+async def run_analyst(
+    analyst: Analyst,
+    bundle: IncidentBundle,
+    timeout: float,
+    *,
+    max_bundle_bytes: int = DEFAULT_MAX_BUNDLE_BYTES,
+) -> IncidentBundle:
     """``bundle`` with the analyst's note applied, or ``bundle`` unchanged if anything fails."""
     if not (math.isfinite(timeout) and timeout > 0):
         _fail_open(analyst, bundle, Outcome.INVALID_TIMEOUT)
         return bundle
+    if max_bundle_bytes <= 0:
+        _fail_open(analyst, bundle, Outcome.INVALID_BUDGET)
+        return bundle
     try:
         async with asyncio.timeout(timeout):
             note = await analyst.analyse(bundle.model_copy(deep=True))
-        result = apply_note(bundle, _own_note(analyst, note))
+        result = _within_budget(apply_note(bundle, _own_note(analyst, note)), max_bundle_bytes)
     except TimeoutError:
         _fail_open(analyst, bundle, Outcome.TIMEOUT)
     except NoteRejectedError as exc:
@@ -83,6 +99,15 @@ def _own_note(analyst: Analyst, note: object) -> AnalysisNote:
     if note.analyst.name != analyst.name:
         raise NoteRejectedError("analyst_mismatch", f"note {note.id} names another analyst")
     return note
+
+
+def _within_budget(result: IncidentBundle, max_bundle_bytes: int) -> IncidentBundle:
+    if len(dumps(result)) > max_bundle_bytes:
+        raise NoteRejectedError(
+            "bundle_over_budget",
+            f"bundle {result.id} with the note exceeds {max_bundle_bytes} bytes",
+        )
+    return result
 
 
 def _fail_open(

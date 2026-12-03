@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::{
-    EventId, FindingId, LogId, OcsfVersion, SeverityId, StixIndicatorId, TacticId, TechniqueId,
+    BaseTechniqueId, EventId, FindingId, Labels, LogId, MitigationId, NonEmpty, NonEmptyString,
+    OcsfVersion, SeverityId, StixIndicatorId, SubTechniqueId, TacticId, TechniqueId,
 };
 
 /// Attributes an OCSF object carries that this mirror does not model. Kept verbatim.
@@ -48,7 +49,7 @@ pub struct Metadata<U> {
     /// The source's native event code, e.g. `4624`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_code: Option<String>,
-    pub labels: Vec<String>,
+    pub labels: Labels,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profiles: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -62,16 +63,8 @@ pub struct Metadata<U> {
 impl<U> Metadata<U> {
     /// Every `origin:*` label.
     pub fn origin_labels(&self) -> impl Iterator<Item = &str> {
-        origin_labels(&self.labels)
+        self.labels.origin_labels()
     }
-}
-
-/// Every `origin:*` label in `labels`.
-pub(crate) fn origin_labels(labels: &[String]) -> impl Iterator<Item = &str> {
-    labels
-        .iter()
-        .map(String::as_str)
-        .filter(|l| l.starts_with(super::ORIGIN_LABEL_PREFIX))
 }
 
 /// `os`.
@@ -225,11 +218,11 @@ pub struct ConnectionInfo {
 /// [`Entity`](super::Entity).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Observable {
-    pub name: String,
+    pub name: NonEmptyString,
     pub type_id: i64,
     #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
     pub type_name: Option<String>,
-    pub value: String,
+    pub value: NonEmptyString,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -249,7 +242,19 @@ pub struct Tactic {
 /// `technique` (MITRE ATT&CK or ATLAS).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Technique {
-    pub uid: TechniqueId,
+    pub uid: BaseTechniqueId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub src_url: Option<String>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// OCSF `sub_technique`: `uid` has a sub-technique part (`T1003.001`, `AML.T0051.001`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SubTechnique {
+    pub uid: SubTechniqueId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -261,7 +266,7 @@ pub struct Technique {
 /// `mitigation` (MITRE ATT&CK `M1040` or ATLAS `AML.M0020`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Mitigation {
-    pub uid: String,
+    pub uid: MitigationId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -279,7 +284,7 @@ pub struct Attack {
     pub tactics: Option<Vec<Tactic>>,
     pub technique: Technique,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sub_technique: Option<Technique>,
+    pub sub_technique: Option<SubTechnique>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mitigation: Option<Mitigation>,
     /// Matrix version: ATT&CK (e.g. `20.1`) or ATLAS (e.g. `2026.11`).
@@ -291,10 +296,11 @@ pub struct Attack {
 impl Attack {
     /// The technique this mapping names: `sub_technique.uid` if present, else `technique.uid`.
     #[must_use]
-    pub fn technique_id(&self) -> &TechniqueId {
-        self.sub_technique
-            .as_ref()
-            .map_or(&self.technique.uid, |s| &s.uid)
+    pub fn technique_id(&self) -> TechniqueId {
+        match &self.sub_technique {
+            Some(sub) => sub.uid.clone().into(),
+            None => self.technique.uid.clone().into(),
+        }
     }
 }
 
@@ -367,6 +373,30 @@ impl FindingInfo {
     }
 }
 
+/// `finding_info` of a [`DetectionFinding`](super::DetectionFinding): the profile requires
+/// the analytic (the fingerprint), at least one attack and at least one related event.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DetectionFindingInfo {
+    /// The finding's own ID (equals `metadata.uid`).
+    pub uid: FindingId,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desc: Option<String>,
+    pub analytic: Analytic,
+    pub attacks: NonEmpty<Attack>,
+    pub related_events: NonEmpty<RelatedEvent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub types: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_time: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_seen_time: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen_time: Option<u64>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
 /// `osint` (OSINT profile). Sentinel profile: `uid` = the STIX indicator that matched.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Osint {
@@ -431,7 +461,7 @@ mod tests {
         let a: Attack = serde_json::from_value(v.clone()).unwrap();
         assert_eq!(a.technique_id().as_str(), "AML.T0051.001");
         assert!(a.technique_id().is_atlas());
-        assert_eq!(a.mitigation.as_ref().unwrap().uid, "AML.M0020");
+        assert_eq!(a.mitigation.as_ref().unwrap().uid.as_str(), "AML.M0020");
         assert_eq!(serde_json::to_value(&a).unwrap(), v);
 
         let attack_mitigation = json!({
@@ -446,9 +476,25 @@ mod tests {
 
     #[test]
     fn malformed_technique_ids_are_rejected_in_attacks() {
-        for bad in ["AML.T51", "aml.T0051", "XAML.T0051"] {
+        for bad in ["AML.T51", "aml.T0051", "XAML.T0051", "T1059.001"] {
             let v = json!({"technique": {"uid": bad}, "version": "1"});
             assert!(serde_json::from_value::<Attack>(v).is_err(), "{bad}");
+        }
+        let sub = json!({"technique": {"uid": "T1059"}, "sub_technique": {"uid": "T1059"}, "version": "1"});
+        assert!(serde_json::from_value::<Attack>(sub).is_err());
+        let mitigation = json!({"technique": {"uid": "T1059"}, "mitigation": {"uid": "aml.M0020"}, "version": "1"});
+        assert!(serde_json::from_value::<Attack>(mitigation).is_err());
+    }
+
+    #[test]
+    fn observables_need_a_name_and_a_value() {
+        let ok = json!({"name": "device.hostname", "type_id": 1, "value": "ws042.corp.example"});
+        assert!(serde_json::from_value::<Observable>(ok).is_ok());
+        for bad in [
+            json!({"name": "", "type_id": 1, "value": "x"}),
+            json!({"name": "a", "type_id": 1, "value": ""}),
+        ] {
+            assert!(serde_json::from_value::<Observable>(bad).is_err());
         }
     }
 }

@@ -12,7 +12,7 @@ Cheapest and most hostile-input-proof checks first:
 5. :func:`~sentinel_udm.integrity.check_wire`. Severity other than High (4) or Critical (5) is
    rejected. Any other violation is *not* a reason to drop: the bundle is admitted with the
    violations as warnings, which the publisher adds as triage reasons (fail open for
-   visibility, invariant 1).
+   visibility, invariant 1), at most :data:`MAX_WARNING_REASONS` of them plus a count.
 6. Origin: synthetic data never reaches OpenCTI unless ``allow_synthetic`` is set. The check
    covers the envelope and every member that carries an origin label (events, findings, the
    incident, indicators), so synthetic content cannot ride inside a production bundle.
@@ -51,6 +51,8 @@ _MAX_REPORTED_ERRORS: Final = 5
 _MAX_REPORTED_IDS: Final = 5
 _MAX_HEADER_ECHO: Final = 40
 _SYNTHETIC: Final = "synthetic"
+MAX_WARNING_REASONS: Final = 20
+"""Integrity warnings listed one by one in triage reasons; the rest are counted in one line."""
 
 
 class FailureClass(StrEnum):
@@ -93,8 +95,12 @@ class Admitted:
 
     @property
     def triage_reasons(self) -> tuple[str, ...]:
-        """The bundle's own reasons, plus one entry per integrity warning."""
-        return (*self.bundle.triage_reasons, *(w.as_reason() for w in self.warnings))
+        """The bundle's own reasons, plus the first :data:`MAX_WARNING_REASONS` integrity
+        warnings and, if there are more, one line counting the rest."""
+        listed = tuple(w.as_reason() for w in self.warnings[:MAX_WARNING_REASONS])
+        more = len(self.warnings) - MAX_WARNING_REASONS
+        tail = (f"+{more} more integrity warnings",) if more > 0 else ()
+        return (*self.bundle.triage_reasons, *listed, *tail)
 
 
 @dataclass(frozen=True, slots=True)

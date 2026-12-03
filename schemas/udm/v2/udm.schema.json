@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://sentinel-cyber/schemas/udm/v2/udm.schema.json",
   "title": "Sentinel canonical data model v2 (OCSF 1.10.0 + STIX 2.1 + CloudEvents 1.0)",
-  "description": "Source of truth for every object Sentinel handles (ADR 0006). Validate against a type with {\"$ref\": \"#/$defs/<Type>\"}. Dispatch: has `specversion` → RawRecord or IncidentMessage (by `type`); has `class_uid` → ocsf.Event, ocsf.DetectionFinding (2004) or ocsf.IncidentFinding (2005); `type`=indicator → stix.Indicator; has `incident` + `udm_version` → IncidentBundle; id prefix ent-- → Entity, ana-- → AnalysisNote, scn-- → Scenario. OCSF objects allow further OCSF 1.10.0 attributes (forward compatible); Sentinel-owned objects are closed. Cross-object integrity is checked in code (sentinel_core::udm::integrity, sentinel_udm.integrity).",
+  "description": "Source of truth for every object Sentinel handles (ADR 0006). Validate against a type with {\"$ref\": \"#/$defs/<Type>\"}. Dispatch: has `specversion` → RawRecord or IncidentMessage (by `type`; any other envelope type is an error, never a guess); has `class_uid` → ocsf.Event, ocsf.DetectionFinding (2004) or ocsf.IncidentFinding (2005); `type`=indicator → stix.Indicator; has `incident` + `udm_version` → IncidentBundle; id prefix ent-- → Entity, ana-- → AnalysisNote, scn-- → Scenario. OCSF objects allow further OCSF 1.10.0 attributes (forward compatible); Sentinel-owned objects are closed. Cross-object integrity is checked in code (sentinel_core::udm::integrity, sentinel_udm.integrity).",
   "$defs": {
 
     "UdmVersion": { "const": "2" },
@@ -24,7 +24,7 @@
       ]
     },
 
-    "Timestamp": { "type": "string", "format": "date-time", "pattern": "Z$", "description": "RFC 3339 UTC with Z. Used by CloudEvents, STIX and the Sentinel layer." },
+    "Timestamp": { "type": "string", "format": "date-time", "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,6})?Z$", "description": "RFC 3339 UTC: uppercase T, Z, at most 6 fraction digits, no leap seconds, so both mirrors parse and order timestamps identically. Used by CloudEvents, STIX and the Sentinel layer." },
     "EpochMillis": { "type": "integer", "minimum": 0, "description": "OCSF timestamp_t: milliseconds since the Unix epoch." },
     "Origin": { "enum": ["synthetic", "production", "replay"] },
     "OriginLabel": { "enum": ["origin:synthetic", "origin:production", "origin:replay"] },
@@ -32,8 +32,11 @@
     "TechniqueId": { "type": "string", "pattern": "^(AML\\.)?T[0-9]{4}(\\.[0-9]{3})?$", "description": "MITRE ATT&CK (T1003.001) or MITRE ATLAS (AML.T0051.001) technique or sub-technique ID." },
     "TacticId": { "type": "string", "pattern": "^(AML\\.)?TA[0-9]{4}$", "description": "MITRE ATT&CK (TA0006) or MITRE ATLAS (AML.TA0005) tactic ID." },
     "SeverityId": { "enum": [0, 1, 2, 3, 4, 5, 6, 99], "description": "OCSF: 0 Unknown, 1 Informational, 2 Low, 3 Medium, 4 High, 5 Critical, 6 Fatal, 99 Other." },
+    "SentinelSeverityId": { "enum": [0, 1, 2, 3, 4, 5, 99], "description": "Severity Sentinel assigns to findings and incidents: OCSF SeverityId without 6 Fatal. Sentinel never assigns Fatal, so nothing it produces is unforwardable for ranking above Critical." },
     "ForwardedSeverityId": { "enum": [4, 5] },
-    "SourceType": { "type": "string", "pattern": "^[a-z0-9]+([._-][a-z0-9]+)*$" },
+    "SourceType": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$", "description": "The same alphabet as the RawRecord `type` segment." },
+    "SafeToken": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$", "description": "A plain identifier that is safe to write into triage reasons (analyst names and versions)." },
+    "ModelId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$" },
     "Producer": {
       "type": "object", "additionalProperties": false, "required": ["component", "version"],
       "properties": { "component": { "type": "string", "minLength": 1 }, "version": { "type": "string", "minLength": 1 } }
@@ -103,8 +106,9 @@
       "properties": {
         "version": { "$ref": "#/$defs/OcsfVersion" },
         "product": { "$ref": "#/$defs/ocsf.Product" },
-        "uid": { "type": "string", "minLength": 1, "description": "Sentinel profile: the deterministic ID (evt--, fnd--, inc--)." },
-        "original_event_uid": { "type": "string", "description": "Sentinel profile: the RawRecord id (log--) this was normalised from." },
+        "uid": { "type": "string", "minLength": 1, "description": "Sentinel profile: the deterministic ID. Each class constrains it: events evt--, detection findings fnd--, incidents inc--." },
+        "original_event_uid": { "$ref": "#/$defs/LogId", "description": "Sentinel profile: the RawRecord id (log--) this was normalised from." },
+        "event_code": { "type": "string", "description": "The source event ID or code, e.g. Sysmon 1 or Security 4624." },
         "correlation_uid": { "type": "string" },
         "log_name": { "type": "string", "description": "Source index or stream." },
         "log_provider": { "type": "string", "description": "Source type key, e.g. sysmon." },
@@ -289,14 +293,14 @@
     "ocsf.FileActivity": {
       "allOf": [{ "$ref": "#/$defs/ocsf.BaseEvent" }, {
         "required": ["file"],
-        "properties": { "class_uid": { "const": 1001 }, "category_uid": { "const": 1 }, "activity_id": { "enum": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 99] }, "file": { "$ref": "#/$defs/ocsf.File" } }
+        "properties": { "class_uid": { "const": 1001 }, "metadata": { "properties": { "uid": { "$ref": "#/$defs/EventId" } } }, "category_uid": { "const": 1 }, "activity_id": { "enum": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 99] }, "file": { "$ref": "#/$defs/ocsf.File" } }
       }]
     },
     "ocsf.ProcessActivity": {
       "allOf": [{ "$ref": "#/$defs/ocsf.BaseEvent" }, {
         "required": ["process", "device"],
         "properties": {
-          "class_uid": { "const": 1007 }, "category_uid": { "const": 1 }, "activity_id": { "enum": [0, 1, 2, 3, 4, 5, 99] },
+          "class_uid": { "const": 1007 }, "metadata": { "properties": { "uid": { "$ref": "#/$defs/EventId" } } }, "category_uid": { "const": 1 }, "activity_id": { "enum": [0, 1, 2, 3, 4, 5, 99] },
           "process": { "$ref": "#/$defs/ocsf.Process" },
           "requested_permissions": { "type": "integer" }, "actual_permissions": { "type": "integer" }
         }
@@ -306,7 +310,7 @@
       "allOf": [{ "$ref": "#/$defs/ocsf.BaseEvent" }, {
         "required": ["user"],
         "properties": {
-          "class_uid": { "const": 3002 }, "category_uid": { "const": 3 }, "activity_id": { "enum": [0, 1, 2, 3, 4, 5, 6, 7, 99] },
+          "class_uid": { "const": 3002 }, "metadata": { "properties": { "uid": { "$ref": "#/$defs/EventId" } } }, "category_uid": { "const": 3 }, "activity_id": { "enum": [0, 1, 2, 3, 4, 5, 6, 7, 99] },
           "user": { "$ref": "#/$defs/ocsf.User" },
           "src_endpoint": { "$ref": "#/$defs/ocsf.NetworkEndpoint" }, "dst_endpoint": { "$ref": "#/$defs/ocsf.NetworkEndpoint" },
           "logon_type_id": { "enum": [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 99] }, "logon_type": { "type": "string" },
@@ -319,7 +323,7 @@
       "allOf": [{ "$ref": "#/$defs/ocsf.BaseEvent" }, {
         "required": ["src_endpoint", "dst_endpoint"],
         "properties": {
-          "class_uid": { "const": 4001 }, "category_uid": { "const": 4 }, "activity_id": { "enum": [0, 1, 2, 3, 4, 5, 6, 7, 99] },
+          "class_uid": { "const": 4001 }, "metadata": { "properties": { "uid": { "$ref": "#/$defs/EventId" } } }, "category_uid": { "const": 4 }, "activity_id": { "enum": [0, 1, 2, 3, 4, 5, 6, 7, 99] },
           "src_endpoint": { "$ref": "#/$defs/ocsf.NetworkEndpoint" }, "dst_endpoint": { "$ref": "#/$defs/ocsf.NetworkEndpoint" },
           "connection_info": { "$ref": "#/$defs/ocsf.ConnectionInfo" }
         }
@@ -329,7 +333,7 @@
       "allOf": [{ "$ref": "#/$defs/ocsf.BaseEvent" }, {
         "required": ["share"],
         "properties": {
-          "class_uid": { "const": 4006 }, "category_uid": { "const": 4 }, "activity_id": { "enum": [0, 1, 2, 3, 4, 5, 6, 99] },
+          "class_uid": { "const": 4006 }, "metadata": { "properties": { "uid": { "$ref": "#/$defs/EventId" } } }, "category_uid": { "const": 4 }, "activity_id": { "enum": [0, 1, 2, 3, 4, 5, 6, 99] },
           "share": { "type": "string" }, "share_type_id": { "enum": [0, 1, 2, 3, 99] }, "share_type": { "type": "string" },
           "src_endpoint": { "$ref": "#/$defs/ocsf.NetworkEndpoint" }, "dst_endpoint": { "$ref": "#/$defs/ocsf.NetworkEndpoint" },
           "file": { "$ref": "#/$defs/ocsf.File" }
@@ -340,7 +344,7 @@
       "allOf": [{ "$ref": "#/$defs/ocsf.BaseEvent" }, {
         "required": ["win_service", "device"],
         "properties": {
-          "class_uid": { "const": 201004 }, "category_uid": { "const": 1 }, "activity_id": { "enum": [0, 1, 2, 3, 4, 5, 6, 7, 99] },
+          "class_uid": { "const": 201004 }, "metadata": { "properties": { "uid": { "$ref": "#/$defs/EventId" } } }, "category_uid": { "const": 1 }, "activity_id": { "enum": [0, 1, 2, 3, 4, 5, 6, 7, 99] },
           "win_service": { "$ref": "#/$defs/ocsf.WinService" }
         }
       }]
@@ -359,7 +363,7 @@
       "allOf": [{ "$ref": "#/$defs/ocsf.BaseEvent" }, {
         "required": ["finding_info", "confidence_score", "status_id"],
         "properties": {
-          "class_uid": { "const": 2004 }, "category_uid": { "const": 2 }, "activity_id": { "enum": [0, 1, 2, 3, 99] },
+          "class_uid": { "const": 2004 }, "metadata": { "properties": { "uid": { "$ref": "#/$defs/FindingId" } } }, "severity_id": { "$ref": "#/$defs/SentinelSeverityId" }, "category_uid": { "const": 2 }, "activity_id": { "enum": [0, 1, 2, 3, 99] },
           "finding_info": {
             "allOf": [{ "$ref": "#/$defs/ocsf.FindingInfo" }, { "required": ["analytic", "attacks", "related_events"], "properties": { "attacks": { "minItems": 1 }, "related_events": { "minItems": 1 } } }]
           },
@@ -378,7 +382,7 @@
       "allOf": [{ "$ref": "#/$defs/ocsf.BaseEvent" }, {
         "required": ["finding_info_list", "status_id", "start_time", "end_time", "desc"],
         "properties": {
-          "class_uid": { "const": 2005 }, "category_uid": { "const": 2 }, "activity_id": { "enum": [0, 1, 2, 3, 99] },
+          "class_uid": { "const": 2005 }, "metadata": { "properties": { "uid": { "$ref": "#/$defs/IncidentId" } } }, "severity_id": { "$ref": "#/$defs/SentinelSeverityId" }, "category_uid": { "const": 2 }, "activity_id": { "enum": [0, 1, 2, 3, 99] },
           "finding_info_list": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/ocsf.FindingInfo" } },
           "status_id": { "enum": [0, 1, 2, 3, 4, 5, 99] },
           "priority_id": { "enum": [0, 1, 2, 3, 4, 99] },
@@ -452,17 +456,17 @@
     "Claim": {
       "type": "object", "additionalProperties": false, "required": ["statement", "evidence_refs", "confidence"],
       "properties": {
-        "statement": { "type": "string", "minLength": 1 },
-        "evidence_refs": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/EvidenceRef" } },
+        "statement": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "evidence_refs": { "type": "array", "minItems": 1, "maxItems": 100, "items": { "$ref": "#/$defs/EvidenceRef" } },
         "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
       }
     },
     "HuntQuery": {
       "type": "object", "additionalProperties": false, "required": ["purpose", "language", "query"],
       "properties": {
-        "purpose": { "type": "string", "minLength": 1 },
+        "purpose": { "type": "string", "minLength": 1, "maxLength": 1000 },
         "language": { "enum": ["opensearch-dsl", "ppl", "sigma", "ocsf-filter"] },
-        "query": { "type": ["object", "string"] },
+        "query": { "oneOf": [{ "type": "string", "minLength": 1, "maxLength": 8000 }, { "type": "object", "maxProperties": 64 }] },
         "expected_technique": { "$ref": "#/$defs/TechniqueId" }
       }
     },
@@ -476,17 +480,17 @@
         "analyst": {
           "type": "object", "additionalProperties": false, "required": ["kind", "name", "version"],
           "properties": {
-            "kind": { "enum": ["deterministic", "agent"] }, "name": { "type": "string", "minLength": 1 },
-            "version": { "type": "string", "minLength": 1 }, "model": { "type": "string" }
+            "kind": { "enum": ["deterministic", "agent"] }, "name": { "$ref": "#/$defs/SafeToken" },
+            "version": { "$ref": "#/$defs/SafeToken" }, "model": { "$ref": "#/$defs/ModelId" }
           },
           "if": { "properties": { "kind": { "const": "agent" } } }, "then": { "required": ["model"] }
         },
         "created_at": { "$ref": "#/$defs/Timestamp" },
-        "summary": { "type": "string", "minLength": 1 },
-        "claims": { "type": "array", "items": { "$ref": "#/$defs/Claim" } },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "claims": { "type": "array", "maxItems": 50, "items": { "$ref": "#/$defs/Claim" } },
         "severity_proposal_id": { "$ref": "#/$defs/SeverityId" },
         "technique_proposals": { "type": "array", "items": { "$ref": "#/$defs/TechniqueId" } },
-        "hunt_queries": { "type": "array", "items": { "$ref": "#/$defs/HuntQuery" } }
+        "hunt_queries": { "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/HuntQuery" } }
       }
     },
 

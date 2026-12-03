@@ -2,7 +2,9 @@
 
 For every schema object type there is exactly one model, and for each they agree on: property
 names, which are required, openness (closed iff the schema closes it), enum/const values, string
-patterns, minimum lengths/item counts and numeric bounds (recursively into array items).
+patterns, length/item/property bounds, numeric bounds and union alternatives (recursively into
+array items). Per-class overlays (e.g. ``metadata.uid`` narrowed by each event class) have their
+own mirror entries.
 A schema change that the mirror does not follow fails here.
 """
 
@@ -27,6 +29,14 @@ MIRRORS: list[tuple[str, tuple[str, ...], type[BaseModel]]] = [
     ("IncidentMessage", (), cloudevents.IncidentMessage),
     ("ocsf.Product", (), ocsf.Product),
     ("ocsf.Metadata", (), ocsf.Metadata),
+    ("ocsf.FileActivity", ("metadata",), ocsf.EventMetadata),
+    ("ocsf.ProcessActivity", ("metadata",), ocsf.EventMetadata),
+    ("ocsf.Authentication", ("metadata",), ocsf.EventMetadata),
+    ("ocsf.NetworkActivity", ("metadata",), ocsf.EventMetadata),
+    ("ocsf.SmbActivity", ("metadata",), ocsf.EventMetadata),
+    ("ocsf.WindowsServiceActivity", ("metadata",), ocsf.EventMetadata),
+    ("ocsf.DetectionFinding", ("metadata",), ocsf.FindingMetadata),
+    ("ocsf.IncidentFinding", ("metadata",), ocsf.IncidentMetadata),
     ("ocsf.Os", (), ocsf.Os),
     ("ocsf.Device", (), ocsf.Device),
     ("ocsf.User", (), ocsf.User),
@@ -78,18 +88,22 @@ NOT_MIRRORED = {
 }
 # ocsf.Event is a oneOf union, not an object: see test_event_union_matches_one_of.
 
-# The schema pattern of Timestamp ("Z$") is enforced by a stricter RFC 3339 validator instead.
-IGNORED_PATTERNS = {"Z$"}
-
 
 @dataclass
 class Facts:
     enum: frozenset[object] | None = None
     patterns: set[str] = field(default_factory=set)
     min_length: int | None = None
+    max_length: int | None = None
     ge: float | None = None
     le: float | None = None
     items: Facts | None = None
+    variants: list[str] | None = None  # repr of each non-trivial union alternative, sorted
+
+    def set_variants(self, alternatives: list[Facts]) -> None:
+        """Record union alternatives, unless none of them carries a constraint."""
+        if any(a != Facts() for a in alternatives):
+            self.variants = sorted(repr(a) for a in alternatives)
 
 
 # --------------------------------------------------------------------------- schema side
@@ -101,9 +115,16 @@ def _defs(schema: dict[str, Any]) -> dict[str, Any]:
 
 
 def _deref(node: dict[str, Any], defs: dict[str, Any]) -> dict[str, Any]:
+    """Resolve ``$ref``; sibling keywords narrow the target (``properties`` merge, not replace)."""
     while "$ref" in node:
         target = defs[node["$ref"].removeprefix("#/$defs/")]
-        node = {**target, **{k: v for k, v in node.items() if k != "$ref"}}
+        overlay = {k: v for k, v in node.items() if k != "$ref"}
+        merged = {**target, **overlay}
+        if "properties" in target and "properties" in overlay:
+            merged["properties"] = _merge(target["properties"], overlay["properties"])
+        if "required" in target and "required" in overlay:
+            merged["required"] = [*target["required"], *overlay["required"]]
+        node = merged
     return node
 
 
@@ -151,14 +172,15 @@ def _schema_facts(node: dict[str, Any], defs: dict[str, Any]) -> Facts:
     if "const" in node:  # allOf may merge an envelope enum with a narrowing const: intersect
         const = frozenset([node["const"]])
         facts.enum = const if facts.enum is None else facts.enum & const
-    if "pattern" in node and node["pattern"] not in IGNORED_PATTERNS:
+    if "pattern" in node:
         facts.patterns.add(node["pattern"])
-    facts.min_length = node.get("minLength", node.get("minItems"))
+    facts.min_length = node.get("minLength", node.get("minItems", node.get("minProperties")))
+    facts.max_length = node.get("maxLength", node.get("maxItems", node.get("maxProperties")))
     facts.ge = node.get("minimum")
     facts.le = node.get("maximum")
-    for member in node.get("anyOf", []):
-        sub = _schema_facts(member, defs)
-        facts.patterns |= sub.patterns
+    alternatives = [*node.get("anyOf", []), *node.get("oneOf", [])]
+    if alternatives:
+        facts.set_variants([_schema_facts(a, defs) for a in alternatives])
     if "items" in node:
         facts.items = _schema_facts(node["items"], defs)
     if facts.enum is not None and facts.patterns:
@@ -182,6 +204,8 @@ def _absorb(facts: Facts, meta: object) -> None:
         facts.patterns.add(pattern)
     if (min_length := getattr(meta, "min_length", None)) is not None:
         facts.min_length = min_length
+    if (max_length := getattr(meta, "max_length", None)) is not None:
+        facts.max_length = max_length
     if (ge := getattr(meta, "ge", None)) is not None:
         facts.ge = ge
     if (le := getattr(meta, "le", None)) is not None:
@@ -205,9 +229,7 @@ def _model_facts(tp: Any, metadata: list[Any] | tuple[Any, ...] = ()) -> Facts:
             if len(members) == 1:
                 tp = members[0]
                 continue
-            for member in members:
-                sub = _model_facts(member)
-                facts.patterns |= sub.patterns
+            facts.set_variants([_model_facts(m) for m in members])
             return facts
         break
     if origin is Literal:
@@ -257,6 +279,7 @@ def _differences(
             assert expected.items is not None
             assert actual.items is not None
             expected.items.patterns = actual.items.patterns = set()
+            expected.items.variants = actual.items.variants = None
         _drop_implied_min_length(expected)
         _drop_implied_min_length(actual)
         if actual != expected:
@@ -288,6 +311,18 @@ def _entry(def_name: str, path: tuple[str, ...] = ()) -> tuple[str, tuple[str, .
         ("IncidentBundle", lambda d: d["IncidentBundle"]["properties"]["chain"].pop("minItems")),
         ("Claim", lambda d: d["Claim"]["properties"]["confidence"].update(maximum=100)),
         ("Scenario", lambda d: d["Scenario"]["properties"].pop("atlas_version")),
+        ("Claim", lambda d: d["Claim"]["properties"]["statement"].update(maxLength=4000)),
+        (
+            "HuntQuery",
+            lambda d: d["HuntQuery"]["properties"]["query"]["oneOf"][1].pop("maxProperties"),
+        ),
+        ("AnalysisNote", lambda d: d["AnalysisNote"]["properties"]["claims"].pop("maxItems")),
+        (
+            "ocsf.SmbActivity.metadata",
+            lambda d: d["ocsf.SmbActivity"]["allOf"][1]["properties"].pop("metadata"),
+        ),
+        ("ocsf.IncidentFinding.metadata", lambda d: d["IncidentId"].update(pattern="^inc--.*$")),
+        ("ocsf.Metadata", lambda d: d["ocsf.Metadata"]["properties"].pop("event_code")),
     ],
     ids=lambda v: v if isinstance(v, str) else "",
 )
@@ -297,8 +332,10 @@ def test_drift_is_detected(schema: dict[str, Any], def_name: str, mutate: Any) -
     mutate(mutated["$defs"])
     if def_name == "ocsf.Event":  # SeverityId is used by every event; check one of them
         def_name = "ocsf.SmbActivity"
-    assert _differences(schema, _entry(def_name)) == []
-    assert _differences(mutated, _entry(def_name)) != []
+    name, overlay, _ = def_name.partition(".metadata")
+    entry = _entry(name, ("metadata",) if overlay else ())
+    assert _differences(schema, entry) == []
+    assert _differences(mutated, entry) != []
 
 
 def test_every_schema_object_has_a_mirror(schema: dict[str, Any]) -> None:
@@ -328,6 +365,10 @@ ALIASES: list[tuple[str, Any]] = [
     ("OriginLabel", primitives.OriginLabel),
     ("Tlp", primitives.Tlp),
     ("SeverityId", primitives.SeverityId),
+    ("SentinelSeverityId", primitives.SentinelSeverityId),
+    ("Timestamp", primitives.Timestamp),
+    ("SafeToken", primitives.SafeToken),
+    ("ModelId", primitives.ModelId),
     ("ForwardedSeverityId", primitives.ForwardedSeverityId),
     ("EntityType", model.EntityType),
     ("Criticality", model.Criticality),

@@ -318,6 +318,29 @@ fn schema_json_integrity_and_envelope_problems_are_reported() {
 }
 
 #[test]
+fn unknown_envelope_types_are_reported_not_guessed() {
+    let root = tmp("validate-envelope-type");
+    let mut message = example("incident-message.json");
+    message["type"] = "com.example.not-sentinel.v1".into();
+    let mut raw = example("raw-record.json");
+    raw.as_object_mut().unwrap().remove("type");
+    fs::write(root.join("envelopes.ndjson"), format!("{message}\n{raw}\n")).unwrap();
+    let report = validate(&[root]);
+    let found = lines(&report);
+    assert!(has(&report, "envelopes.ndjson:1: "), "{found:#?}");
+    assert!(has(&report, "envelopes.ndjson:2: "), "{found:#?}");
+    assert_eq!(
+        found
+            .iter()
+            .filter(|l| l.contains("unknown envelope type"))
+            .count(),
+        2,
+        "{found:#?}"
+    );
+    assert_eq!(report.skipped, 0, "an envelope file is not skipped");
+}
+
+#[test]
 fn hostile_text_is_escaped_in_output() {
     let root = tmp("validate-hostile");
     fs::write(

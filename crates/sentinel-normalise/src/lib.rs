@@ -8,10 +8,15 @@
 //! - [`Registry`] dispatches on (`sentinelsourcetype`, `winlog.event_id`) to a
 //!   [`Normaliser`]. An unknown source or event is [`DeadLetterKind::Unsupported`]; a record
 //!   that does not parse or lacks a field the mapping needs is [`DeadLetterKind::Malformed`].
-//!   Neither panics: the caller dead-letters the record with the error text as the reason.
+//!   A record over the registry's `max_record_bytes` (default 4 MiB) is
+//!   [`DeadLetterKind::Oversized`] and is not parsed. None of these panics: the caller
+//!   dead-letters the record with the error text as the reason.
 //! - Nothing is discarded (invariant 3): `raw_data` is the compact JSON of `data` with the
 //!   source key order, and `unmapped` holds every `winlog.event_data` field the mapping did
 //!   not consume (as `winlog.event_data.<name>`), plus `winlog.channel` and `winlog.record_id`.
+//!   A consumed value the mapping cannot represent (a lookup that falls back to Other, an
+//!   invalid IP address, a dropped hash) is kept there too. Such a value never becomes an
+//!   entity, and neither does an empty key.
 //!
 //! `scripts/synthetic/reference_scenario.py` is the executable specification; the golden test
 //! normalises its `raw.ndjson` and compares with its `events.ndjson`. Event content is hostile
@@ -28,8 +33,10 @@ use std::fmt;
 
 use sentinel_core::udm::OcsfEvent;
 
-pub use error::{DeadLetterKind, FieldPath, FieldProblem, Masked, NormaliseError};
-pub use raw::{CowStr, RawObject, RawRecordRef, compact_json};
+pub use error::{
+    DeadLetterKind, FieldPath, FieldProblem, JsonProblem, JsonProblemKind, NormaliseError,
+};
+pub use raw::{CowStr, IpField, RawObject, RawRecordRef, compact_json};
 pub use sysmon::{NetworkConnect, ProcessAccess, ProcessCreate, Sysmon1, Sysmon3, Sysmon10};
 pub use windows_security::{
     Logon, Security4624, Security5140, Security7045, ServiceInstalled, ShareAccess,
@@ -53,17 +60,55 @@ pub trait Normaliser: Send + Sync + fmt::Debug {
     fn normalise(&self, record: &WinlogRecord<'_, '_>) -> Result<OcsfEvent, NormaliseError>;
 }
 
-/// Normalisers by source type, then event ID.
-#[derive(Debug, Default)]
+/// Normalisers by source type, then event ID, and the largest record they will parse.
+#[derive(Debug)]
 pub struct Registry {
     by_source: HashMap<&'static str, HashMap<u32, Box<dyn Normaliser>>>,
+    max_record_bytes: usize,
+}
+
+impl Default for Registry {
+    fn default() -> Self {
+        Self {
+            by_source: HashMap::new(),
+            max_record_bytes: Self::DEFAULT_MAX_RECORD_BYTES,
+        }
+    }
 }
 
 impl Registry {
+    /// The default `max_record_bytes`: 4 MiB, room for a 1 MB command line several times over.
+    pub const DEFAULT_MAX_RECORD_BYTES: usize = 4 << 20;
+
     /// An empty registry.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Set the largest record (bytes of the whole `CloudEvent`; of `data` for
+    /// [`Registry::normalise`]) to parse. Larger records are [`NormaliseError::TooLarge`],
+    /// checked before any parsing.
+    #[must_use]
+    pub fn with_max_record_bytes(mut self, max: usize) -> Self {
+        self.max_record_bytes = max;
+        self
+    }
+
+    /// The largest record this registry parses.
+    #[must_use]
+    pub fn max_record_bytes(&self) -> usize {
+        self.max_record_bytes
+    }
+
+    fn check_size(&self, len: usize) -> Result<(), NormaliseError> {
+        if len > self.max_record_bytes {
+            return Err(NormaliseError::TooLarge {
+                len,
+                max: self.max_record_bytes,
+            });
+        }
+        Ok(())
     }
 
     /// The reference mappings: Sysmon 1, 3, 10 and Windows Security 4624, 5140, 7045.
@@ -114,25 +159,21 @@ impl Registry {
 
     /// Normalise one structured-mode `CloudEvents` event (an NDJSON line or a UTF-8 AMQP body).
     pub fn normalise_str(&self, text: &str) -> Result<OcsfEvent, NormaliseError> {
+        self.check_size(text.len())?;
         let record = RawRecordRef::parse(text)?;
         self.normalise(&record)
     }
 
     /// Normalise an AMQP body. Invalid UTF-8 is malformed.
     pub fn normalise_slice(&self, body: &[u8]) -> Result<OcsfEvent, NormaliseError> {
-        let record: RawRecordRef<'_> =
-            serde_json::from_slice(body).map_err(NormaliseError::Envelope)?;
-        // Same post-parse checks as `RawRecordRef::parse`.
-        for (field, value) in [("source", &record.source), ("subject", &record.subject)] {
-            if value.is_empty() {
-                return Err(NormaliseError::EmptyEnvelopeField { field });
-            }
-        }
+        self.check_size(body.len())?;
+        let record = RawRecordRef::parse_slice(body)?;
         self.normalise(&record)
     }
 
-    /// Normalise a parsed record.
+    /// Normalise a parsed record. Its `data` must be within `max_record_bytes`.
     pub fn normalise(&self, record: &RawRecordRef<'_>) -> Result<OcsfEvent, NormaliseError> {
+        self.check_size(record.data.get().len())?;
         let source_type = &record.sentinelsourcetype;
         let Some(events) = self.by_source.get(source_type.as_str()) else {
             return Err(NormaliseError::UnsupportedSource {

@@ -184,13 +184,9 @@ mod tests {
         let bundle: IncidentBundle = serde_json::from_str(BUNDLE).unwrap();
         for finding in &bundle.findings {
             let info = &finding.finding_info;
-            let analytic = info.analytic.as_ref().unwrap();
+            let analytic = &info.analytic;
             let version: u32 = analytic.version.as_deref().unwrap().parse().unwrap();
-            let events: Vec<EventId> = info
-                .related_events()
-                .iter()
-                .map(|r| r.uid.clone())
-                .collect();
+            let events: Vec<EventId> = info.related_events.iter().map(|r| r.uid.clone()).collect();
             assert_eq!(
                 finding_id(&analytic.uid, version, &events),
                 finding.uid().clone()
@@ -215,7 +211,7 @@ mod tests {
         assert_eq!(scenario_id(&scenario.name), scenario.id);
         let note: AnalysisNote = serde_json::from_str(ANALYSIS).unwrap();
         assert_eq!(
-            analysis_id(&note.incident_ref, &note.analyst.name, 1),
+            analysis_id(&note.incident_ref, note.analyst.name.as_str(), 1),
             note.id
         );
     }

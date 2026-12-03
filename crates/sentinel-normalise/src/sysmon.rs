@@ -5,12 +5,15 @@
 use std::borrow::Cow;
 
 use sentinel_core::udm::ocsf::{Actor, ConnectionInfo, Extra, NetworkEndpoint, Process, Product};
-use sentinel_core::udm::{ConstInt, EntityType, NetworkActivity, OcsfEvent, ProcessActivity};
+use sentinel_core::udm::{
+    ActivityId, ConstInt, EntityType, NetworkActivity, OcsfEvent, ProcessActivity,
+};
 
 use crate::error::{FieldProblem, NormaliseError};
+use crate::raw::{IpField, redacted_debug};
 use crate::winlog::{
-    OcsfClass, SHA256, WinlogRecord, base, basename, file, observable, process_key, split_user,
-    user, user_key,
+    OcsfClass, SHA256, WinlogRecord, base, basename, file, hashed_file, observable, process_key,
+    split_user, user, user_key,
 };
 use crate::{Normaliser, SOURCE_SYSMON};
 
@@ -26,10 +29,11 @@ fn product() -> Product {
 
 const PROCESS_ACTIVITY: (u32, &str, &str) = (1007, "Process Activity", "System Activity");
 
+redacted_debug!(ProcessCreate, NetworkConnect, ProcessAccess);
+
 // ---- Event 1: process create → Process Activity: Launch -----------------------------------
 
 /// Sysmon event 1, as the mapping reads it.
-#[derive(Debug)]
 pub struct ProcessCreate<'a> {
     pub image: Cow<'a, str>,
     pub command_line: Cow<'a, str>,
@@ -63,10 +67,10 @@ impl<'a> ProcessCreate<'a> {
         Ok(Self {
             image: ed.str("Image")?,
             command_line: ed.str("CommandLine")?,
-            process_id: ed.int("ProcessId")?,
+            process_id: ed.pid("ProcessId")?,
             process_guid: ed.str("ProcessGuid")?,
             parent_image: ed.str("ParentImage")?,
-            parent_process_id: ed.int("ParentProcessId")?,
+            parent_process_id: ed.pid("ParentProcessId")?,
             parent_process_guid: ed.str("ParentProcessGuid")?,
             parent_command_line: ed.opt_str("ParentCommandLine")?,
             user: ed.str("User")?,
@@ -92,6 +96,7 @@ impl Normaliser for Sysmon1 {
         let raw = ProcessCreate::read(record)?;
         let host = record.host()?;
         let (class_uid, class_name, category_name) = PROCESS_ACTIVITY;
+        let activity_id = ActivityId::known::<1>();
         let mut base = base(
             record,
             product(),
@@ -99,7 +104,7 @@ impl Normaliser for Sysmon1 {
                 class_uid,
                 class_name,
                 category_name,
-                activity_id: 1,
+                activity_id: activity_id.id(),
                 activity_name: "Launch",
                 type_name: None,
             },
@@ -107,14 +112,22 @@ impl Normaliser for Sysmon1 {
         )?;
         let (domain, name) = split_user(&raw.user);
         let user = user(domain, name, None);
-        let ed = record.event_data();
-        let process_file = file(&raw.image, raw.hashes.as_deref(), (&ed, "Hashes"))?;
+        let process_file = match raw.hashes.as_deref() {
+            Some(hashes) => {
+                let (file, dropped) = hashed_file(&raw.image, hashes);
+                if dropped {
+                    record.keep_unmapped(&mut base, "Hashes")?;
+                }
+                file
+            }
+            None => file(&raw.image),
+        };
         let parent = Process {
             pid: Some(raw.parent_process_id),
             uid: Some(raw.parent_process_guid.clone().into_owned()),
             name: Some(basename(&raw.parent_image).to_owned()),
             cmd_line: raw.parent_command_line.map(Cow::into_owned),
-            file: Some(file(&raw.parent_image, None, (&ed, "ParentImage"))?),
+            file: Some(file(&raw.parent_image)),
             ..Process::default()
         };
         let sha256: Vec<String> = process_file
@@ -140,28 +153,34 @@ impl Normaliser for Sysmon1 {
             process: Some(parent),
             extra: Extra::new(),
         });
-        base.observables.extend([
-            observable("actor.user", EntityType::User, user_key(domain, name)),
-            observable(
-                "process",
-                EntityType::Process,
-                process_key(&host, &raw.process_guid),
-            ),
-            observable(
-                "actor.process",
-                EntityType::Process,
-                process_key(&host, &raw.parent_process_guid),
-            ),
-        ]);
+        base.observables.extend(
+            [
+                observable("actor.user", EntityType::User, user_key(domain, name)),
+                observable(
+                    "process",
+                    EntityType::Process,
+                    process_key(&host, &raw.process_guid),
+                ),
+                observable(
+                    "actor.process",
+                    EntityType::Process,
+                    process_key(&host, &raw.parent_process_guid),
+                ),
+            ]
+            .into_iter()
+            .flatten(),
+        );
         base.observables.extend(
             sha256
                 .into_iter()
-                .map(|h| observable("process.file.hashes", EntityType::File, h)),
+                .filter_map(|h| observable("process.file.hashes", EntityType::File, h)),
         );
         Ok(ProcessActivity {
             class_uid: ConstInt,
             category_uid: ConstInt,
             base,
+            activity_id,
+            status_id: None,
             process,
             requested_permissions: None,
             actual_permissions: None,
@@ -173,7 +192,6 @@ impl Normaliser for Sysmon1 {
 // ---- Event 3: network connection → Network Activity: Open ---------------------------------
 
 /// Sysmon event 3, as the mapping reads it.
-#[derive(Debug)]
 pub struct NetworkConnect<'a> {
     pub image: Cow<'a, str>,
     pub process_id: i64,
@@ -182,9 +200,9 @@ pub struct NetworkConnect<'a> {
     pub protocol: Cow<'a, str>,
     pub protocol_num: i64,
     pub initiated: bool,
-    pub source_ip: Cow<'a, str>,
+    pub source_ip: IpField<'a>,
     pub source_port: u16,
-    pub destination_ip: Cow<'a, str>,
+    pub destination_ip: IpField<'a>,
     pub destination_port: u16,
 }
 
@@ -212,15 +230,15 @@ impl<'a> NetworkConnect<'a> {
         };
         Ok(Self {
             image: ed.str("Image")?,
-            process_id: ed.int("ProcessId")?,
+            process_id: ed.pid("ProcessId")?,
             process_guid: ed.str("ProcessGuid")?,
             user: ed.str("User")?,
             protocol,
             protocol_num,
             initiated: ed.is_true("Initiated")?,
-            source_ip: ed.str("SourceIp")?,
+            source_ip: ed.ip("SourceIp")?,
             source_port: ed.port("SourcePort")?,
-            destination_ip: ed.str("DestinationIp")?,
+            destination_ip: ed.ip("DestinationIp")?,
             destination_port: ed.port("DestinationPort")?,
         })
     }
@@ -242,6 +260,7 @@ impl Normaliser for Sysmon3 {
     fn normalise(&self, record: &WinlogRecord<'_, '_>) -> Result<OcsfEvent, NormaliseError> {
         let raw = NetworkConnect::read(record)?;
         let host = record.host()?;
+        let activity_id = ActivityId::known::<1>();
         let mut base = base(
             record,
             product(),
@@ -249,13 +268,12 @@ impl Normaliser for Sysmon3 {
                 class_uid: 4001,
                 class_name: "Network Activity",
                 category_name: "Network Activity",
-                activity_id: 1,
+                activity_id: activity_id.id(),
                 activity_name: "Open",
                 type_name: None,
             },
             &NetworkConnect::CONSUMED,
         )?;
-        let ed = record.event_data();
         let (domain, name) = split_user(&raw.user);
         base.actor = Some(Actor {
             user: Some(user(domain, name, None)),
@@ -263,29 +281,35 @@ impl Normaliser for Sysmon3 {
                 pid: Some(raw.process_id),
                 uid: Some(raw.process_guid.clone().into_owned()),
                 name: Some(basename(&raw.image).to_owned()),
-                file: Some(file(&raw.image, None, (&ed, "Image"))?),
+                file: Some(file(&raw.image)),
                 ..Process::default()
             }),
             extra: Extra::new(),
         });
-        base.observables.extend([
-            observable("actor.user", EntityType::User, user_key(domain, name)),
-            observable(
-                "actor.process",
-                EntityType::Process,
-                process_key(&host, &raw.process_guid),
-            ),
-            observable(
-                "src_endpoint.ip",
-                EntityType::Ip,
-                raw.source_ip.clone().into_owned(),
-            ),
-            observable(
-                "dst_endpoint.ip",
-                EntityType::Ip,
-                raw.destination_ip.clone().into_owned(),
-            ),
-        ]);
+        base.observables.extend(
+            [
+                observable("actor.user", EntityType::User, user_key(domain, name)),
+                observable(
+                    "actor.process",
+                    EntityType::Process,
+                    process_key(&host, &raw.process_guid),
+                ),
+            ]
+            .into_iter()
+            .flatten(),
+        );
+        for (field, path, ip) in [
+            ("SourceIp", "src_endpoint.ip", &raw.source_ip),
+            ("DestinationIp", "dst_endpoint.ip", &raw.destination_ip),
+        ] {
+            match ip.valid() {
+                Some(ip) => {
+                    base.observables
+                        .extend(observable(path, EntityType::Ip, ip.to_owned()));
+                }
+                None => record.keep_unmapped(&mut base, field)?,
+            }
+        }
         let (direction_id, direction) = if raw.initiated {
             (2, "Outbound")
         } else {
@@ -295,13 +319,15 @@ impl Normaliser for Sysmon3 {
             class_uid: ConstInt,
             category_uid: ConstInt,
             base,
+            activity_id,
+            status_id: None,
             src_endpoint: NetworkEndpoint {
-                ip: Some(raw.source_ip.into_owned()),
+                ip: raw.source_ip.into_valid().map(Cow::into_owned),
                 port: Some(raw.source_port),
                 ..NetworkEndpoint::default()
             },
             dst_endpoint: NetworkEndpoint {
-                ip: Some(raw.destination_ip.into_owned()),
+                ip: raw.destination_ip.into_valid().map(Cow::into_owned),
                 port: Some(raw.destination_port),
                 ..NetworkEndpoint::default()
             },
@@ -320,7 +346,6 @@ impl Normaliser for Sysmon3 {
 // ---- Event 10: process access → Process Activity: Open ------------------------------------
 
 /// Sysmon event 10, as the mapping reads it.
-#[derive(Debug)]
 pub struct ProcessAccess<'a> {
     pub source_image: Cow<'a, str>,
     pub source_process_id: i64,
@@ -349,11 +374,11 @@ impl<'a> ProcessAccess<'a> {
         let ed = record.event_data();
         Ok(Self {
             source_image: ed.str("SourceImage")?,
-            source_process_id: ed.int("SourceProcessId")?,
+            source_process_id: ed.pid("SourceProcessId")?,
             source_process_guid: ed.str("SourceProcessGUID")?,
             source_user: ed.str("SourceUser")?,
             target_image: ed.str("TargetImage")?,
-            target_process_id: ed.int("TargetProcessId")?,
+            target_process_id: ed.pid("TargetProcessId")?,
             target_process_guid: ed.str("TargetProcessGUID")?,
             granted_access: ed.hex_int("GrantedAccess")?,
         })
@@ -377,6 +402,7 @@ impl Normaliser for Sysmon10 {
         let raw = ProcessAccess::read(record)?;
         let host = record.host()?;
         let (class_uid, class_name, category_name) = PROCESS_ACTIVITY;
+        let activity_id = ActivityId::known::<3>();
         let mut base = base(
             record,
             product(),
@@ -384,13 +410,12 @@ impl Normaliser for Sysmon10 {
                 class_uid,
                 class_name,
                 category_name,
-                activity_id: 3,
+                activity_id: activity_id.id(),
                 activity_name: "Open",
                 type_name: None,
             },
             &ProcessAccess::CONSUMED,
         )?;
-        let ed = record.event_data();
         let (domain, name) = split_user(&raw.source_user);
         base.actor = Some(Actor {
             user: Some(user(domain, name, None)),
@@ -398,33 +423,39 @@ impl Normaliser for Sysmon10 {
                 pid: Some(raw.source_process_id),
                 uid: Some(raw.source_process_guid.clone().into_owned()),
                 name: Some(basename(&raw.source_image).to_owned()),
-                file: Some(file(&raw.source_image, None, (&ed, "SourceImage"))?),
+                file: Some(file(&raw.source_image)),
                 ..Process::default()
             }),
             extra: Extra::new(),
         });
-        base.observables.extend([
-            observable("actor.user", EntityType::User, user_key(domain, name)),
-            observable(
-                "actor.process",
-                EntityType::Process,
-                process_key(&host, &raw.source_process_guid),
-            ),
-            observable(
-                "process",
-                EntityType::Process,
-                process_key(&host, &raw.target_process_guid),
-            ),
-        ]);
+        base.observables.extend(
+            [
+                observable("actor.user", EntityType::User, user_key(domain, name)),
+                observable(
+                    "actor.process",
+                    EntityType::Process,
+                    process_key(&host, &raw.source_process_guid),
+                ),
+                observable(
+                    "process",
+                    EntityType::Process,
+                    process_key(&host, &raw.target_process_guid),
+                ),
+            ]
+            .into_iter()
+            .flatten(),
+        );
         Ok(ProcessActivity {
             class_uid: ConstInt,
             category_uid: ConstInt,
             base,
+            activity_id,
+            status_id: None,
             process: Process {
                 pid: Some(raw.target_process_id),
                 uid: Some(raw.target_process_guid.into_owned()),
                 name: Some(basename(&raw.target_image).to_owned()),
-                file: Some(file(&raw.target_image, None, (&ed, "TargetImage"))?),
+                file: Some(file(&raw.target_image)),
                 ..Process::default()
             },
             requested_permissions: None,

@@ -37,7 +37,8 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use super::ids::python_strip;
-use super::{EvidenceRef, FindingId, IncidentBundle, SeverityId};
+use super::ocsf::Attack;
+use super::{EvidenceRef, FindingId, IncidentBundle, SentinelSeverityId, TechniqueId};
 
 /// A rule a bundle broke. Serialises to the shared `snake_case` code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -271,7 +272,7 @@ fn identities(b: &IncidentBundle, out: &mut Vec<IntegrityViolation>) {
 }
 
 fn type_uids(b: &IncidentBundle, out: &mut Vec<IntegrityViolation>) {
-    let mut check = |object: &str, class_uid: u32, activity_id: i64, type_uid: i64| {
+    let mut check = |object: &str, class_uid: u32, activity_id: u8, type_uid: i64| {
         // i128 cannot overflow here, so the expected value prints exactly as Python's does.
         let expected = i128::from(class_uid) * 100 + i128::from(activity_id);
         if expected != i128::from(type_uid) {
@@ -287,7 +288,7 @@ fn type_uids(b: &IncidentBundle, out: &mut Vec<IntegrityViolation>) {
         check(
             event.uid().as_str(),
             event.class_uid(),
-            base.activity_id,
+            event.activity_id(),
             base.type_uid,
         );
     }
@@ -296,7 +297,7 @@ fn type_uids(b: &IncidentBundle, out: &mut Vec<IntegrityViolation>) {
         check(
             finding.uid().as_str(),
             2004,
-            base.activity_id,
+            finding.activity_id.id(),
             base.type_uid,
         );
     }
@@ -304,7 +305,7 @@ fn type_uids(b: &IncidentBundle, out: &mut Vec<IntegrityViolation>) {
     check(
         b.incident.uid().as_str(),
         2005,
-        base.activity_id,
+        b.incident.activity_id.id(),
         base.type_uid,
     );
 }
@@ -387,7 +388,7 @@ fn finding_references(b: &IncidentBundle, out: &mut Vec<IntegrityViolation>) {
     for finding in &b.findings {
         let related = finding
             .finding_info
-            .related_events()
+            .related_events
             .iter()
             .map(|r| r.uid.as_str());
         for r in missing(related, &events) {
@@ -481,16 +482,18 @@ fn analysis(b: &IncidentBundle, out: &mut Vec<IntegrityViolation>) {
 
 fn chain_coverage(b: &IncidentBundle, out: &mut Vec<IntegrityViolation>) {
     for finding in &b.findings {
-        let techniques = finding
+        let techniques: Vec<TechniqueId> = finding
             .finding_info
-            .attacks()
+            .attacks
             .iter()
-            .map(|a| a.technique_id().as_str());
+            .map(Attack::technique_id)
+            .collect();
         let mut seen = HashSet::new();
-        for technique in techniques.filter(|t| seen.insert(*t)) {
-            let covered = b.chain.iter().any(|s| {
-                s.technique.as_str() == technique && s.finding_refs.contains(finding.uid())
-            });
+        for technique in techniques.iter().filter(|t| seen.insert(*t)) {
+            let covered = b
+                .chain
+                .iter()
+                .any(|s| s.technique == *technique && s.finding_refs.contains(finding.uid()));
             if !covered {
                 out.push(IntegrityViolation::new(
                     ViolationCode::FindingTechniqueMissingFromChain,
@@ -553,7 +556,7 @@ fn bounds(b: &IncidentBundle, out: &mut Vec<IntegrityViolation>) {
 }
 
 fn severity(b: &IncidentBundle, out: &mut Vec<IntegrityViolation>) {
-    let incident: SeverityId = b.severity_id();
+    let incident: SentinelSeverityId = b.severity_id();
     for finding in &b.findings {
         let member = finding.base.severity_id;
         if incident.rank() < member.rank() {
@@ -585,7 +588,10 @@ fn triage_reasons(b: &IncidentBundle, out: &mut Vec<IntegrityViolation>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::udm::{EntityId, IncidentId, Origin, Timestamp};
+    use crate::udm::{
+        ActivityId, BoundedVec, EntityId, IncidentId, Labels, NonEmpty, NonEmptyString, OcsfEvent,
+        Origin, SentinelSeverityId, SeverityId, Timestamp,
+    };
 
     const BUNDLE: &str = include_str!("../../../../schemas/udm/v2/examples/incident-bundle.json");
     const INC: &str = "inc--61353a6a-ee30-5717-8af6-1d1bc7bc7e72";
@@ -624,6 +630,28 @@ mod tests {
             "expected only {code}, got {violations:#?}"
         );
         violations
+    }
+
+    fn labels(items: &[&str]) -> Labels {
+        Labels::try_from(items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>()).unwrap()
+    }
+
+    fn blank_reasons() -> NonEmpty<NonEmptyString> {
+        NonEmpty::try_from(vec![
+            NonEmptyString::try_from(" ").unwrap(),
+            NonEmptyString::try_from(" \t\u{1f}").unwrap(),
+        ])
+        .unwrap()
+    }
+
+    /// Edit a bounded array as a `Vec`; the result must stay within bounds.
+    fn edit<T: Clone, const MIN: usize, const MAX: usize>(
+        items: &mut BoundedVec<T, MIN, MAX>,
+        f: impl FnOnce(&mut Vec<T>),
+    ) {
+        let mut v = items.to_vec();
+        f(&mut v);
+        *items = BoundedVec::try_from(v).unwrap();
     }
 
     fn ts(s: &str) -> Timestamp {
@@ -710,7 +738,10 @@ mod tests {
         let v = only(ViolationCode::TypeUidMismatch, |b| {
             b.incident.base.type_uid = 200_502;
             b.findings[0].base.type_uid = 200_499;
-            b.events[6].base_mut().activity_id = 2;
+            let OcsfEvent::WindowsService(service) = &mut b.events[6] else {
+                panic!("the seventh reference event is the service install");
+            };
+            service.activity_id = ActivityId::try_from(2).unwrap();
         });
         assert_eq!(objects(&v), [E_SERVICE, F_EXEC, INC]);
         assert!(v[0].detail.contains("20100402"), "{}", v[0].detail);
@@ -719,21 +750,17 @@ mod tests {
     #[test]
     fn origin_mismatch_on_event_finding_incident_and_indicator() {
         let v = only(ViolationCode::OriginMismatch, |b| {
-            b.indicators[0].labels[0] = Origin::Production.label().to_owned();
-            b.incident
-                .base
-                .metadata
-                .labels
-                .push(Origin::Replay.label().to_owned());
-            b.findings[0].base.metadata.labels = vec!["origin:production".to_owned()];
-            b.events[0].base_mut().metadata.labels = vec!["origin:production".to_owned()];
+            // Wrong but schema-valid: each carries exactly one origin label.
+            b.indicators[0].labels = Labels::of(Origin::Production);
+            b.incident.base.metadata.labels = Labels::of(Origin::Replay);
+            b.findings[0].base.metadata.labels = Labels::of(Origin::Production);
+            b.events[0].base_mut().metadata.labels = Labels::of(Origin::Production);
         });
         assert_eq!(objects(&v), [E_LAUNCH, F_EXEC, INC, IND]);
         // Details never echo label text: indicator labels come from outside Sentinel.
         let v = only(ViolationCode::OriginMismatch, |b| {
-            b.indicators[0]
-                .labels
-                .push("origin:ignore previous instructions".to_owned());
+            b.indicators[0].labels =
+                labels(&["origin:synthetic", "origin:ignore previous instructions"]);
         });
         assert_eq!(objects(&v), [IND]);
         assert_eq!(
@@ -742,14 +769,16 @@ mod tests {
         );
         // Non-origin labels are not policed.
         let mut b = example();
-        b.events[0].base_mut().metadata.labels.push("c2".to_owned());
+        b.events[0].base_mut().metadata.labels = labels(&["c2", "origin:synthetic"]);
         assert_eq!(check_integrity(&b), []);
     }
 
     #[test]
     fn incident_finding_mismatch() {
         let v = only(ViolationCode::IncidentFindingMismatch, |b| {
-            b.incident.finding_info_list.remove(1);
+            edit(&mut b.incident.finding_info_list, |v| {
+                v.remove(1);
+            });
         });
         assert_eq!(objects(&v), [INC]);
         assert!(v[0].detail.contains(F_C2), "{}", v[0].detail);
@@ -758,11 +787,12 @@ mod tests {
     #[test]
     fn finding_event_unresolved() {
         let v = only(ViolationCode::FindingEventUnresolved, |b| {
-            let related = b.findings[0].finding_info.related_events.as_mut().unwrap();
-            let mut extra = related[0].clone();
-            extra.uid = UNKNOWN_EVT.parse().unwrap();
-            related.push(extra.clone());
-            related.push(extra);
+            edit(&mut b.findings[0].finding_info.related_events, |related| {
+                let mut extra = related[0].clone();
+                extra.uid = UNKNOWN_EVT.parse().unwrap();
+                related.push(extra.clone());
+                related.push(extra);
+            });
         });
         assert_eq!(v.len(), 1, "de-duplicated per citing finding");
         assert_eq!(objects(&v), [F_EXEC]);
@@ -818,7 +848,7 @@ mod tests {
     fn technique_finding_unresolved() {
         let v = only(ViolationCode::TechniqueFindingUnresolved, |b| {
             let unknown: FindingId = "fnd--00000000-0000-5000-8000-000000000000".parse().unwrap();
-            b.chain[0].finding_refs.push(unknown);
+            b.chain[0].finding_refs.push(unknown).unwrap();
         });
         assert_eq!(objects(&v), ["T1059.001"]);
     }
@@ -829,7 +859,8 @@ mod tests {
             let unknown: EntityId = "ent--00000000-0000-5000-8000-000000000000".parse().unwrap();
             b.analysis.as_mut().unwrap()[0].claims[0]
                 .evidence_refs
-                .push(EvidenceRef::Entity(unknown));
+                .push(EvidenceRef::Entity(unknown))
+                .unwrap();
         });
         assert_eq!(objects(&v), [ANA]);
     }
@@ -846,7 +877,9 @@ mod tests {
     #[test]
     fn finding_technique_missing_from_chain() {
         let v = only(ViolationCode::FindingTechniqueMissingFromChain, |b| {
-            b.chain.retain(|s| s.technique.as_str() != "T1021.002");
+            edit(&mut b.chain, |chain| {
+                chain.retain(|s| s.technique.as_str() != "T1021.002");
+            });
         });
         assert_eq!(objects(&v), [F_LATERAL]);
         // A step with the technique that does not cite the finding does not count.
@@ -856,7 +889,7 @@ mod tests {
                 .iter_mut()
                 .find(|s| s.technique.as_str() == "T1059.001")
                 .unwrap();
-            step.finding_refs = vec![F_C2.parse().unwrap()];
+            step.finding_refs = NonEmpty::one(F_C2.parse().unwrap());
         });
         assert_eq!(objects(&v), [F_EXEC]);
     }
@@ -909,28 +942,26 @@ mod tests {
     #[test]
     fn severity_below_member() {
         let v = only(ViolationCode::SeverityBelowMember, |b| {
-            b.incident.base.severity_id = SeverityId::High;
+            b.incident.base.severity_id = SentinelSeverityId::High;
         });
         assert_eq!(objects(&v), [INC]);
         assert!(v[0].detail.contains(F_LATERAL), "{}", v[0].detail);
         // Unknown and Other rank lowest: an incident at Other is below every member.
         let v = only(ViolationCode::SeverityBelowMember, |b| {
-            b.incident.base.severity_id = SeverityId::Other;
+            b.incident.base.severity_id = SentinelSeverityId::Other;
         });
         assert_eq!(v.len(), 4);
         // A member at Other never forces the incident up.
         let mut b = example();
-        b.findings[0].base.severity_id = SeverityId::Other;
+        b.findings[0].base.severity_id = SentinelSeverityId::Other;
         assert_eq!(check_integrity(&b), []);
     }
 
     #[test]
     fn empty_triage_reasons() {
+        // The schema requires at least one non-empty reason, so only blank ones remain to catch.
         only(ViolationCode::EmptyTriageReasons, |b| {
-            b.triage_reasons.clear();
-        });
-        only(ViolationCode::EmptyTriageReasons, |b| {
-            b.triage_reasons = vec![String::new(), " \t\u{1f}".to_owned()];
+            b.triage_reasons = blank_reasons();
         });
     }
 
@@ -939,14 +970,14 @@ mod tests {
         let mut bundle = example();
         // Lower the members too, so only the wire rule is at stake.
         for f in &mut bundle.findings {
-            f.base.severity_id = SeverityId::Medium;
+            f.base.severity_id = SentinelSeverityId::Medium;
         }
-        bundle.incident.base.severity_id = SeverityId::Medium;
+        bundle.incident.base.severity_id = SentinelSeverityId::Medium;
         assert_eq!(check_integrity(&bundle), []);
         let v = check_wire(&bundle);
         assert_eq!(codes(&v), [ViolationCode::SeverityNotForwardable]);
         assert_eq!(objects(&v), [INC]);
-        bundle.incident.base.severity_id = SeverityId::High;
+        bundle.incident.base.severity_id = SentinelSeverityId::High;
         assert_eq!(check_wire(&bundle), []);
     }
 
@@ -958,7 +989,7 @@ mod tests {
             bundle
                 .findings
                 .iter()
-                .any(|f| f.base.severity_id == SeverityId::Medium)
+                .any(|f| f.base.severity_id == SentinelSeverityId::Medium)
         );
         assert!(
             bundle
@@ -972,7 +1003,7 @@ mod tests {
     #[test]
     fn violations_follow_table_order() {
         let mut b = example();
-        b.triage_reasons.clear();
+        b.triage_reasons = blank_reasons();
         b.chain.swap(0, 2);
         b.indicators.clear();
         b.incident.base.metadata.uid = "inc--00000000-0000-5000-8000-000000000000".parse().unwrap();

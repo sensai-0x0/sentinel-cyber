@@ -17,7 +17,7 @@ use lapin::{
     types::{AMQPValue, FieldTable},
 };
 
-use sentinel_core::udm::{SeverityId, SourceType};
+use sentinel_core::udm::{SentinelSeverityId, SourceType};
 
 /// Dedicated vhost. Never share OpenCTI's own vhost.
 pub const VHOST: &str = "sentinel";
@@ -115,31 +115,33 @@ pub fn raw_routing_key(source_type: &SourceType) -> String {
 /// Routing key `incident.<severity>` on both incident stages. `None` means the incident must
 /// not be published (rules/rust.md). Medium is routed so agents can escalate it; only High and
 /// Critical are bound to the OpenCTI queue on [`ANALYSED`].
+///
+/// Takes a [`SentinelSeverityId`]: incidents cannot be Fatal, so every severity that ranks
+/// High or above has a key.
 #[must_use]
-pub fn routing_key(severity: SeverityId) -> Option<&'static str> {
+pub fn routing_key(severity: SentinelSeverityId) -> Option<&'static str> {
     match severity {
-        SeverityId::Critical => Some(ROUTING_KEY_CRITICAL),
-        SeverityId::High => Some(ROUTING_KEY_HIGH),
-        SeverityId::Medium => Some(ROUTING_KEY_MEDIUM),
-        SeverityId::Unknown
-        | SeverityId::Informational
-        | SeverityId::Low
-        | SeverityId::Fatal
-        | SeverityId::Other => None,
+        SentinelSeverityId::Critical => Some(ROUTING_KEY_CRITICAL),
+        SentinelSeverityId::High => Some(ROUTING_KEY_HIGH),
+        SentinelSeverityId::Medium => Some(ROUTING_KEY_MEDIUM),
+        SentinelSeverityId::Unknown
+        | SentinelSeverityId::Informational
+        | SentinelSeverityId::Low
+        | SentinelSeverityId::Other => None,
     }
 }
 
 /// Routing key on [`INCIDENTS`] for an incident's severity. Medium is published so agents
 /// can escalate; `None` means the incident must not be published.
 #[must_use]
-pub fn incidents_routing_key(severity: SeverityId) -> Option<&'static str> {
+pub fn incidents_routing_key(severity: SentinelSeverityId) -> Option<&'static str> {
     routing_key(severity)
 }
 
 /// Routing key on [`ANALYSED`] for an incident's (possibly raised) severity. Only High and
 /// Critical reach the OpenCTI queue; `None` means the incident must not be published.
 #[must_use]
-pub fn analysed_routing_key(severity: SeverityId) -> Option<&'static str> {
+pub fn analysed_routing_key(severity: SentinelSeverityId) -> Option<&'static str> {
     routing_key(severity)
 }
 
@@ -335,15 +337,15 @@ mod tests {
     #[test]
     fn incident_routing_keys_by_severity() {
         let expected = [
-            (SeverityId::Unknown, None),
-            (SeverityId::Informational, None),
-            (SeverityId::Low, None),
-            (SeverityId::Medium, Some(ROUTING_KEY_MEDIUM)),
-            (SeverityId::High, Some(ROUTING_KEY_HIGH)),
-            (SeverityId::Critical, Some(ROUTING_KEY_CRITICAL)),
-            (SeverityId::Fatal, None),
-            (SeverityId::Other, None),
+            (SentinelSeverityId::Unknown, None),
+            (SentinelSeverityId::Informational, None),
+            (SentinelSeverityId::Low, None),
+            (SentinelSeverityId::Medium, Some(ROUTING_KEY_MEDIUM)),
+            (SentinelSeverityId::High, Some(ROUTING_KEY_HIGH)),
+            (SentinelSeverityId::Critical, Some(ROUTING_KEY_CRITICAL)),
+            (SentinelSeverityId::Other, None),
         ];
+        assert_eq!(expected.len(), SentinelSeverityId::ALL.len());
         for (severity, key) in expected {
             assert_eq!(routing_key(severity), key, "{severity}");
             assert_eq!(incidents_routing_key(severity), key, "{severity}");
@@ -354,9 +356,31 @@ mod tests {
     #[test]
     fn only_forwarded_severities_reach_the_opencti_queue() {
         let bindings = ANALYSED.queues[0].bindings;
-        for severity in SeverityId::ALL {
+        for severity in SentinelSeverityId::ALL {
             let routed = analysed_routing_key(severity).is_some_and(|k| bindings.contains(&k));
             assert_eq!(routed, severity.is_forwarded(), "{severity}");
+        }
+    }
+
+    /// Invariant 1: no severity Sentinel can assign ranks High or above yet is unroutable or
+    /// unforwardable (the Fatal gap: OCSF Fatal outranks Critical but is not forwarded, so it
+    /// is not a Sentinel severity).
+    #[test]
+    fn every_severity_ranked_high_or_above_is_routed_and_forwardable() {
+        let high = SentinelSeverityId::High.rank();
+        let bindings = ANALYSED.queues[0].bindings;
+        for severity in SentinelSeverityId::ALL
+            .into_iter()
+            .filter(|s| s.rank() >= high)
+        {
+            let incidents = incidents_routing_key(severity);
+            let analysed = analysed_routing_key(severity);
+            assert!(incidents.is_some(), "{severity} has no incidents key");
+            assert!(
+                analysed.is_some_and(|k| bindings.contains(&k)),
+                "{severity} does not reach the OpenCTI queue"
+            );
+            assert!(severity.is_forwarded(), "{severity} is not forwardable");
         }
     }
 

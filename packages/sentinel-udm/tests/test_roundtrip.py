@@ -123,6 +123,46 @@ def test_unknown_object_is_not_classified() -> None:
         classify({"hello": "world"})
 
 
+@pytest.mark.parametrize(
+    "envelope_type",
+    [
+        "com.github.sensai-0x0.sentinel.alert.thing.v2",
+        "com.github.sensai-0x0.sentinel.incident.unknown.v2",
+        "com.github.sensai-0x0.sentinel.raw",
+        "",
+        None,
+        42,
+    ],
+    ids=repr,
+)
+def test_envelope_of_unknown_type_is_an_error(
+    load_json: Callable[[Path], Any], envelope_type: object
+) -> None:
+    """N5: only raw and incident envelopes exist; anything else is not an IncidentMessage."""
+    obj = load_json(EXAMPLES_DIR / "incident-message.json")
+    obj["type"] = envelope_type
+    with pytest.raises(UnknownTypeError, match="unknown envelope type"):
+        classify(obj)
+    del obj["type"]
+    with pytest.raises(UnknownTypeError, match="unknown envelope type"):
+        classify(obj)
+
+
+@pytest.mark.parametrize(
+    "envelope_type",
+    [
+        "com.github.sensai-0x0.sentinel.incident.correlated.v2",
+        "com.github.sensai-0x0.sentinel.incident.analysed.v2",
+    ],
+)
+def test_both_incident_envelope_types_classify(
+    load_json: Callable[[Path], Any], envelope_type: str
+) -> None:
+    obj = load_json(EXAMPLES_DIR / "incident-message.json")
+    obj["type"] = envelope_type
+    assert classify(obj) == "IncidentMessage"
+
+
 # --------------------------------------------------------------------- openness (ADR 0006)
 
 

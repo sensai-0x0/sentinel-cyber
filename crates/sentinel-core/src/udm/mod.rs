@@ -18,6 +18,7 @@
 //! [`integrity`]'s job; [`ObjectKind`] implements the schema's dispatch rule.
 
 mod analysis;
+mod bounded;
 mod bundle;
 mod cloudevents;
 mod entity;
@@ -33,7 +34,14 @@ pub mod ids;
 pub mod integrity;
 pub mod ocsf;
 
-pub use analysis::{AnalysisNote, Analyst, AnalystKind, Claim, HuntLanguage, HuntQuery};
+pub use analysis::{
+    AnalysisNote, Analyst, AnalystKind, Claim, HuntLanguage, HuntQuery, MAX_QUERY_PROPERTIES,
+    QueryBody,
+};
+pub use bounded::{
+    ActivityId, ActivityIdError, BoundedString, BoundedVec, BoundsError, Labels, LabelsError,
+    ModelId, NonEmpty, NonEmptyString, SafeToken, TokenError,
+};
 pub use bundle::{IncidentBundle, TechniqueStep};
 pub use cloudevents::{
     CE_TYPE_PREFIX, DataContentType, IncidentMessage, IncidentMessageType, RawEventType,
@@ -46,16 +54,17 @@ pub use events::{
 };
 pub use findings::{DetectionFinding, IncidentFinding};
 pub use id::{
-    AnalysisId, EntityId, EventId, EvidenceRef, FindingId, IdError, IdKind, IncidentId, LogId,
-    ScenarioId, StixIndicatorId, TacticId, TechniqueId,
+    AnalysisId, BaseTechniqueId, EntityId, EventId, EvidenceRef, FindingId, IdError, IdKind,
+    IncidentId, LogId, MitigationId, ScenarioId, StixIndicatorId, SubTechniqueId, TacticId,
+    TechniqueId,
 };
 pub use integrity::{IntegrityViolation, ViolationCode, check_integrity, check_wire};
-pub use kind::ObjectKind;
+pub use kind::{INCIDENT_TYPE_PREFIX, KindError, ObjectKind, RAW_TYPE_PREFIX};
 pub use primitives::{
     Confidence, ConfidenceError, ConstInt, ForwardedSeverityId, IndicatorType, JsonContentType,
-    ORIGIN_LABEL_PREFIX, ObjectOrString, OcsfVersion, Origin, Producer, SeverityId,
-    SeverityIdError, SourceType, SourceTypeError, SpecVersion, StixSpecVersion, Timestamp,
-    TimestampError, Tlp, TraceParent, TraceParentError, UdmVersion,
+    ORIGIN_LABEL_PREFIX, ObjectOrString, OcsfVersion, Origin, Producer, SentinelSeverityId,
+    SentinelSeverityIdError, SeverityId, SeverityIdError, SourceType, SourceTypeError, SpecVersion,
+    StixSpecVersion, Timestamp, TimestampError, Tlp, TraceParent, TraceParentError, UdmVersion,
 };
 pub use scenario::{
     BenignRef, ExpectedIncident, Scenario, ScenarioFiles, ScenarioKind, ScenarioOrigin,

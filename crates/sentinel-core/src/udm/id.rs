@@ -25,6 +25,12 @@ pub enum IdError {
     Technique,
     #[error("expected an ATT&CK or ATLAS tactic ID like TA0006 or AML.TA0005")]
     Tactic,
+    #[error("expected a base technique ID without a sub-technique, like T1003 or AML.T0051")]
+    BaseTechnique,
+    #[error("expected a sub-technique ID like T1003.001 or AML.T0051.001")]
+    SubTechnique,
+    #[error("expected an ATT&CK or ATLAS mitigation ID like M1040 or AML.M0020")]
+    Mitigation,
 }
 
 /// The eight kinds of identifier.
@@ -322,6 +328,22 @@ fn is_technique(s: &str) -> bool {
     }
 }
 
+/// `T1234` or `AML.T0051`: a technique without a sub-technique part.
+fn is_base_technique(s: &str) -> bool {
+    is_technique(s) && !s.strip_prefix(ATLAS_PREFIX).unwrap_or(s).contains('.')
+}
+
+/// `T1234.567` or `AML.T0051.001`.
+fn is_sub_technique(s: &str) -> bool {
+    is_technique(s) && s.strip_prefix(ATLAS_PREFIX).unwrap_or(s).contains('.')
+}
+
+/// `M1234` or `AML.M0020`.
+fn is_mitigation(s: &str) -> bool {
+    let s = s.strip_prefix(ATLAS_PREFIX).unwrap_or(s);
+    s.strip_prefix('M').is_some_and(|rest| digits(rest, 4))
+}
+
 /// `TA1234` or `AML.TA0005`.
 fn is_tactic(s: &str) -> bool {
     let s = s.strip_prefix(ATLAS_PREFIX).unwrap_or(s);
@@ -409,6 +431,46 @@ matrix_id!(
     is_tactic,
     IdError::Tactic
 );
+matrix_id!(
+    /// OCSF `technique.uid`: a base technique without a sub-technique part, `T1003` or
+    /// `AML.T0051`.
+    BaseTechniqueId,
+    is_base_technique,
+    IdError::BaseTechnique
+);
+matrix_id!(
+    /// OCSF `sub_technique.uid`: `T1003.001` or `AML.T0051.001`.
+    SubTechniqueId,
+    is_sub_technique,
+    IdError::SubTechnique
+);
+matrix_id!(
+    /// A MITRE ATT&CK or ATLAS mitigation ID: `M1040` or `AML.M0020`.
+    MitigationId,
+    is_mitigation,
+    IdError::Mitigation
+);
+
+impl From<BaseTechniqueId> for TechniqueId {
+    fn from(id: BaseTechniqueId) -> Self {
+        Self(id.0)
+    }
+}
+
+impl From<SubTechniqueId> for TechniqueId {
+    fn from(id: SubTechniqueId) -> Self {
+        Self(id.0)
+    }
+}
+
+impl SubTechniqueId {
+    /// The parent technique: `T1003` of `T1003.001`.
+    #[must_use]
+    pub fn base(&self) -> BaseTechniqueId {
+        let end = self.0.rfind('.').unwrap_or(self.0.len());
+        BaseTechniqueId(self.0.get(..end).unwrap_or_default().to_owned())
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -497,6 +559,38 @@ mod tests {
             assert!(TacticId::try_from(bad).is_err(), "{bad}");
         }
         assert!(serde_json::from_str::<TacticId>("\"AML.TA0005\"").is_ok());
+    }
+
+    #[test]
+    fn base_sub_technique_and_mitigation_ids() {
+        for ok in ["T1059", "AML.T0051"] {
+            assert!(BaseTechniqueId::try_from(ok).is_ok(), "{ok}");
+            assert!(SubTechniqueId::try_from(ok).is_err(), "{ok}");
+        }
+        for ok in ["T1059.001", "AML.T0051.001"] {
+            assert!(SubTechniqueId::try_from(ok).is_ok(), "{ok}");
+            assert!(BaseTechniqueId::try_from(ok).is_err(), "{ok}");
+        }
+        for bad in ["T59", "TA0001", "aml.T0051", "T1059.1", ""] {
+            assert!(BaseTechniqueId::try_from(bad).is_err(), "{bad}");
+            assert!(SubTechniqueId::try_from(bad).is_err(), "{bad}");
+        }
+        for ok in ["M1040", "AML.M0020"] {
+            assert!(MitigationId::try_from(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "aml.M0020",
+            "M20",
+            "XAML.M0020",
+            "AML.M0020.001",
+            "T1040",
+            "m1040",
+        ] {
+            assert!(MitigationId::try_from(bad).is_err(), "{bad}");
+        }
+        let sub = SubTechniqueId::try_from("AML.T0051.001").unwrap();
+        assert_eq!(sub.base().as_str(), "AML.T0051");
+        assert_eq!(TechniqueId::from(sub).as_str(), "AML.T0051.001");
     }
 
     #[test]

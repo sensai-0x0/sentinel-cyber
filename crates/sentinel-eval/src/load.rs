@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use sentinel_core::udm::{
     AnalysisNote, DetectionFinding, Entity, IncidentBundle, IncidentFinding, IncidentMessage,
-    Indicator, ObjectKind, OcsfEvent, RawRecord, Scenario,
+    Indicator, KindError, ObjectKind, OcsfEvent, RawRecord, Scenario,
 };
 
 use crate::EvalError;
@@ -72,15 +72,15 @@ pub(crate) fn read_lines(path: &Path, format: Format) -> Result<Vec<Line>, EvalE
 }
 
 /// The canonical-model type of a JSON value, per the schema's dispatch rule.
-pub(crate) fn kind_of(value: &Value) -> Option<ObjectKind> {
+pub(crate) fn kind_of(value: &Value) -> Result<ObjectKind, KindError> {
     ObjectKind::of(value)
 }
 
 /// The identifier of a JSON object: `metadata.uid` for OCSF objects, else `id`.
 pub(crate) fn id_of(value: &Value) -> Option<&str> {
     match kind_of(value) {
-        Some(kind) => kind.id_of(value),
-        None => value.get("id").and_then(Value::as_str),
+        Ok(kind) => kind.id_of(value),
+        Err(_) => value.get("id").and_then(Value::as_str),
     }
 }
 
