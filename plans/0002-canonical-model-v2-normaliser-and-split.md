@@ -41,8 +41,14 @@
   `raw_data`, not in `unmapped`. Decide whether `unmapped` should carry them.
 - Real 4624 records with `IpAddress`/`IpPort` of `-` or a string `ProcessId` dead-letter as malformed.
   Map `-` to absent before the normaliser sees production data.
-- Schema: `SourceType` allows `.` and `_` but the RawRecord `type` pattern forbids them; `metadata.uid`
-  and `original_event_uid` have no patterns although both mirrors type them strictly.
+- Resolved in review: the schema now types `metadata.uid` per class and `original_event_uid` as a LogId,
+  and `SourceType` uses the RawRecord `type` alphabet.
+- An oversize High/Critical bundle is dead-lettered by the connector. Once the STIX mapper exists, it
+  should publish a minimal stub incident (ID, severity, title, reason) instead (security review M4).
+- One shared integrity fixture (mutation → expected `[{code, object, detail}]`) run by both suites, so
+  parity is tested rather than checked by inspection (contract review N8).
+- Not built yet, required by `ai-security.md` before a model provider is wired: decoding before a model
+  sees content, per-call model telemetry, and per-entity, per-source and global budgets.
 - Hot-path follow-ups (`performance.md`): criterion benches and an input size limit for `sentinel-normalise`.
 - Producers that publish with headers and publisher confirms on the v2 stages are not built; the bus
   crate declares the topology only.
@@ -105,9 +111,10 @@ each code (fail open for visibility, invariant 1).
 
 Pinned semantics (agreed between the Rust and Python implementations):
 - `object` for the bundle-level codes `incident_id_mismatch`, `incident_finding_mismatch`,
-  `incident_bounds_invalid`, `severity_below_member`, `empty_triage_reasons` and
-  `severity_not_forwardable` is the bundle ID. `severity_below_member` is reported once per
-  offending finding, with the finding ID in `detail`.
+  `empty_triage_reasons` and `severity_not_forwardable` is the bundle ID. `incident_bounds_invalid`
+  reports the bundle ID for inverted bounds and the event ID for an event outside them.
+  `severity_below_member` is reported once per offending finding, with the bundle ID as `object` and
+  the finding ID in `detail`.
 - Severity order for comparisons: Unknown (0) and Other (99) rank lowest, then 1 to 6.
 - `detail` never echoes event content (observable values, labels, command lines). It names positions,
   type IDs and member IDs only, because details can become triage reasons that reach OpenCTI.

@@ -3,6 +3,10 @@
 - Status: Accepted
 - Date: 2026-12-03
 - Supersedes: the "bus choice: Proposed" part of ADR 0001
+- Amended by: ADR 0005 and ADR 0006. The exchange, routing keys and header names in the Decision
+  below are the original v1 design. Today's names are in `schemas/bus-topology.v2.json`: stage exchanges
+  `sentinel.raw`, `sentinel.incidents` and `sentinel.analysed`, the `x-udm-version` header, and the
+  CloudEvents `id` as `message_id`. The reasoning in this ADR is unchanged.
 
 ## Context
 The bus carries only the output of triage: High and Critical alerts. The high-velocity part
