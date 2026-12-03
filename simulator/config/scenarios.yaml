@@ -1,0 +1,14 @@
+# Which planted scenarios run, and when (day offset from start; local time in home_timezone).
+# Three obvious, three subtle, plus benign look-alikes that must not be detected.
+# Every scenario is a harmless synthetic event sequence: no real attack is performed.
+malicious_indicator: 198.51.100.77
+scenarios:
+  - { name: t04-service-account-drift,          day: 0, at: "05:05" }
+  - { name: b03-global-team-after-hours,        day: 0, at: "02:10" }
+  - { name: t01-known-malicious-indicator,      day: 1, at: "20:02" }
+  - { name: t02-privileged-identity-compromise, day: 2, at: "12:03" }
+  - { name: b02-support-escalation,             day: 3, at: "10:20" }
+  - { name: t03-sensitive-data-policy-violation, day: 4, at: "00:08" }
+  - { name: b01-approved-admin-maintenance,     day: 4, at: "22:00" }
+  - { name: t05-customer-record-deviation,      day: 5, at: "09:01" }
+  - { name: t06-relationship-drift,             day: 5, at: "19:10" }
