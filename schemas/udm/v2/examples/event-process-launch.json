@@ -1,0 +1,122 @@
+{
+  "class_uid": 1007,
+  "class_name": "Process Activity",
+  "category_uid": 1,
+  "category_name": "System Activity",
+  "activity_id": 1,
+  "activity_name": "Launch",
+  "type_uid": 100701,
+  "type_name": "Process Activity: Launch",
+  "time": 1795165923000,
+  "time_dt": "2026-11-20T09:12:03Z",
+  "severity_id": 1,
+  "severity": "Informational",
+  "metadata": {
+    "version": "1.10.0",
+    "product": {
+      "name": "Sysmon",
+      "vendor_name": "Microsoft"
+    },
+    "uid": "evt--9e321644-213a-567a-b8af-4a0736790246",
+    "original_event_uid": "log--9cc84a62-d936-5e60-9bc5-50e07dc17a2f",
+    "log_name": "logs-sysmon-2026.11.20",
+    "log_provider": "sysmon",
+    "event_code": "1",
+    "labels": [
+      "origin:synthetic"
+    ],
+    "profiles": [
+      "host",
+      "datetime"
+    ]
+  },
+  "device": {
+    "type_id": 0,
+    "type": "Unknown",
+    "hostname": "WS042.corp.example",
+    "os": {
+      "name": "Windows",
+      "type_id": 100,
+      "type": "Windows"
+    }
+  },
+  "observables": [
+    {
+      "name": "device.hostname",
+      "type_id": 1,
+      "type": "Hostname",
+      "value": "ws042.corp.example"
+    },
+    {
+      "name": "actor.user",
+      "type_id": 4,
+      "type": "User Name",
+      "value": "corp\\jdoe"
+    },
+    {
+      "name": "process",
+      "type_id": 25,
+      "type": "Process",
+      "value": "ws042.corp.example|213ad3d6-c61e-5ed7-9aed-060feb16db36"
+    },
+    {
+      "name": "actor.process",
+      "type_id": 25,
+      "type": "Process",
+      "value": "ws042.corp.example|d7d788e1-a891-5dec-86b8-37da9dccf6dd"
+    }
+  ],
+  "raw_data": "{\"@timestamp\":\"2026-11-20T09:12:03Z\",\"winlog\":{\"channel\":\"Microsoft-Windows-Sysmon/Operational\",\"event_id\":1,\"computer_name\":\"WS042.corp.example\",\"record_id\":1001,\"event_data\":{\"Image\":\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\",\"CommandLine\":\"powershell.exe -nop -w hidden -enc SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQAIABOAGUAdAAuAFcAZQBiAEMAbABpAGUAbgB0ACkA\",\"ProcessId\":5532,\"ProcessGuid\":\"{213AD3D6-C61E-5ED7-9AED-060FEB16DB36}\",\"ParentImage\":\"C:\\\\Program Files\\\\Microsoft Office\\\\root\\\\Office16\\\\OUTLOOK.EXE\",\"ParentProcessId\":4120,\"ParentProcessGuid\":\"{D7D788E1-A891-5DEC-86B8-37DA9DCCF6DD}\",\"User\":\"CORP\\\\jdoe\",\"IntegrityLevel\":\"Medium\",\"CurrentDirectory\":\"C:\\\\Users\\\\jdoe\\\\\",\"LogonId\":\"0x3e7a1\"}}}",
+  "unmapped": {
+    "winlog.channel": "Microsoft-Windows-Sysmon/Operational",
+    "winlog.record_id": 1001,
+    "winlog.event_data.IntegrityLevel": "Medium",
+    "winlog.event_data.CurrentDirectory": "C:\\Users\\jdoe\\",
+    "winlog.event_data.LogonId": "0x3e7a1"
+  },
+  "process": {
+    "pid": 5532,
+    "uid": "{213AD3D6-C61E-5ED7-9AED-060FEB16DB36}",
+    "name": "powershell.exe",
+    "cmd_line": "powershell.exe -nop -w hidden -enc SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQAIABOAGUAdAAuAFcAZQBiAEMAbABpAGUAbgB0ACkA",
+    "created_time": 1795165923000,
+    "file": {
+      "name": "powershell.exe",
+      "path": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+      "type_id": 1,
+      "type": "Regular File"
+    },
+    "user": {
+      "name": "jdoe",
+      "domain": "CORP"
+    },
+    "parent_process": {
+      "pid": 4120,
+      "uid": "{D7D788E1-A891-5DEC-86B8-37DA9DCCF6DD}",
+      "name": "OUTLOOK.EXE",
+      "file": {
+        "name": "OUTLOOK.EXE",
+        "path": "C:\\Program Files\\Microsoft Office\\root\\Office16\\OUTLOOK.EXE",
+        "type_id": 1,
+        "type": "Regular File"
+      }
+    }
+  },
+  "actor": {
+    "user": {
+      "name": "jdoe",
+      "domain": "CORP"
+    },
+    "process": {
+      "pid": 4120,
+      "uid": "{D7D788E1-A891-5DEC-86B8-37DA9DCCF6DD}",
+      "name": "OUTLOOK.EXE",
+      "file": {
+        "name": "OUTLOOK.EXE",
+        "path": "C:\\Program Files\\Microsoft Office\\root\\Office16\\OUTLOOK.EXE",
+        "type_id": 1,
+        "type": "Regular File"
+      }
+    }
+  }
+}

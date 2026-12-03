@@ -1,6 +1,6 @@
 {
   "id": "ana--67aec873-c83a-5458-8962-37e638ee6955",
-  "udm_version": "1",
+  "udm_version": "2",
   "incident_ref": "inc--61353a6a-ee30-5717-8af6-1d1bc7bc7e72",
   "analyst": {
     "kind": "agent",
@@ -21,6 +21,7 @@
       "confidence": 0.8
     }
   ],
+  "severity_proposal_id": 5,
   "hunt_queries": [
     {
       "purpose": "Other hosts svc_backup logged on to from WS042 after the dump",
@@ -36,7 +37,7 @@
             },
             {
               "term": {
-                "source.ip": "192.0.2.42"
+                "winlog.event_data.IpAddress": "192.0.2.42"
               }
             },
             {

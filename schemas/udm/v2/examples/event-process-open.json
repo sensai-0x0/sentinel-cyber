@@ -1,0 +1,105 @@
+{
+  "class_uid": 1007,
+  "class_name": "Process Activity",
+  "category_uid": 1,
+  "category_name": "System Activity",
+  "activity_id": 3,
+  "activity_name": "Open",
+  "type_uid": 100703,
+  "type_name": "Process Activity: Open",
+  "time": 1795166442000,
+  "time_dt": "2026-11-20T09:20:42Z",
+  "severity_id": 1,
+  "severity": "Informational",
+  "metadata": {
+    "version": "1.10.0",
+    "product": {
+      "name": "Sysmon",
+      "vendor_name": "Microsoft"
+    },
+    "uid": "evt--8cbfd19f-29b4-5556-9c89-b761c7a67e61",
+    "original_event_uid": "log--bfff4e70-46f1-51bc-b413-a5202b92e691",
+    "log_name": "logs-sysmon-2026.11.20",
+    "log_provider": "sysmon",
+    "event_code": "10",
+    "labels": [
+      "origin:synthetic"
+    ],
+    "profiles": [
+      "host",
+      "datetime"
+    ]
+  },
+  "device": {
+    "type_id": 0,
+    "type": "Unknown",
+    "hostname": "WS042.corp.example",
+    "os": {
+      "name": "Windows",
+      "type_id": 100,
+      "type": "Windows"
+    }
+  },
+  "observables": [
+    {
+      "name": "device.hostname",
+      "type_id": 1,
+      "type": "Hostname",
+      "value": "ws042.corp.example"
+    },
+    {
+      "name": "actor.user",
+      "type_id": 4,
+      "type": "User Name",
+      "value": "corp\\jdoe"
+    },
+    {
+      "name": "actor.process",
+      "type_id": 25,
+      "type": "Process",
+      "value": "ws042.corp.example|b02a1a56-8da8-53b4-89c3-b3f72c7f4073"
+    },
+    {
+      "name": "process",
+      "type_id": 25,
+      "type": "Process",
+      "value": "ws042.corp.example|3c2dc22c-d2f6-5242-bb09-ae015bff912c"
+    }
+  ],
+  "raw_data": "{\"@timestamp\":\"2026-11-20T09:20:42Z\",\"winlog\":{\"channel\":\"Microsoft-Windows-Sysmon/Operational\",\"event_id\":10,\"computer_name\":\"WS042.corp.example\",\"record_id\":1004,\"event_data\":{\"SourceImage\":\"C:\\\\Users\\\\Public\\\\procdump64.exe\",\"SourceProcessId\":6120,\"SourceProcessGUID\":\"{B02A1A56-8DA8-53B4-89C3-B3F72C7F4073}\",\"SourceUser\":\"CORP\\\\jdoe\",\"TargetImage\":\"C:\\\\Windows\\\\System32\\\\lsass.exe\",\"TargetProcessId\":712,\"TargetProcessGUID\":\"{3C2DC22C-D2F6-5242-BB09-AE015BFF912C}\",\"GrantedAccess\":\"0x1fffff\",\"SourceThreadId\":6124,\"CallTrace\":\"C:\\\\Windows\\\\SYSTEM32\\\\ntdll.dll+9d4c4|UNKNOWN(00007FF6A1B2C3D4)\"}}}",
+  "unmapped": {
+    "winlog.channel": "Microsoft-Windows-Sysmon/Operational",
+    "winlog.record_id": 1004,
+    "winlog.event_data.SourceThreadId": 6124,
+    "winlog.event_data.CallTrace": "C:\\Windows\\SYSTEM32\\ntdll.dll+9d4c4|UNKNOWN(00007FF6A1B2C3D4)"
+  },
+  "actor": {
+    "user": {
+      "name": "jdoe",
+      "domain": "CORP"
+    },
+    "process": {
+      "pid": 6120,
+      "uid": "{B02A1A56-8DA8-53B4-89C3-B3F72C7F4073}",
+      "name": "procdump64.exe",
+      "file": {
+        "name": "procdump64.exe",
+        "path": "C:\\Users\\Public\\procdump64.exe",
+        "type_id": 1,
+        "type": "Regular File"
+      }
+    }
+  },
+  "process": {
+    "pid": 712,
+    "uid": "{3C2DC22C-D2F6-5242-BB09-AE015BFF912C}",
+    "name": "lsass.exe",
+    "file": {
+      "name": "lsass.exe",
+      "path": "C:\\Windows\\System32\\lsass.exe",
+      "type_id": 1,
+      "type": "Regular File"
+    }
+  },
+  "actual_permissions": 2097151
+}

@@ -1,0 +1,113 @@
+{
+  "class_uid": 4001,
+  "class_name": "Network Activity",
+  "category_uid": 4,
+  "category_name": "Network Activity",
+  "activity_id": 1,
+  "activity_name": "Open",
+  "type_uid": 400101,
+  "type_name": "Network Activity: Open",
+  "time": 1795165925000,
+  "time_dt": "2026-11-20T09:12:05Z",
+  "severity_id": 1,
+  "severity": "Informational",
+  "metadata": {
+    "version": "1.10.0",
+    "product": {
+      "name": "Sysmon",
+      "vendor_name": "Microsoft"
+    },
+    "uid": "evt--ce5d9004-e9a0-50e9-9f94-a0a89f410fff",
+    "original_event_uid": "log--cf355438-a9b0-548f-ae85-a33022181336",
+    "log_name": "logs-sysmon-2026.11.20",
+    "log_provider": "sysmon",
+    "event_code": "3",
+    "labels": [
+      "origin:synthetic"
+    ],
+    "profiles": [
+      "host",
+      "datetime"
+    ]
+  },
+  "device": {
+    "type_id": 0,
+    "type": "Unknown",
+    "hostname": "WS042.corp.example",
+    "os": {
+      "name": "Windows",
+      "type_id": 100,
+      "type": "Windows"
+    }
+  },
+  "observables": [
+    {
+      "name": "device.hostname",
+      "type_id": 1,
+      "type": "Hostname",
+      "value": "ws042.corp.example"
+    },
+    {
+      "name": "actor.user",
+      "type_id": 4,
+      "type": "User Name",
+      "value": "corp\\jdoe"
+    },
+    {
+      "name": "actor.process",
+      "type_id": 25,
+      "type": "Process",
+      "value": "ws042.corp.example|213ad3d6-c61e-5ed7-9aed-060feb16db36"
+    },
+    {
+      "name": "src_endpoint.ip",
+      "type_id": 2,
+      "type": "IP Address",
+      "value": "192.0.2.42"
+    },
+    {
+      "name": "dst_endpoint.ip",
+      "type_id": 2,
+      "type": "IP Address",
+      "value": "203.0.113.50"
+    }
+  ],
+  "raw_data": "{\"@timestamp\":\"2026-11-20T09:12:05Z\",\"winlog\":{\"channel\":\"Microsoft-Windows-Sysmon/Operational\",\"event_id\":3,\"computer_name\":\"WS042.corp.example\",\"record_id\":1002,\"event_data\":{\"Image\":\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\",\"ProcessId\":5532,\"ProcessGuid\":\"{213AD3D6-C61E-5ED7-9AED-060FEB16DB36}\",\"User\":\"CORP\\\\jdoe\",\"Protocol\":\"tcp\",\"Initiated\":\"true\",\"SourceIp\":\"192.0.2.42\",\"SourcePort\":49712,\"DestinationIp\":\"203.0.113.50\",\"DestinationPort\":443,\"SourceIsIpv6\":\"false\",\"DestinationIsIpv6\":\"false\"}}}",
+  "unmapped": {
+    "winlog.channel": "Microsoft-Windows-Sysmon/Operational",
+    "winlog.record_id": 1002,
+    "winlog.event_data.SourceIsIpv6": "false",
+    "winlog.event_data.DestinationIsIpv6": "false"
+  },
+  "actor": {
+    "user": {
+      "name": "jdoe",
+      "domain": "CORP"
+    },
+    "process": {
+      "pid": 5532,
+      "uid": "{213AD3D6-C61E-5ED7-9AED-060FEB16DB36}",
+      "name": "powershell.exe",
+      "file": {
+        "name": "powershell.exe",
+        "path": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "type_id": 1,
+        "type": "Regular File"
+      }
+    }
+  },
+  "src_endpoint": {
+    "ip": "192.0.2.42",
+    "port": 49712
+  },
+  "dst_endpoint": {
+    "ip": "203.0.113.50",
+    "port": 443
+  },
+  "connection_info": {
+    "protocol_name": "tcp",
+    "protocol_num": 6,
+    "direction_id": 2,
+    "direction": "Outbound"
+  }
+}

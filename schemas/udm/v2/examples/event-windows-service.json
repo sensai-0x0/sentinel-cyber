@@ -1,0 +1,69 @@
+{
+  "class_uid": 201004,
+  "class_name": "Windows Service Activity",
+  "category_uid": 1,
+  "category_name": "System Activity",
+  "activity_id": 1,
+  "activity_name": "Create",
+  "type_uid": 20100401,
+  "type_name": "Windows Service Activity: Create",
+  "time": 1795167255000,
+  "time_dt": "2026-11-20T09:34:15Z",
+  "severity_id": 1,
+  "severity": "Informational",
+  "metadata": {
+    "version": "1.10.0",
+    "product": {
+      "name": "Windows Security Auditing",
+      "vendor_name": "Microsoft"
+    },
+    "uid": "evt--d0748dd3-3cd8-5411-bd7e-279315d02391",
+    "original_event_uid": "log--fadd3e68-e83e-5b1f-a06f-a955199cfff7",
+    "log_name": "logs-windows-security-2026.11.20",
+    "log_provider": "windows-security",
+    "event_code": "7045",
+    "labels": [
+      "origin:synthetic"
+    ],
+    "profiles": [
+      "host",
+      "datetime"
+    ]
+  },
+  "device": {
+    "type_id": 0,
+    "type": "Unknown",
+    "hostname": "DC01.corp.example",
+    "os": {
+      "name": "Windows",
+      "type_id": 100,
+      "type": "Windows"
+    }
+  },
+  "observables": [
+    {
+      "name": "device.hostname",
+      "type_id": 1,
+      "type": "Hostname",
+      "value": "dc01.corp.example"
+    },
+    {
+      "name": "win_service.name",
+      "type_id": 10,
+      "type": "Resource UID",
+      "value": "dc01.corp.example|psexesvc"
+    }
+  ],
+  "raw_data": "{\"@timestamp\":\"2026-11-20T09:34:15Z\",\"winlog\":{\"channel\":\"Security\",\"event_id\":7045,\"computer_name\":\"DC01.corp.example\",\"record_id\":1007,\"event_data\":{\"ServiceName\":\"PSEXESVC\",\"ImagePath\":\"%SystemRoot%\\\\PSEXESVC.exe\",\"ServiceType\":\"user mode service\",\"StartType\":\"demand start\",\"AccountName\":\"LocalSystem\"}}}",
+  "unmapped": {
+    "winlog.channel": "Security",
+    "winlog.record_id": 1007
+  },
+  "win_service": {
+    "name": "PSEXESVC",
+    "cmd_line": "%SystemRoot%\\PSEXESVC.exe",
+    "service_start_type_id": 4,
+    "service_type_id": 3,
+    "service_start_name": "LocalSystem"
+  }
+}

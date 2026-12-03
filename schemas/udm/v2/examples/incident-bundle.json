@@ -1,0 +1,2031 @@
+{
+  "udm_version": "2",
+  "id": "inc--61353a6a-ee30-5717-8af6-1d1bc7bc7e72",
+  "origin": "synthetic",
+  "tlp": "TLP:AMBER",
+  "title": "Credential theft on WS042 followed by PsExec to DC01 as svc_backup",
+  "triage_reasons": [
+    "sequence fp-lateral-admin-share-psexec reached tier0 host DC01 (critical)",
+    "kill-chain progression: execution → credential-access → lateral-movement",
+    "C2 indicator corroboration (203.0.113.50)"
+  ],
+  "incident": {
+    "class_uid": 2005,
+    "class_name": "Incident Finding",
+    "category_uid": 2,
+    "category_name": "Findings",
+    "activity_id": 1,
+    "activity_name": "Create",
+    "type_uid": 200501,
+    "type_name": "Incident Finding: Create",
+    "time": 1795167255000,
+    "time_dt": "2026-11-20T09:34:15Z",
+    "start_time": 1795165923000,
+    "end_time": 1795167255000,
+    "severity_id": 5,
+    "severity": "Critical",
+    "status_id": 1,
+    "status": "New",
+    "priority_id": 4,
+    "priority": "Critical",
+    "confidence_score": 90,
+    "is_suspected_breach": true,
+    "desc": "- sequence fp-lateral-admin-share-psexec reached tier0 host DC01 (critical)\n- kill-chain progression: execution → credential-access → lateral-movement\n- C2 indicator corroboration (203.0.113.50)",
+    "metadata": {
+      "version": "1.10.0",
+      "product": {
+        "name": "Sentinel",
+        "vendor_name": "Sentinel",
+        "version": "0.1.0"
+      },
+      "uid": "inc--61353a6a-ee30-5717-8af6-1d1bc7bc7e72",
+      "labels": [
+        "origin:synthetic"
+      ],
+      "profiles": [
+        "datetime"
+      ]
+    },
+    "finding_info_list": [
+      {
+        "uid": "fnd--c22dfd65-f68c-503f-91d4-4e13bdd30c35",
+        "title": "Encoded PowerShell launched by an Office application",
+        "desc": "powershell -enc with -w hidden; parent OUTLOOK.EXE",
+        "analytic": {
+          "uid": "fp-exec-office-encoded-powershell",
+          "name": "fp-exec-office-encoded-powershell",
+          "type_id": 2,
+          "type": "Behavioral",
+          "version": "1"
+        },
+        "attacks": [
+          {
+            "technique": {
+              "uid": "T1059",
+              "name": "Command and Scripting Interpreter",
+              "src_url": "https://attack.mitre.org/techniques/T1059"
+            },
+            "version": "20.1",
+            "sub_technique": {
+              "uid": "T1059.001",
+              "name": "PowerShell",
+              "src_url": "https://attack.mitre.org/techniques/T1059/001"
+            },
+            "tactic": {
+              "uid": "TA0002",
+              "name": "Execution"
+            }
+          }
+        ],
+        "related_events": [
+          {
+            "uid": "evt--9e321644-213a-567a-b8af-4a0736790246",
+            "type_uid": 100701,
+            "type_id": 1,
+            "severity_id": 1
+          }
+        ],
+        "types": [
+          "behavioural"
+        ],
+        "created_time": 1795165923000,
+        "first_seen_time": 1795165923000,
+        "last_seen_time": 1795165923000
+      },
+      {
+        "uid": "fnd--dca221f6-f2a5-510e-9380-386cf8428af5",
+        "title": "Connection to a known C2 address",
+        "desc": "destination 203.0.113.50 matches indicator",
+        "analytic": {
+          "uid": "fp-c2-indicator-ip",
+          "name": "fp-c2-indicator-ip",
+          "type_id": 9,
+          "type": "Exact Data Match",
+          "version": "1"
+        },
+        "attacks": [
+          {
+            "technique": {
+              "uid": "T1071",
+              "name": "Application Layer Protocol",
+              "src_url": "https://attack.mitre.org/techniques/T1071"
+            },
+            "version": "20.1",
+            "sub_technique": {
+              "uid": "T1071.001",
+              "name": "Web Protocols",
+              "src_url": "https://attack.mitre.org/techniques/T1071/001"
+            },
+            "tactic": {
+              "uid": "TA0011",
+              "name": "Command and Control"
+            }
+          }
+        ],
+        "related_events": [
+          {
+            "uid": "evt--ce5d9004-e9a0-50e9-9f94-a0a89f410fff",
+            "type_uid": 400101,
+            "type_id": 1,
+            "severity_id": 1
+          }
+        ],
+        "types": [
+          "atomic"
+        ],
+        "created_time": 1795165925000,
+        "first_seen_time": 1795165925000,
+        "last_seen_time": 1795165925000
+      },
+      {
+        "uid": "fnd--feb09c84-4611-5bfc-a6b3-aa55d5ea65d7",
+        "title": "LSASS memory dumped",
+        "desc": "procdump -ma lsass.exe; GrantedAccess 0x1fffff on lsass.exe",
+        "analytic": {
+          "uid": "fp-cred-lsass-dump",
+          "name": "fp-cred-lsass-dump",
+          "type_id": 2,
+          "type": "Behavioral",
+          "version": "1"
+        },
+        "attacks": [
+          {
+            "technique": {
+              "uid": "T1003",
+              "name": "OS Credential Dumping",
+              "src_url": "https://attack.mitre.org/techniques/T1003"
+            },
+            "version": "20.1",
+            "sub_technique": {
+              "uid": "T1003.001",
+              "name": "LSASS Memory",
+              "src_url": "https://attack.mitre.org/techniques/T1003/001"
+            },
+            "tactic": {
+              "uid": "TA0006",
+              "name": "Credential Access"
+            }
+          }
+        ],
+        "related_events": [
+          {
+            "uid": "evt--0674c5e2-91c4-514c-b186-c75a0cf29a2e",
+            "type_uid": 100701,
+            "type_id": 1,
+            "severity_id": 1
+          },
+          {
+            "uid": "evt--8cbfd19f-29b4-5556-9c89-b761c7a67e61",
+            "type_uid": 100703,
+            "type_id": 1,
+            "severity_id": 1
+          }
+        ],
+        "types": [
+          "behavioural"
+        ],
+        "created_time": 1795166442000,
+        "first_seen_time": 1795166441000,
+        "last_seen_time": 1795166442000
+      },
+      {
+        "uid": "fnd--f28f66fe-4f55-51f2-9912-a1b30ed12895",
+        "title": "Service account PsExec to a tier0 host over ADMIN$",
+        "desc": "svc_backup network logon from a workstation to tier0; ADMIN$ access; PSEXESVC installed",
+        "analytic": {
+          "uid": "fp-lateral-admin-share-psexec",
+          "name": "fp-lateral-admin-share-psexec",
+          "type_id": 1,
+          "type": "Rule",
+          "version": "1"
+        },
+        "attacks": [
+          {
+            "technique": {
+              "uid": "T1078",
+              "name": "Valid Accounts",
+              "src_url": "https://attack.mitre.org/techniques/T1078"
+            },
+            "version": "20.1",
+            "sub_technique": {
+              "uid": "T1078.002",
+              "name": "Domain Accounts",
+              "src_url": "https://attack.mitre.org/techniques/T1078/002"
+            },
+            "tactics": [
+              {
+                "uid": "TA0005",
+                "name": "Stealth"
+              },
+              {
+                "uid": "TA0003",
+                "name": "Persistence"
+              },
+              {
+                "uid": "TA0004",
+                "name": "Privilege Escalation"
+              },
+              {
+                "uid": "TA0001",
+                "name": "Initial Access"
+              }
+            ]
+          },
+          {
+            "technique": {
+              "uid": "T1021",
+              "name": "Remote Services",
+              "src_url": "https://attack.mitre.org/techniques/T1021"
+            },
+            "version": "20.1",
+            "sub_technique": {
+              "uid": "T1021.002",
+              "name": "SMB/Windows Admin Shares",
+              "src_url": "https://attack.mitre.org/techniques/T1021/002"
+            },
+            "tactic": {
+              "uid": "TA0008",
+              "name": "Lateral Movement"
+            }
+          },
+          {
+            "technique": {
+              "uid": "T1569",
+              "name": "System Services",
+              "src_url": "https://attack.mitre.org/techniques/T1569"
+            },
+            "version": "20.1",
+            "sub_technique": {
+              "uid": "T1569.002",
+              "name": "Service Execution",
+              "src_url": "https://attack.mitre.org/techniques/T1569/002"
+            },
+            "tactic": {
+              "uid": "TA0002",
+              "name": "Execution"
+            }
+          }
+        ],
+        "related_events": [
+          {
+            "uid": "evt--b351eb4e-5043-59e3-be1b-533769b93f67",
+            "type_uid": 300201,
+            "type_id": 1,
+            "severity_id": 1
+          },
+          {
+            "uid": "evt--10e0b84e-f78d-5683-941f-a2c55707b3be",
+            "type_uid": 400699,
+            "type_id": 1,
+            "severity_id": 1
+          },
+          {
+            "uid": "evt--d0748dd3-3cd8-5411-bd7e-279315d02391",
+            "type_uid": 20100401,
+            "type_id": 1,
+            "severity_id": 1
+          }
+        ],
+        "types": [
+          "sequence"
+        ],
+        "created_time": 1795167255000,
+        "first_seen_time": 1795167250000,
+        "last_seen_time": 1795167255000
+      }
+    ],
+    "attacks": [
+      {
+        "technique": {
+          "uid": "T1059",
+          "name": "Command and Scripting Interpreter",
+          "src_url": "https://attack.mitre.org/techniques/T1059"
+        },
+        "version": "20.1",
+        "sub_technique": {
+          "uid": "T1059.001",
+          "name": "PowerShell",
+          "src_url": "https://attack.mitre.org/techniques/T1059/001"
+        },
+        "tactic": {
+          "uid": "TA0002",
+          "name": "Execution"
+        }
+      },
+      {
+        "technique": {
+          "uid": "T1071",
+          "name": "Application Layer Protocol",
+          "src_url": "https://attack.mitre.org/techniques/T1071"
+        },
+        "version": "20.1",
+        "sub_technique": {
+          "uid": "T1071.001",
+          "name": "Web Protocols",
+          "src_url": "https://attack.mitre.org/techniques/T1071/001"
+        },
+        "tactic": {
+          "uid": "TA0011",
+          "name": "Command and Control"
+        }
+      },
+      {
+        "technique": {
+          "uid": "T1003",
+          "name": "OS Credential Dumping",
+          "src_url": "https://attack.mitre.org/techniques/T1003"
+        },
+        "version": "20.1",
+        "sub_technique": {
+          "uid": "T1003.001",
+          "name": "LSASS Memory",
+          "src_url": "https://attack.mitre.org/techniques/T1003/001"
+        },
+        "tactic": {
+          "uid": "TA0006",
+          "name": "Credential Access"
+        }
+      },
+      {
+        "technique": {
+          "uid": "T1078",
+          "name": "Valid Accounts",
+          "src_url": "https://attack.mitre.org/techniques/T1078"
+        },
+        "version": "20.1",
+        "sub_technique": {
+          "uid": "T1078.002",
+          "name": "Domain Accounts",
+          "src_url": "https://attack.mitre.org/techniques/T1078/002"
+        },
+        "tactics": [
+          {
+            "uid": "TA0005",
+            "name": "Stealth"
+          },
+          {
+            "uid": "TA0003",
+            "name": "Persistence"
+          },
+          {
+            "uid": "TA0004",
+            "name": "Privilege Escalation"
+          },
+          {
+            "uid": "TA0001",
+            "name": "Initial Access"
+          }
+        ]
+      },
+      {
+        "technique": {
+          "uid": "T1021",
+          "name": "Remote Services",
+          "src_url": "https://attack.mitre.org/techniques/T1021"
+        },
+        "version": "20.1",
+        "sub_technique": {
+          "uid": "T1021.002",
+          "name": "SMB/Windows Admin Shares",
+          "src_url": "https://attack.mitre.org/techniques/T1021/002"
+        },
+        "tactic": {
+          "uid": "TA0008",
+          "name": "Lateral Movement"
+        }
+      },
+      {
+        "technique": {
+          "uid": "T1569",
+          "name": "System Services",
+          "src_url": "https://attack.mitre.org/techniques/T1569"
+        },
+        "version": "20.1",
+        "sub_technique": {
+          "uid": "T1569.002",
+          "name": "Service Execution",
+          "src_url": "https://attack.mitre.org/techniques/T1569/002"
+        },
+        "tactic": {
+          "uid": "TA0002",
+          "name": "Execution"
+        }
+      }
+    ],
+    "observables": [
+      {
+        "name": "device.hostname",
+        "type_id": 1,
+        "type": "Hostname",
+        "value": "ws042.corp.example"
+      },
+      {
+        "name": "actor.user",
+        "type_id": 4,
+        "type": "User Name",
+        "value": "corp\\jdoe"
+      },
+      {
+        "name": "process",
+        "type_id": 25,
+        "type": "Process",
+        "value": "ws042.corp.example|213ad3d6-c61e-5ed7-9aed-060feb16db36"
+      },
+      {
+        "name": "actor.process",
+        "type_id": 25,
+        "type": "Process",
+        "value": "ws042.corp.example|d7d788e1-a891-5dec-86b8-37da9dccf6dd"
+      },
+      {
+        "name": "src_endpoint.ip",
+        "type_id": 2,
+        "type": "IP Address",
+        "value": "192.0.2.42"
+      },
+      {
+        "name": "dst_endpoint.ip",
+        "type_id": 2,
+        "type": "IP Address",
+        "value": "203.0.113.50"
+      },
+      {
+        "name": "process",
+        "type_id": 25,
+        "type": "Process",
+        "value": "ws042.corp.example|b02a1a56-8da8-53b4-89c3-b3f72c7f4073"
+      },
+      {
+        "name": "process.file.hashes",
+        "type_id": 8,
+        "type": "Hash",
+        "value": "0000000000000000000000000000000000000000000000000000000000000001"
+      },
+      {
+        "name": "process",
+        "type_id": 25,
+        "type": "Process",
+        "value": "ws042.corp.example|3c2dc22c-d2f6-5242-bb09-ae015bff912c"
+      },
+      {
+        "name": "device.hostname",
+        "type_id": 1,
+        "type": "Hostname",
+        "value": "dc01.corp.example"
+      },
+      {
+        "name": "user",
+        "type_id": 4,
+        "type": "User Name",
+        "value": "corp\\svc_backup"
+      },
+      {
+        "name": "win_service.name",
+        "type_id": 10,
+        "type": "Resource UID",
+        "value": "dc01.corp.example|psexesvc"
+      }
+    ]
+  },
+  "findings": [
+    {
+      "class_uid": 2004,
+      "class_name": "Detection Finding",
+      "category_uid": 2,
+      "category_name": "Findings",
+      "activity_id": 1,
+      "activity_name": "Create",
+      "type_uid": 200401,
+      "type_name": "Detection Finding: Create",
+      "time": 1795165923000,
+      "time_dt": "2026-11-20T09:12:03Z",
+      "severity_id": 3,
+      "severity": "Medium",
+      "status_id": 1,
+      "status": "New",
+      "is_alert": true,
+      "confidence_score": 80,
+      "confidence_id": 3,
+      "confidence": "High",
+      "message": "Encoded PowerShell launched by an Office application",
+      "metadata": {
+        "version": "1.10.0",
+        "product": {
+          "name": "Sentinel",
+          "vendor_name": "Sentinel",
+          "version": "0.1.0"
+        },
+        "uid": "fnd--c22dfd65-f68c-503f-91d4-4e13bdd30c35",
+        "labels": [
+          "origin:synthetic"
+        ],
+        "profiles": [
+          "datetime"
+        ]
+      },
+      "finding_info": {
+        "uid": "fnd--c22dfd65-f68c-503f-91d4-4e13bdd30c35",
+        "title": "Encoded PowerShell launched by an Office application",
+        "desc": "powershell -enc with -w hidden; parent OUTLOOK.EXE",
+        "analytic": {
+          "uid": "fp-exec-office-encoded-powershell",
+          "name": "fp-exec-office-encoded-powershell",
+          "type_id": 2,
+          "type": "Behavioral",
+          "version": "1"
+        },
+        "attacks": [
+          {
+            "technique": {
+              "uid": "T1059",
+              "name": "Command and Scripting Interpreter",
+              "src_url": "https://attack.mitre.org/techniques/T1059"
+            },
+            "version": "20.1",
+            "sub_technique": {
+              "uid": "T1059.001",
+              "name": "PowerShell",
+              "src_url": "https://attack.mitre.org/techniques/T1059/001"
+            },
+            "tactic": {
+              "uid": "TA0002",
+              "name": "Execution"
+            }
+          }
+        ],
+        "related_events": [
+          {
+            "uid": "evt--9e321644-213a-567a-b8af-4a0736790246",
+            "type_uid": 100701,
+            "type_id": 1,
+            "severity_id": 1
+          }
+        ],
+        "types": [
+          "behavioural"
+        ],
+        "created_time": 1795165923000,
+        "first_seen_time": 1795165923000,
+        "last_seen_time": 1795165923000
+      },
+      "observables": [
+        {
+          "name": "device.hostname",
+          "type_id": 1,
+          "type": "Hostname",
+          "value": "ws042.corp.example"
+        },
+        {
+          "name": "actor.user",
+          "type_id": 4,
+          "type": "User Name",
+          "value": "corp\\jdoe"
+        },
+        {
+          "name": "process",
+          "type_id": 25,
+          "type": "Process",
+          "value": "ws042.corp.example|213ad3d6-c61e-5ed7-9aed-060feb16db36"
+        },
+        {
+          "name": "actor.process",
+          "type_id": 25,
+          "type": "Process",
+          "value": "ws042.corp.example|d7d788e1-a891-5dec-86b8-37da9dccf6dd"
+        }
+      ]
+    },
+    {
+      "class_uid": 2004,
+      "class_name": "Detection Finding",
+      "category_uid": 2,
+      "category_name": "Findings",
+      "activity_id": 1,
+      "activity_name": "Create",
+      "type_uid": 200401,
+      "type_name": "Detection Finding: Create",
+      "time": 1795165925000,
+      "time_dt": "2026-11-20T09:12:05Z",
+      "severity_id": 4,
+      "severity": "High",
+      "status_id": 1,
+      "status": "New",
+      "is_alert": true,
+      "confidence_score": 90,
+      "confidence_id": 3,
+      "confidence": "High",
+      "message": "Connection to a known C2 address",
+      "metadata": {
+        "version": "1.10.0",
+        "product": {
+          "name": "Sentinel",
+          "vendor_name": "Sentinel",
+          "version": "0.1.0"
+        },
+        "uid": "fnd--dca221f6-f2a5-510e-9380-386cf8428af5",
+        "labels": [
+          "origin:synthetic"
+        ],
+        "profiles": [
+          "datetime",
+          "osint"
+        ]
+      },
+      "finding_info": {
+        "uid": "fnd--dca221f6-f2a5-510e-9380-386cf8428af5",
+        "title": "Connection to a known C2 address",
+        "desc": "destination 203.0.113.50 matches indicator",
+        "analytic": {
+          "uid": "fp-c2-indicator-ip",
+          "name": "fp-c2-indicator-ip",
+          "type_id": 9,
+          "type": "Exact Data Match",
+          "version": "1"
+        },
+        "attacks": [
+          {
+            "technique": {
+              "uid": "T1071",
+              "name": "Application Layer Protocol",
+              "src_url": "https://attack.mitre.org/techniques/T1071"
+            },
+            "version": "20.1",
+            "sub_technique": {
+              "uid": "T1071.001",
+              "name": "Web Protocols",
+              "src_url": "https://attack.mitre.org/techniques/T1071/001"
+            },
+            "tactic": {
+              "uid": "TA0011",
+              "name": "Command and Control"
+            }
+          }
+        ],
+        "related_events": [
+          {
+            "uid": "evt--ce5d9004-e9a0-50e9-9f94-a0a89f410fff",
+            "type_uid": 400101,
+            "type_id": 1,
+            "severity_id": 1
+          }
+        ],
+        "types": [
+          "atomic"
+        ],
+        "created_time": 1795165925000,
+        "first_seen_time": 1795165925000,
+        "last_seen_time": 1795165925000
+      },
+      "observables": [
+        {
+          "name": "device.hostname",
+          "type_id": 1,
+          "type": "Hostname",
+          "value": "ws042.corp.example"
+        },
+        {
+          "name": "actor.user",
+          "type_id": 4,
+          "type": "User Name",
+          "value": "corp\\jdoe"
+        },
+        {
+          "name": "actor.process",
+          "type_id": 25,
+          "type": "Process",
+          "value": "ws042.corp.example|213ad3d6-c61e-5ed7-9aed-060feb16db36"
+        },
+        {
+          "name": "src_endpoint.ip",
+          "type_id": 2,
+          "type": "IP Address",
+          "value": "192.0.2.42"
+        },
+        {
+          "name": "dst_endpoint.ip",
+          "type_id": 2,
+          "type": "IP Address",
+          "value": "203.0.113.50"
+        }
+      ],
+      "osint": [
+        {
+          "uid": "indicator--ea041832-7ba2-5fe8-bba7-e21c33a5c993",
+          "type_id": 1,
+          "type": "IP Address",
+          "value": "203.0.113.50",
+          "confidence_id": 3,
+          "tlp": "AMBER"
+        }
+      ]
+    },
+    {
+      "class_uid": 2004,
+      "class_name": "Detection Finding",
+      "category_uid": 2,
+      "category_name": "Findings",
+      "activity_id": 1,
+      "activity_name": "Create",
+      "type_uid": 200401,
+      "type_name": "Detection Finding: Create",
+      "time": 1795166442000,
+      "time_dt": "2026-11-20T09:20:42Z",
+      "severity_id": 4,
+      "severity": "High",
+      "status_id": 1,
+      "status": "New",
+      "is_alert": true,
+      "confidence_score": 95,
+      "confidence_id": 3,
+      "confidence": "High",
+      "message": "LSASS memory dumped",
+      "metadata": {
+        "version": "1.10.0",
+        "product": {
+          "name": "Sentinel",
+          "vendor_name": "Sentinel",
+          "version": "0.1.0"
+        },
+        "uid": "fnd--feb09c84-4611-5bfc-a6b3-aa55d5ea65d7",
+        "labels": [
+          "origin:synthetic"
+        ],
+        "profiles": [
+          "datetime"
+        ]
+      },
+      "finding_info": {
+        "uid": "fnd--feb09c84-4611-5bfc-a6b3-aa55d5ea65d7",
+        "title": "LSASS memory dumped",
+        "desc": "procdump -ma lsass.exe; GrantedAccess 0x1fffff on lsass.exe",
+        "analytic": {
+          "uid": "fp-cred-lsass-dump",
+          "name": "fp-cred-lsass-dump",
+          "type_id": 2,
+          "type": "Behavioral",
+          "version": "1"
+        },
+        "attacks": [
+          {
+            "technique": {
+              "uid": "T1003",
+              "name": "OS Credential Dumping",
+              "src_url": "https://attack.mitre.org/techniques/T1003"
+            },
+            "version": "20.1",
+            "sub_technique": {
+              "uid": "T1003.001",
+              "name": "LSASS Memory",
+              "src_url": "https://attack.mitre.org/techniques/T1003/001"
+            },
+            "tactic": {
+              "uid": "TA0006",
+              "name": "Credential Access"
+            }
+          }
+        ],
+        "related_events": [
+          {
+            "uid": "evt--0674c5e2-91c4-514c-b186-c75a0cf29a2e",
+            "type_uid": 100701,
+            "type_id": 1,
+            "severity_id": 1
+          },
+          {
+            "uid": "evt--8cbfd19f-29b4-5556-9c89-b761c7a67e61",
+            "type_uid": 100703,
+            "type_id": 1,
+            "severity_id": 1
+          }
+        ],
+        "types": [
+          "behavioural"
+        ],
+        "created_time": 1795166442000,
+        "first_seen_time": 1795166441000,
+        "last_seen_time": 1795166442000
+      },
+      "observables": [
+        {
+          "name": "device.hostname",
+          "type_id": 1,
+          "type": "Hostname",
+          "value": "ws042.corp.example"
+        },
+        {
+          "name": "actor.user",
+          "type_id": 4,
+          "type": "User Name",
+          "value": "corp\\jdoe"
+        },
+        {
+          "name": "process",
+          "type_id": 25,
+          "type": "Process",
+          "value": "ws042.corp.example|b02a1a56-8da8-53b4-89c3-b3f72c7f4073"
+        },
+        {
+          "name": "actor.process",
+          "type_id": 25,
+          "type": "Process",
+          "value": "ws042.corp.example|213ad3d6-c61e-5ed7-9aed-060feb16db36"
+        },
+        {
+          "name": "process.file.hashes",
+          "type_id": 8,
+          "type": "Hash",
+          "value": "0000000000000000000000000000000000000000000000000000000000000001"
+        },
+        {
+          "name": "process",
+          "type_id": 25,
+          "type": "Process",
+          "value": "ws042.corp.example|3c2dc22c-d2f6-5242-bb09-ae015bff912c"
+        }
+      ]
+    },
+    {
+      "class_uid": 2004,
+      "class_name": "Detection Finding",
+      "category_uid": 2,
+      "category_name": "Findings",
+      "activity_id": 1,
+      "activity_name": "Create",
+      "type_uid": 200401,
+      "type_name": "Detection Finding: Create",
+      "time": 1795167255000,
+      "time_dt": "2026-11-20T09:34:15Z",
+      "severity_id": 5,
+      "severity": "Critical",
+      "status_id": 1,
+      "status": "New",
+      "is_alert": true,
+      "confidence_score": 90,
+      "confidence_id": 3,
+      "confidence": "High",
+      "message": "Service account PsExec to a tier0 host over ADMIN$",
+      "metadata": {
+        "version": "1.10.0",
+        "product": {
+          "name": "Sentinel",
+          "vendor_name": "Sentinel",
+          "version": "0.1.0"
+        },
+        "uid": "fnd--f28f66fe-4f55-51f2-9912-a1b30ed12895",
+        "labels": [
+          "origin:synthetic"
+        ],
+        "profiles": [
+          "datetime"
+        ]
+      },
+      "finding_info": {
+        "uid": "fnd--f28f66fe-4f55-51f2-9912-a1b30ed12895",
+        "title": "Service account PsExec to a tier0 host over ADMIN$",
+        "desc": "svc_backup network logon from a workstation to tier0; ADMIN$ access; PSEXESVC installed",
+        "analytic": {
+          "uid": "fp-lateral-admin-share-psexec",
+          "name": "fp-lateral-admin-share-psexec",
+          "type_id": 1,
+          "type": "Rule",
+          "version": "1"
+        },
+        "attacks": [
+          {
+            "technique": {
+              "uid": "T1078",
+              "name": "Valid Accounts",
+              "src_url": "https://attack.mitre.org/techniques/T1078"
+            },
+            "version": "20.1",
+            "sub_technique": {
+              "uid": "T1078.002",
+              "name": "Domain Accounts",
+              "src_url": "https://attack.mitre.org/techniques/T1078/002"
+            },
+            "tactics": [
+              {
+                "uid": "TA0005",
+                "name": "Stealth"
+              },
+              {
+                "uid": "TA0003",
+                "name": "Persistence"
+              },
+              {
+                "uid": "TA0004",
+                "name": "Privilege Escalation"
+              },
+              {
+                "uid": "TA0001",
+                "name": "Initial Access"
+              }
+            ]
+          },
+          {
+            "technique": {
+              "uid": "T1021",
+              "name": "Remote Services",
+              "src_url": "https://attack.mitre.org/techniques/T1021"
+            },
+            "version": "20.1",
+            "sub_technique": {
+              "uid": "T1021.002",
+              "name": "SMB/Windows Admin Shares",
+              "src_url": "https://attack.mitre.org/techniques/T1021/002"
+            },
+            "tactic": {
+              "uid": "TA0008",
+              "name": "Lateral Movement"
+            }
+          },
+          {
+            "technique": {
+              "uid": "T1569",
+              "name": "System Services",
+              "src_url": "https://attack.mitre.org/techniques/T1569"
+            },
+            "version": "20.1",
+            "sub_technique": {
+              "uid": "T1569.002",
+              "name": "Service Execution",
+              "src_url": "https://attack.mitre.org/techniques/T1569/002"
+            },
+            "tactic": {
+              "uid": "TA0002",
+              "name": "Execution"
+            }
+          }
+        ],
+        "related_events": [
+          {
+            "uid": "evt--b351eb4e-5043-59e3-be1b-533769b93f67",
+            "type_uid": 300201,
+            "type_id": 1,
+            "severity_id": 1
+          },
+          {
+            "uid": "evt--10e0b84e-f78d-5683-941f-a2c55707b3be",
+            "type_uid": 400699,
+            "type_id": 1,
+            "severity_id": 1
+          },
+          {
+            "uid": "evt--d0748dd3-3cd8-5411-bd7e-279315d02391",
+            "type_uid": 20100401,
+            "type_id": 1,
+            "severity_id": 1
+          }
+        ],
+        "types": [
+          "sequence"
+        ],
+        "created_time": 1795167255000,
+        "first_seen_time": 1795167250000,
+        "last_seen_time": 1795167255000
+      },
+      "observables": [
+        {
+          "name": "device.hostname",
+          "type_id": 1,
+          "type": "Hostname",
+          "value": "dc01.corp.example"
+        },
+        {
+          "name": "user",
+          "type_id": 4,
+          "type": "User Name",
+          "value": "corp\\svc_backup"
+        },
+        {
+          "name": "src_endpoint.ip",
+          "type_id": 2,
+          "type": "IP Address",
+          "value": "192.0.2.42"
+        },
+        {
+          "name": "win_service.name",
+          "type_id": 10,
+          "type": "Resource UID",
+          "value": "dc01.corp.example|psexesvc"
+        }
+      ]
+    }
+  ],
+  "events": [
+    {
+      "class_uid": 1007,
+      "class_name": "Process Activity",
+      "category_uid": 1,
+      "category_name": "System Activity",
+      "activity_id": 1,
+      "activity_name": "Launch",
+      "type_uid": 100701,
+      "type_name": "Process Activity: Launch",
+      "time": 1795165923000,
+      "time_dt": "2026-11-20T09:12:03Z",
+      "severity_id": 1,
+      "severity": "Informational",
+      "metadata": {
+        "version": "1.10.0",
+        "product": {
+          "name": "Sysmon",
+          "vendor_name": "Microsoft"
+        },
+        "uid": "evt--9e321644-213a-567a-b8af-4a0736790246",
+        "original_event_uid": "log--9cc84a62-d936-5e60-9bc5-50e07dc17a2f",
+        "log_name": "logs-sysmon-2026.11.20",
+        "log_provider": "sysmon",
+        "event_code": "1",
+        "labels": [
+          "origin:synthetic"
+        ],
+        "profiles": [
+          "host",
+          "datetime"
+        ]
+      },
+      "device": {
+        "type_id": 0,
+        "type": "Unknown",
+        "hostname": "WS042.corp.example",
+        "os": {
+          "name": "Windows",
+          "type_id": 100,
+          "type": "Windows"
+        }
+      },
+      "observables": [
+        {
+          "name": "device.hostname",
+          "type_id": 1,
+          "type": "Hostname",
+          "value": "ws042.corp.example"
+        },
+        {
+          "name": "actor.user",
+          "type_id": 4,
+          "type": "User Name",
+          "value": "corp\\jdoe"
+        },
+        {
+          "name": "process",
+          "type_id": 25,
+          "type": "Process",
+          "value": "ws042.corp.example|213ad3d6-c61e-5ed7-9aed-060feb16db36"
+        },
+        {
+          "name": "actor.process",
+          "type_id": 25,
+          "type": "Process",
+          "value": "ws042.corp.example|d7d788e1-a891-5dec-86b8-37da9dccf6dd"
+        }
+      ],
+      "raw_data": "{\"@timestamp\":\"2026-11-20T09:12:03Z\",\"winlog\":{\"channel\":\"Microsoft-Windows-Sysmon/Operational\",\"event_id\":1,\"computer_name\":\"WS042.corp.example\",\"record_id\":1001,\"event_data\":{\"Image\":\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\",\"CommandLine\":\"powershell.exe -nop -w hidden -enc SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQAIABOAGUAdAAuAFcAZQBiAEMAbABpAGUAbgB0ACkA\",\"ProcessId\":5532,\"ProcessGuid\":\"{213AD3D6-C61E-5ED7-9AED-060FEB16DB36}\",\"ParentImage\":\"C:\\\\Program Files\\\\Microsoft Office\\\\root\\\\Office16\\\\OUTLOOK.EXE\",\"ParentProcessId\":4120,\"ParentProcessGuid\":\"{D7D788E1-A891-5DEC-86B8-37DA9DCCF6DD}\",\"User\":\"CORP\\\\jdoe\",\"IntegrityLevel\":\"Medium\",\"CurrentDirectory\":\"C:\\\\Users\\\\jdoe\\\\\",\"LogonId\":\"0x3e7a1\"}}}",
+      "unmapped": {
+        "winlog.channel": "Microsoft-Windows-Sysmon/Operational",
+        "winlog.record_id": 1001,
+        "winlog.event_data.IntegrityLevel": "Medium",
+        "winlog.event_data.CurrentDirectory": "C:\\Users\\jdoe\\",
+        "winlog.event_data.LogonId": "0x3e7a1"
+      },
+      "process": {
+        "pid": 5532,
+        "uid": "{213AD3D6-C61E-5ED7-9AED-060FEB16DB36}",
+        "name": "powershell.exe",
+        "cmd_line": "powershell.exe -nop -w hidden -enc SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQAIABOAGUAdAAuAFcAZQBiAEMAbABpAGUAbgB0ACkA",
+        "created_time": 1795165923000,
+        "file": {
+          "name": "powershell.exe",
+          "path": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+          "type_id": 1,
+          "type": "Regular File"
+        },
+        "user": {
+          "name": "jdoe",
+          "domain": "CORP"
+        },
+        "parent_process": {
+          "pid": 4120,
+          "uid": "{D7D788E1-A891-5DEC-86B8-37DA9DCCF6DD}",
+          "name": "OUTLOOK.EXE",
+          "file": {
+            "name": "OUTLOOK.EXE",
+            "path": "C:\\Program Files\\Microsoft Office\\root\\Office16\\OUTLOOK.EXE",
+            "type_id": 1,
+            "type": "Regular File"
+          }
+        }
+      },
+      "actor": {
+        "user": {
+          "name": "jdoe",
+          "domain": "CORP"
+        },
+        "process": {
+          "pid": 4120,
+          "uid": "{D7D788E1-A891-5DEC-86B8-37DA9DCCF6DD}",
+          "name": "OUTLOOK.EXE",
+          "file": {
+            "name": "OUTLOOK.EXE",
+            "path": "C:\\Program Files\\Microsoft Office\\root\\Office16\\OUTLOOK.EXE",
+            "type_id": 1,
+            "type": "Regular File"
+          }
+        }
+      }
+    },
+    {
+      "class_uid": 4001,
+      "class_name": "Network Activity",
+      "category_uid": 4,
+      "category_name": "Network Activity",
+      "activity_id": 1,
+      "activity_name": "Open",
+      "type_uid": 400101,
+      "type_name": "Network Activity: Open",
+      "time": 1795165925000,
+      "time_dt": "2026-11-20T09:12:05Z",
+      "severity_id": 1,
+      "severity": "Informational",
+      "metadata": {
+        "version": "1.10.0",
+        "product": {
+          "name": "Sysmon",
+          "vendor_name": "Microsoft"
+        },
+        "uid": "evt--ce5d9004-e9a0-50e9-9f94-a0a89f410fff",
+        "original_event_uid": "log--cf355438-a9b0-548f-ae85-a33022181336",
+        "log_name": "logs-sysmon-2026.11.20",
+        "log_provider": "sysmon",
+        "event_code": "3",
+        "labels": [
+          "origin:synthetic"
+        ],
+        "profiles": [
+          "host",
+          "datetime"
+        ]
+      },
+      "device": {
+        "type_id": 0,
+        "type": "Unknown",
+        "hostname": "WS042.corp.example",
+        "os": {
+          "name": "Windows",
+          "type_id": 100,
+          "type": "Windows"
+        }
+      },
+      "observables": [
+        {
+          "name": "device.hostname",
+          "type_id": 1,
+          "type": "Hostname",
+          "value": "ws042.corp.example"
+        },
+        {
+          "name": "actor.user",
+          "type_id": 4,
+          "type": "User Name",
+          "value": "corp\\jdoe"
+        },
+        {
+          "name": "actor.process",
+          "type_id": 25,
+          "type": "Process",
+          "value": "ws042.corp.example|213ad3d6-c61e-5ed7-9aed-060feb16db36"
+        },
+        {
+          "name": "src_endpoint.ip",
+          "type_id": 2,
+          "type": "IP Address",
+          "value": "192.0.2.42"
+        },
+        {
+          "name": "dst_endpoint.ip",
+          "type_id": 2,
+          "type": "IP Address",
+          "value": "203.0.113.50"
+        }
+      ],
+      "raw_data": "{\"@timestamp\":\"2026-11-20T09:12:05Z\",\"winlog\":{\"channel\":\"Microsoft-Windows-Sysmon/Operational\",\"event_id\":3,\"computer_name\":\"WS042.corp.example\",\"record_id\":1002,\"event_data\":{\"Image\":\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\",\"ProcessId\":5532,\"ProcessGuid\":\"{213AD3D6-C61E-5ED7-9AED-060FEB16DB36}\",\"User\":\"CORP\\\\jdoe\",\"Protocol\":\"tcp\",\"Initiated\":\"true\",\"SourceIp\":\"192.0.2.42\",\"SourcePort\":49712,\"DestinationIp\":\"203.0.113.50\",\"DestinationPort\":443,\"SourceIsIpv6\":\"false\",\"DestinationIsIpv6\":\"false\"}}}",
+      "unmapped": {
+        "winlog.channel": "Microsoft-Windows-Sysmon/Operational",
+        "winlog.record_id": 1002,
+        "winlog.event_data.SourceIsIpv6": "false",
+        "winlog.event_data.DestinationIsIpv6": "false"
+      },
+      "actor": {
+        "user": {
+          "name": "jdoe",
+          "domain": "CORP"
+        },
+        "process": {
+          "pid": 5532,
+          "uid": "{213AD3D6-C61E-5ED7-9AED-060FEB16DB36}",
+          "name": "powershell.exe",
+          "file": {
+            "name": "powershell.exe",
+            "path": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+            "type_id": 1,
+            "type": "Regular File"
+          }
+        }
+      },
+      "src_endpoint": {
+        "ip": "192.0.2.42",
+        "port": 49712
+      },
+      "dst_endpoint": {
+        "ip": "203.0.113.50",
+        "port": 443
+      },
+      "connection_info": {
+        "protocol_name": "tcp",
+        "protocol_num": 6,
+        "direction_id": 2,
+        "direction": "Outbound"
+      }
+    },
+    {
+      "class_uid": 1007,
+      "class_name": "Process Activity",
+      "category_uid": 1,
+      "category_name": "System Activity",
+      "activity_id": 1,
+      "activity_name": "Launch",
+      "type_uid": 100701,
+      "type_name": "Process Activity: Launch",
+      "time": 1795166441000,
+      "time_dt": "2026-11-20T09:20:41Z",
+      "severity_id": 1,
+      "severity": "Informational",
+      "metadata": {
+        "version": "1.10.0",
+        "product": {
+          "name": "Sysmon",
+          "vendor_name": "Microsoft"
+        },
+        "uid": "evt--0674c5e2-91c4-514c-b186-c75a0cf29a2e",
+        "original_event_uid": "log--15755bb3-4a3f-5fe9-93cf-bf0d2781aef5",
+        "log_name": "logs-sysmon-2026.11.20",
+        "log_provider": "sysmon",
+        "event_code": "1",
+        "labels": [
+          "origin:synthetic"
+        ],
+        "profiles": [
+          "host",
+          "datetime"
+        ]
+      },
+      "device": {
+        "type_id": 0,
+        "type": "Unknown",
+        "hostname": "WS042.corp.example",
+        "os": {
+          "name": "Windows",
+          "type_id": 100,
+          "type": "Windows"
+        }
+      },
+      "observables": [
+        {
+          "name": "device.hostname",
+          "type_id": 1,
+          "type": "Hostname",
+          "value": "ws042.corp.example"
+        },
+        {
+          "name": "actor.user",
+          "type_id": 4,
+          "type": "User Name",
+          "value": "corp\\jdoe"
+        },
+        {
+          "name": "process",
+          "type_id": 25,
+          "type": "Process",
+          "value": "ws042.corp.example|b02a1a56-8da8-53b4-89c3-b3f72c7f4073"
+        },
+        {
+          "name": "actor.process",
+          "type_id": 25,
+          "type": "Process",
+          "value": "ws042.corp.example|213ad3d6-c61e-5ed7-9aed-060feb16db36"
+        },
+        {
+          "name": "process.file.hashes",
+          "type_id": 8,
+          "type": "Hash",
+          "value": "0000000000000000000000000000000000000000000000000000000000000001"
+        }
+      ],
+      "raw_data": "{\"@timestamp\":\"2026-11-20T09:20:41Z\",\"winlog\":{\"channel\":\"Microsoft-Windows-Sysmon/Operational\",\"event_id\":1,\"computer_name\":\"WS042.corp.example\",\"record_id\":1003,\"event_data\":{\"Image\":\"C:\\\\Users\\\\Public\\\\procdump64.exe\",\"CommandLine\":\"procdump64.exe -accepteula -ma lsass.exe C:\\\\Users\\\\Public\\\\l.dmp\",\"ProcessId\":6120,\"ProcessGuid\":\"{B02A1A56-8DA8-53B4-89C3-B3F72C7F4073}\",\"ParentImage\":\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\",\"ParentProcessId\":5532,\"ParentProcessGuid\":\"{213AD3D6-C61E-5ED7-9AED-060FEB16DB36}\",\"User\":\"CORP\\\\jdoe\",\"Hashes\":\"SHA256=0000000000000000000000000000000000000000000000000000000000000001\",\"IntegrityLevel\":\"High\",\"CurrentDirectory\":\"C:\\\\Users\\\\Public\\\\\",\"LogonId\":\"0x3e7a1\"}}}",
+      "unmapped": {
+        "winlog.channel": "Microsoft-Windows-Sysmon/Operational",
+        "winlog.record_id": 1003,
+        "winlog.event_data.IntegrityLevel": "High",
+        "winlog.event_data.CurrentDirectory": "C:\\Users\\Public\\",
+        "winlog.event_data.LogonId": "0x3e7a1"
+      },
+      "process": {
+        "pid": 6120,
+        "uid": "{B02A1A56-8DA8-53B4-89C3-B3F72C7F4073}",
+        "name": "procdump64.exe",
+        "cmd_line": "procdump64.exe -accepteula -ma lsass.exe C:\\Users\\Public\\l.dmp",
+        "created_time": 1795166441000,
+        "file": {
+          "name": "procdump64.exe",
+          "path": "C:\\Users\\Public\\procdump64.exe",
+          "type_id": 1,
+          "type": "Regular File",
+          "hashes": [
+            {
+              "algorithm_id": 3,
+              "algorithm": "SHA-256",
+              "value": "0000000000000000000000000000000000000000000000000000000000000001"
+            }
+          ]
+        },
+        "user": {
+          "name": "jdoe",
+          "domain": "CORP"
+        },
+        "parent_process": {
+          "pid": 5532,
+          "uid": "{213AD3D6-C61E-5ED7-9AED-060FEB16DB36}",
+          "name": "powershell.exe",
+          "file": {
+            "name": "powershell.exe",
+            "path": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+            "type_id": 1,
+            "type": "Regular File"
+          }
+        }
+      },
+      "actor": {
+        "user": {
+          "name": "jdoe",
+          "domain": "CORP"
+        },
+        "process": {
+          "pid": 5532,
+          "uid": "{213AD3D6-C61E-5ED7-9AED-060FEB16DB36}",
+          "name": "powershell.exe",
+          "file": {
+            "name": "powershell.exe",
+            "path": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+            "type_id": 1,
+            "type": "Regular File"
+          }
+        }
+      }
+    },
+    {
+      "class_uid": 1007,
+      "class_name": "Process Activity",
+      "category_uid": 1,
+      "category_name": "System Activity",
+      "activity_id": 3,
+      "activity_name": "Open",
+      "type_uid": 100703,
+      "type_name": "Process Activity: Open",
+      "time": 1795166442000,
+      "time_dt": "2026-11-20T09:20:42Z",
+      "severity_id": 1,
+      "severity": "Informational",
+      "metadata": {
+        "version": "1.10.0",
+        "product": {
+          "name": "Sysmon",
+          "vendor_name": "Microsoft"
+        },
+        "uid": "evt--8cbfd19f-29b4-5556-9c89-b761c7a67e61",
+        "original_event_uid": "log--bfff4e70-46f1-51bc-b413-a5202b92e691",
+        "log_name": "logs-sysmon-2026.11.20",
+        "log_provider": "sysmon",
+        "event_code": "10",
+        "labels": [
+          "origin:synthetic"
+        ],
+        "profiles": [
+          "host",
+          "datetime"
+        ]
+      },
+      "device": {
+        "type_id": 0,
+        "type": "Unknown",
+        "hostname": "WS042.corp.example",
+        "os": {
+          "name": "Windows",
+          "type_id": 100,
+          "type": "Windows"
+        }
+      },
+      "observables": [
+        {
+          "name": "device.hostname",
+          "type_id": 1,
+          "type": "Hostname",
+          "value": "ws042.corp.example"
+        },
+        {
+          "name": "actor.user",
+          "type_id": 4,
+          "type": "User Name",
+          "value": "corp\\jdoe"
+        },
+        {
+          "name": "actor.process",
+          "type_id": 25,
+          "type": "Process",
+          "value": "ws042.corp.example|b02a1a56-8da8-53b4-89c3-b3f72c7f4073"
+        },
+        {
+          "name": "process",
+          "type_id": 25,
+          "type": "Process",
+          "value": "ws042.corp.example|3c2dc22c-d2f6-5242-bb09-ae015bff912c"
+        }
+      ],
+      "raw_data": "{\"@timestamp\":\"2026-11-20T09:20:42Z\",\"winlog\":{\"channel\":\"Microsoft-Windows-Sysmon/Operational\",\"event_id\":10,\"computer_name\":\"WS042.corp.example\",\"record_id\":1004,\"event_data\":{\"SourceImage\":\"C:\\\\Users\\\\Public\\\\procdump64.exe\",\"SourceProcessId\":6120,\"SourceProcessGUID\":\"{B02A1A56-8DA8-53B4-89C3-B3F72C7F4073}\",\"SourceUser\":\"CORP\\\\jdoe\",\"TargetImage\":\"C:\\\\Windows\\\\System32\\\\lsass.exe\",\"TargetProcessId\":712,\"TargetProcessGUID\":\"{3C2DC22C-D2F6-5242-BB09-AE015BFF912C}\",\"GrantedAccess\":\"0x1fffff\",\"SourceThreadId\":6124,\"CallTrace\":\"C:\\\\Windows\\\\SYSTEM32\\\\ntdll.dll+9d4c4|UNKNOWN(00007FF6A1B2C3D4)\"}}}",
+      "unmapped": {
+        "winlog.channel": "Microsoft-Windows-Sysmon/Operational",
+        "winlog.record_id": 1004,
+        "winlog.event_data.SourceThreadId": 6124,
+        "winlog.event_data.CallTrace": "C:\\Windows\\SYSTEM32\\ntdll.dll+9d4c4|UNKNOWN(00007FF6A1B2C3D4)"
+      },
+      "actor": {
+        "user": {
+          "name": "jdoe",
+          "domain": "CORP"
+        },
+        "process": {
+          "pid": 6120,
+          "uid": "{B02A1A56-8DA8-53B4-89C3-B3F72C7F4073}",
+          "name": "procdump64.exe",
+          "file": {
+            "name": "procdump64.exe",
+            "path": "C:\\Users\\Public\\procdump64.exe",
+            "type_id": 1,
+            "type": "Regular File"
+          }
+        }
+      },
+      "process": {
+        "pid": 712,
+        "uid": "{3C2DC22C-D2F6-5242-BB09-AE015BFF912C}",
+        "name": "lsass.exe",
+        "file": {
+          "name": "lsass.exe",
+          "path": "C:\\Windows\\System32\\lsass.exe",
+          "type_id": 1,
+          "type": "Regular File"
+        }
+      },
+      "actual_permissions": 2097151
+    },
+    {
+      "class_uid": 3002,
+      "class_name": "Authentication",
+      "category_uid": 3,
+      "category_name": "Identity & Access Management",
+      "activity_id": 1,
+      "activity_name": "Logon",
+      "type_uid": 300201,
+      "type_name": "Authentication: Logon",
+      "time": 1795167250000,
+      "time_dt": "2026-11-20T09:34:10Z",
+      "severity_id": 1,
+      "severity": "Informational",
+      "metadata": {
+        "version": "1.10.0",
+        "product": {
+          "name": "Windows Security Auditing",
+          "vendor_name": "Microsoft"
+        },
+        "uid": "evt--b351eb4e-5043-59e3-be1b-533769b93f67",
+        "original_event_uid": "log--1ab4b51d-1ce0-5ea2-9e2a-2c17ca0c1000",
+        "log_name": "logs-windows-security-2026.11.20",
+        "log_provider": "windows-security",
+        "event_code": "4624",
+        "labels": [
+          "origin:synthetic"
+        ],
+        "profiles": [
+          "host",
+          "datetime"
+        ]
+      },
+      "device": {
+        "type_id": 0,
+        "type": "Unknown",
+        "hostname": "DC01.corp.example",
+        "os": {
+          "name": "Windows",
+          "type_id": 100,
+          "type": "Windows"
+        }
+      },
+      "observables": [
+        {
+          "name": "device.hostname",
+          "type_id": 1,
+          "type": "Hostname",
+          "value": "dc01.corp.example"
+        },
+        {
+          "name": "user",
+          "type_id": 4,
+          "type": "User Name",
+          "value": "corp\\svc_backup"
+        },
+        {
+          "name": "src_endpoint.ip",
+          "type_id": 2,
+          "type": "IP Address",
+          "value": "192.0.2.42"
+        }
+      ],
+      "raw_data": "{\"@timestamp\":\"2026-11-20T09:34:10Z\",\"winlog\":{\"channel\":\"Security\",\"event_id\":4624,\"computer_name\":\"DC01.corp.example\",\"record_id\":1005,\"event_data\":{\"LogonType\":3,\"TargetUserName\":\"svc_backup\",\"TargetDomainName\":\"CORP\",\"TargetUserSid\":\"S-1-5-21-1111111111-2222222222-3333333333-1107\",\"IpAddress\":\"192.0.2.42\",\"IpPort\":\"49821\",\"WorkstationName\":\"WS042\",\"AuthenticationPackageName\":\"NTLM\",\"LogonProcessName\":\"NtLmSsp \",\"LmPackageName\":\"NTLM V2\",\"KeyLength\":128,\"TargetLogonId\":\"0x8d21f3\"}}}",
+      "unmapped": {
+        "winlog.channel": "Security",
+        "winlog.record_id": 1005,
+        "winlog.event_data.LogonProcessName": "NtLmSsp ",
+        "winlog.event_data.LmPackageName": "NTLM V2",
+        "winlog.event_data.KeyLength": 128,
+        "winlog.event_data.TargetLogonId": "0x8d21f3"
+      },
+      "status_id": 1,
+      "status": "Success",
+      "user": {
+        "name": "svc_backup",
+        "domain": "CORP",
+        "uid": "S-1-5-21-1111111111-2222222222-3333333333-1107"
+      },
+      "logon_type_id": 3,
+      "logon_type": "Network",
+      "auth_protocol_id": 1,
+      "auth_protocol": "NTLM",
+      "is_remote": true,
+      "src_endpoint": {
+        "ip": "192.0.2.42",
+        "port": 49821,
+        "hostname": "WS042"
+      },
+      "dst_endpoint": {
+        "hostname": "DC01.corp.example"
+      }
+    },
+    {
+      "class_uid": 4006,
+      "class_name": "SMB Activity",
+      "category_uid": 4,
+      "category_name": "Network Activity",
+      "activity_id": 99,
+      "activity_name": "Share Access",
+      "type_uid": 400699,
+      "type_name": "SMB Activity: Other",
+      "time": 1795167252000,
+      "time_dt": "2026-11-20T09:34:12Z",
+      "severity_id": 1,
+      "severity": "Informational",
+      "metadata": {
+        "version": "1.10.0",
+        "product": {
+          "name": "Windows Security Auditing",
+          "vendor_name": "Microsoft"
+        },
+        "uid": "evt--10e0b84e-f78d-5683-941f-a2c55707b3be",
+        "original_event_uid": "log--9cdd8f53-744b-50d5-8236-8e200d64d5bb",
+        "log_name": "logs-windows-security-2026.11.20",
+        "log_provider": "windows-security",
+        "event_code": "5140",
+        "labels": [
+          "origin:synthetic"
+        ],
+        "profiles": [
+          "host",
+          "datetime"
+        ]
+      },
+      "device": {
+        "type_id": 0,
+        "type": "Unknown",
+        "hostname": "DC01.corp.example",
+        "os": {
+          "name": "Windows",
+          "type_id": 100,
+          "type": "Windows"
+        }
+      },
+      "observables": [
+        {
+          "name": "device.hostname",
+          "type_id": 1,
+          "type": "Hostname",
+          "value": "dc01.corp.example"
+        },
+        {
+          "name": "actor.user",
+          "type_id": 4,
+          "type": "User Name",
+          "value": "corp\\svc_backup"
+        },
+        {
+          "name": "src_endpoint.ip",
+          "type_id": 2,
+          "type": "IP Address",
+          "value": "192.0.2.42"
+        }
+      ],
+      "raw_data": "{\"@timestamp\":\"2026-11-20T09:34:12Z\",\"winlog\":{\"channel\":\"Security\",\"event_id\":5140,\"computer_name\":\"DC01.corp.example\",\"record_id\":1006,\"event_data\":{\"ShareName\":\"\\\\\\\\*\\\\ADMIN$\",\"ShareLocalPath\":\"\\\\??\\\\C:\\\\Windows\",\"SubjectUserName\":\"svc_backup\",\"SubjectDomainName\":\"CORP\",\"SubjectUserSid\":\"S-1-5-21-1111111111-2222222222-3333333333-1107\",\"IpAddress\":\"192.0.2.42\",\"IpPort\":\"49822\",\"AccessMask\":\"0x1\",\"ObjectType\":\"File\",\"SubjectLogonId\":\"0x8d21f3\"}}}",
+      "unmapped": {
+        "winlog.channel": "Security",
+        "winlog.record_id": 1006,
+        "winlog.event_data.ShareLocalPath": "\\??\\C:\\Windows",
+        "winlog.event_data.AccessMask": "0x1",
+        "winlog.event_data.ObjectType": "File",
+        "winlog.event_data.SubjectLogonId": "0x8d21f3"
+      },
+      "actor": {
+        "user": {
+          "name": "svc_backup",
+          "domain": "CORP",
+          "uid": "S-1-5-21-1111111111-2222222222-3333333333-1107"
+        }
+      },
+      "share": "\\\\*\\ADMIN$",
+      "share_type_id": 1,
+      "share_type": "File",
+      "src_endpoint": {
+        "ip": "192.0.2.42",
+        "port": 49822
+      }
+    },
+    {
+      "class_uid": 201004,
+      "class_name": "Windows Service Activity",
+      "category_uid": 1,
+      "category_name": "System Activity",
+      "activity_id": 1,
+      "activity_name": "Create",
+      "type_uid": 20100401,
+      "type_name": "Windows Service Activity: Create",
+      "time": 1795167255000,
+      "time_dt": "2026-11-20T09:34:15Z",
+      "severity_id": 1,
+      "severity": "Informational",
+      "metadata": {
+        "version": "1.10.0",
+        "product": {
+          "name": "Windows Security Auditing",
+          "vendor_name": "Microsoft"
+        },
+        "uid": "evt--d0748dd3-3cd8-5411-bd7e-279315d02391",
+        "original_event_uid": "log--fadd3e68-e83e-5b1f-a06f-a955199cfff7",
+        "log_name": "logs-windows-security-2026.11.20",
+        "log_provider": "windows-security",
+        "event_code": "7045",
+        "labels": [
+          "origin:synthetic"
+        ],
+        "profiles": [
+          "host",
+          "datetime"
+        ]
+      },
+      "device": {
+        "type_id": 0,
+        "type": "Unknown",
+        "hostname": "DC01.corp.example",
+        "os": {
+          "name": "Windows",
+          "type_id": 100,
+          "type": "Windows"
+        }
+      },
+      "observables": [
+        {
+          "name": "device.hostname",
+          "type_id": 1,
+          "type": "Hostname",
+          "value": "dc01.corp.example"
+        },
+        {
+          "name": "win_service.name",
+          "type_id": 10,
+          "type": "Resource UID",
+          "value": "dc01.corp.example|psexesvc"
+        }
+      ],
+      "raw_data": "{\"@timestamp\":\"2026-11-20T09:34:15Z\",\"winlog\":{\"channel\":\"Security\",\"event_id\":7045,\"computer_name\":\"DC01.corp.example\",\"record_id\":1007,\"event_data\":{\"ServiceName\":\"PSEXESVC\",\"ImagePath\":\"%SystemRoot%\\\\PSEXESVC.exe\",\"ServiceType\":\"user mode service\",\"StartType\":\"demand start\",\"AccountName\":\"LocalSystem\"}}}",
+      "unmapped": {
+        "winlog.channel": "Security",
+        "winlog.record_id": 1007
+      },
+      "win_service": {
+        "name": "PSEXESVC",
+        "cmd_line": "%SystemRoot%\\PSEXESVC.exe",
+        "service_start_type_id": 4,
+        "service_type_id": 3,
+        "service_start_name": "LocalSystem"
+      }
+    }
+  ],
+  "entities": [
+    {
+      "id": "ent--2eb55eec-b569-5870-9fd2-2ecebbc1eaf3",
+      "udm_version": "2",
+      "type": "process",
+      "key": "ws042.corp.example|213ad3d6-c61e-5ed7-9aed-060feb16db36",
+      "observable_type_id": 25,
+      "attributes": {
+        "name": "powershell.exe"
+      }
+    },
+    {
+      "id": "ent--49a6a66e-c028-567a-a6a9-062d5713fd18",
+      "udm_version": "2",
+      "type": "host",
+      "key": "ws042.corp.example",
+      "observable_type_id": 1,
+      "display_name": "WS042",
+      "criticality": "tier2",
+      "attributes": {
+        "ip": [
+          "192.0.2.42"
+        ]
+      }
+    },
+    {
+      "id": "ent--4c891fe7-1365-570e-8677-ac0bd0309ed4",
+      "udm_version": "2",
+      "type": "process",
+      "key": "ws042.corp.example|d7d788e1-a891-5dec-86b8-37da9dccf6dd",
+      "observable_type_id": 25,
+      "attributes": {
+        "name": "OUTLOOK.EXE"
+      }
+    },
+    {
+      "id": "ent--51c65a49-8eb6-56cb-9cf0-6135919c6ac9",
+      "udm_version": "2",
+      "type": "host",
+      "key": "dc01.corp.example",
+      "observable_type_id": 1,
+      "display_name": "DC01",
+      "criticality": "tier0",
+      "attributes": {
+        "ip": [
+          "192.0.2.10"
+        ]
+      }
+    },
+    {
+      "id": "ent--5f15e473-fd2e-5742-a019-bc3cfc5b6b36",
+      "udm_version": "2",
+      "type": "process",
+      "key": "ws042.corp.example|3c2dc22c-d2f6-5242-bb09-ae015bff912c",
+      "observable_type_id": 25,
+      "attributes": {
+        "name": "lsass.exe"
+      }
+    },
+    {
+      "id": "ent--64097b42-2f2d-583e-8cc7-a4cc9225cdf0",
+      "udm_version": "2",
+      "type": "ip",
+      "key": "203.0.113.50",
+      "observable_type_id": 2
+    },
+    {
+      "id": "ent--68dae847-ed73-5046-8102-aa84e7c30971",
+      "udm_version": "2",
+      "type": "service",
+      "key": "dc01.corp.example|psexesvc",
+      "observable_type_id": 10
+    },
+    {
+      "id": "ent--69d749d9-4a03-5d48-a2c2-396ca7ec5ac3",
+      "udm_version": "2",
+      "type": "process",
+      "key": "ws042.corp.example|b02a1a56-8da8-53b4-89c3-b3f72c7f4073",
+      "observable_type_id": 25,
+      "attributes": {
+        "name": "procdump64.exe"
+      }
+    },
+    {
+      "id": "ent--a4451cf2-52a0-51eb-8de0-2f6268a0fcd0",
+      "udm_version": "2",
+      "type": "ip",
+      "key": "192.0.2.42",
+      "observable_type_id": 2
+    },
+    {
+      "id": "ent--de6b6c52-afe8-5349-92b3-b8af87619e94",
+      "udm_version": "2",
+      "type": "user",
+      "key": "corp\\jdoe",
+      "observable_type_id": 4,
+      "display_name": "CORP\\jdoe",
+      "criticality": "tier3"
+    },
+    {
+      "id": "ent--efc12a9f-22e5-543a-b2b9-8a2edc1452d6",
+      "udm_version": "2",
+      "type": "file",
+      "key": "0000000000000000000000000000000000000000000000000000000000000001",
+      "observable_type_id": 8,
+      "attributes": {
+        "name": "procdump64.exe"
+      }
+    },
+    {
+      "id": "ent--ff0c7d46-6ead-51eb-87a7-52a3626ce2fb",
+      "udm_version": "2",
+      "type": "user",
+      "key": "corp\\svc_backup",
+      "observable_type_id": 4,
+      "display_name": "CORP\\svc_backup",
+      "criticality": "tier1",
+      "attributes": {
+        "privileged": true
+      }
+    }
+  ],
+  "chain": [
+    {
+      "technique": "T1059.001",
+      "first_seen": "2026-11-20T09:12:03Z",
+      "last_seen": "2026-11-20T09:12:03Z",
+      "finding_refs": [
+        "fnd--c22dfd65-f68c-503f-91d4-4e13bdd30c35"
+      ],
+      "tactic": {
+        "uid": "TA0002",
+        "name": "Execution"
+      }
+    },
+    {
+      "technique": "T1071.001",
+      "first_seen": "2026-11-20T09:12:05Z",
+      "last_seen": "2026-11-20T09:12:05Z",
+      "finding_refs": [
+        "fnd--dca221f6-f2a5-510e-9380-386cf8428af5"
+      ],
+      "tactic": {
+        "uid": "TA0011",
+        "name": "Command and Control"
+      }
+    },
+    {
+      "technique": "T1003.001",
+      "first_seen": "2026-11-20T09:20:41Z",
+      "last_seen": "2026-11-20T09:20:42Z",
+      "finding_refs": [
+        "fnd--feb09c84-4611-5bfc-a6b3-aa55d5ea65d7"
+      ],
+      "tactic": {
+        "uid": "TA0006",
+        "name": "Credential Access"
+      }
+    },
+    {
+      "technique": "T1078.002",
+      "first_seen": "2026-11-20T09:34:10Z",
+      "last_seen": "2026-11-20T09:34:15Z",
+      "finding_refs": [
+        "fnd--f28f66fe-4f55-51f2-9912-a1b30ed12895"
+      ]
+    },
+    {
+      "technique": "T1021.002",
+      "first_seen": "2026-11-20T09:34:10Z",
+      "last_seen": "2026-11-20T09:34:15Z",
+      "finding_refs": [
+        "fnd--f28f66fe-4f55-51f2-9912-a1b30ed12895"
+      ],
+      "tactic": {
+        "uid": "TA0008",
+        "name": "Lateral Movement"
+      }
+    },
+    {
+      "technique": "T1569.002",
+      "first_seen": "2026-11-20T09:34:10Z",
+      "last_seen": "2026-11-20T09:34:15Z",
+      "finding_refs": [
+        "fnd--f28f66fe-4f55-51f2-9912-a1b30ed12895"
+      ],
+      "tactic": {
+        "uid": "TA0002",
+        "name": "Execution"
+      }
+    }
+  ],
+  "indicators": [
+    {
+      "type": "indicator",
+      "spec_version": "2.1",
+      "id": "indicator--ea041832-7ba2-5fe8-bba7-e21c33a5c993",
+      "created": "2026-11-01T00:00:00Z",
+      "modified": "2026-11-01T00:00:00Z",
+      "name": "C2 server 203.0.113.50",
+      "description": "Synthetic C2 endpoint for the reference scenario.",
+      "indicator_types": [
+        "malicious-activity"
+      ],
+      "pattern": "[ipv4-addr:value = '203.0.113.50']",
+      "pattern_type": "stix",
+      "valid_from": "2026-11-01T00:00:00Z",
+      "valid_until": "2027-02-01T00:00:00Z",
+      "confidence": 90,
+      "labels": [
+        "origin:synthetic",
+        "c2"
+      ],
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "command-and-control"
+        }
+      ],
+      "external_references": [
+        {
+          "source_name": "mitre-attack",
+          "external_id": "T1071.001",
+          "url": "https://attack.mitre.org/techniques/T1071/001"
+        }
+      ],
+      "object_marking_refs": [
+        "marking-definition--f88d31f6-486f-44da-b317-01333bde0b82"
+      ]
+    }
+  ],
+  "analysis": [
+    {
+      "id": "ana--67aec873-c83a-5458-8962-37e638ee6955",
+      "udm_version": "2",
+      "incident_ref": "inc--61353a6a-ee30-5717-8af6-1d1bc7bc7e72",
+      "analyst": {
+        "kind": "agent",
+        "name": "analyst-agent:hypothesis",
+        "version": "0.1.0",
+        "model": "example-model"
+      },
+      "created_at": "2026-11-20T09:36:00Z",
+      "summary": "Credentials harvested on WS042 were reused within 14 minutes to execute on DC01; treat svc_backup as compromised.",
+      "claims": [
+        {
+          "statement": "svc_backup credentials were likely obtained from the LSASS dump on WS042.",
+          "evidence_refs": [
+            "fnd--feb09c84-4611-5bfc-a6b3-aa55d5ea65d7",
+            "evt--b351eb4e-5043-59e3-be1b-533769b93f67",
+            "ent--ff0c7d46-6ead-51eb-87a7-52a3626ce2fb"
+          ],
+          "confidence": 0.8
+        }
+      ],
+      "severity_proposal_id": 5,
+      "hunt_queries": [
+        {
+          "purpose": "Other hosts svc_backup logged on to from WS042 after the dump",
+          "language": "opensearch-dsl",
+          "expected_technique": "T1021.002",
+          "query": {
+            "bool": {
+              "filter": [
+                {
+                  "term": {
+                    "winlog.event_data.TargetUserName": "svc_backup"
+                  }
+                },
+                {
+                  "term": {
+                    "winlog.event_data.IpAddress": "192.0.2.42"
+                  }
+                },
+                {
+                  "range": {
+                    "@timestamp": {
+                      "gte": "2026-11-20T09:20:41Z"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "producer": {
+    "component": "sentinel-correlate",
+    "version": "0.1.0"
+  }
+}

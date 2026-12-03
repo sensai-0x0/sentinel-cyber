@@ -9,7 +9,7 @@
   events to the normaliser. Files here are for the harness, replay and fixtures.
 
 ## Rules
-`.agents/rules/data.md` and `security.md` (and `detection-engineering.md` for scenarios).
+`.agents/rules/data.md` and `security.md` (and `detection-engineering.md` and `evals.md` for scenarios).
 - Validate with `cargo run -q -p sentinel-eval -- validate siem/incoming`. A hook does it on write.
 - Reserved names, RFC 5737 IPs, fake hashes, `origin: synthetic`, deterministic IDs.
 - Ground truth for simulator runs belongs in the restricted ground-truth volume, not here.

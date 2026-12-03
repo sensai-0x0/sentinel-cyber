@@ -1,0 +1,124 @@
+{
+  "class_uid": 2004,
+  "class_name": "Detection Finding",
+  "category_uid": 2,
+  "category_name": "Findings",
+  "activity_id": 1,
+  "activity_name": "Create",
+  "type_uid": 200401,
+  "type_name": "Detection Finding: Create",
+  "time": 1795165925000,
+  "time_dt": "2026-11-20T09:12:05Z",
+  "severity_id": 4,
+  "severity": "High",
+  "status_id": 1,
+  "status": "New",
+  "is_alert": true,
+  "confidence_score": 90,
+  "confidence_id": 3,
+  "confidence": "High",
+  "message": "Connection to a known C2 address",
+  "metadata": {
+    "version": "1.10.0",
+    "product": {
+      "name": "Sentinel",
+      "vendor_name": "Sentinel",
+      "version": "0.1.0"
+    },
+    "uid": "fnd--dca221f6-f2a5-510e-9380-386cf8428af5",
+    "labels": [
+      "origin:synthetic"
+    ],
+    "profiles": [
+      "datetime",
+      "osint"
+    ]
+  },
+  "finding_info": {
+    "uid": "fnd--dca221f6-f2a5-510e-9380-386cf8428af5",
+    "title": "Connection to a known C2 address",
+    "desc": "destination 203.0.113.50 matches indicator",
+    "analytic": {
+      "uid": "fp-c2-indicator-ip",
+      "name": "fp-c2-indicator-ip",
+      "type_id": 9,
+      "type": "Exact Data Match",
+      "version": "1"
+    },
+    "attacks": [
+      {
+        "technique": {
+          "uid": "T1071",
+          "name": "Application Layer Protocol",
+          "src_url": "https://attack.mitre.org/techniques/T1071"
+        },
+        "version": "20.1",
+        "sub_technique": {
+          "uid": "T1071.001",
+          "name": "Web Protocols",
+          "src_url": "https://attack.mitre.org/techniques/T1071/001"
+        },
+        "tactic": {
+          "uid": "TA0011",
+          "name": "Command and Control"
+        }
+      }
+    ],
+    "related_events": [
+      {
+        "uid": "evt--ce5d9004-e9a0-50e9-9f94-a0a89f410fff",
+        "type_uid": 400101,
+        "type_id": 1,
+        "severity_id": 1
+      }
+    ],
+    "types": [
+      "atomic"
+    ],
+    "created_time": 1795165925000,
+    "first_seen_time": 1795165925000,
+    "last_seen_time": 1795165925000
+  },
+  "observables": [
+    {
+      "name": "device.hostname",
+      "type_id": 1,
+      "type": "Hostname",
+      "value": "ws042.corp.example"
+    },
+    {
+      "name": "actor.user",
+      "type_id": 4,
+      "type": "User Name",
+      "value": "corp\\jdoe"
+    },
+    {
+      "name": "actor.process",
+      "type_id": 25,
+      "type": "Process",
+      "value": "ws042.corp.example|213ad3d6-c61e-5ed7-9aed-060feb16db36"
+    },
+    {
+      "name": "src_endpoint.ip",
+      "type_id": 2,
+      "type": "IP Address",
+      "value": "192.0.2.42"
+    },
+    {
+      "name": "dst_endpoint.ip",
+      "type_id": 2,
+      "type": "IP Address",
+      "value": "203.0.113.50"
+    }
+  ],
+  "osint": [
+    {
+      "uid": "indicator--ea041832-7ba2-5fe8-bba7-e21c33a5c993",
+      "type_id": 1,
+      "type": "IP Address",
+      "value": "203.0.113.50",
+      "confidence_id": 3,
+      "tlp": "AMBER"
+    }
+  ]
+}
