@@ -1,0 +1,16 @@
+{
+  "id": "ent--51c65a49-8eb6-56cb-9cf0-6135919c6ac9",
+  "udm_version": "1",
+  "type": "host",
+  "key": "dc01.corp.example",
+  "display_name": "DC01",
+  "criticality": "tier0",
+  "attributes": {
+    "os": {
+      "family": "windows"
+    },
+    "ip": [
+      "192.0.2.10"
+    ]
+  }
+}

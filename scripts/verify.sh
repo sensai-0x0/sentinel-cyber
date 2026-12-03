@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Every quality gate in both languages. Exit non-zero if any fail.
-# Usage: scripts/verify.sh [rust|python|all]   (default: all)
+# Usage: scripts/verify.sh [rust|python|data|all]   (default: all)
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
@@ -33,6 +33,18 @@ if [[ "$scope" == all || "$scope" == python ]]; then
   run "mypy"         uv run --quiet mypy src tests
   run "pytest"       uv run --quiet pytest -q -m "not integration"
   popd >/dev/null || exit 1
+fi
+
+if [[ "$scope" == all || "$scope" == data ]]; then
+  # Every committed UDM file conforms to the schema and every scenario is referentially intact.
+  run "udm validate"     cargo run -q -p sentinel-eval -- validate schemas/udm/v1/examples siem/incoming threat-intel/incoming
+  # Harness self-test: the golden incident must pass every gate against the reference scenario.
+  golden=$(mktemp)
+  jq -c . schemas/udm/v1/examples/incident.json > "$golden"
+  run "harness golden"   cargo run -q -p sentinel-eval -- score --scenarios siem/incoming/synthetic/scenarios --predictions "$golden"
+  rm -f "$golden"
+  # Generated data is reproducible: regenerating the reference scenario changes nothing.
+  run "synthetic repro"  bash -c 'python3 -I scripts/synthetic/reference_scenario.py >/dev/null && git diff --quiet -- siem/incoming/synthetic/scenarios/ws-to-dc-credential-theft schemas/udm/v1/examples'
 fi
 
 if ((${#failed[@]})); then

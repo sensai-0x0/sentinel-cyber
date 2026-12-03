@@ -1,0 +1,56 @@
+{
+  "id": "scn--d22933fa-6cbc-514b-bd92-00dba7f532f2",
+  "udm_version": "1",
+  "origin": "synthetic",
+  "name": "ws-to-dc-credential-theft",
+  "description": "Phishing-launched PowerShell beacon on WS042 dumps LSASS, then svc_backup is reused over SMB/PsExec against DC01. Two benign look-alikes must stay out.",
+  "kind": "mixed",
+  "author": "sentinel reference generator",
+  "attack_version": "20.1",
+  "files": {
+    "logs": "logs.ndjson",
+    "events": "events.ndjson",
+    "entities": "entities.ndjson",
+    "indicators": "indicators.ndjson"
+  },
+  "expected_incidents": [
+    {
+      "label": "ws042-to-dc01-credential-theft",
+      "min_severity": "critical",
+      "techniques": [
+        "T1059.001",
+        "T1071.001",
+        "T1003.001",
+        "T1078.002",
+        "T1021.002",
+        "T1569.002"
+      ],
+      "ordered": true,
+      "event_refs": [
+        "evt--9e321644-213a-567a-b8af-4a0736790246",
+        "evt--ce5d9004-e9a0-50e9-9f94-a0a89f410fff",
+        "evt--0674c5e2-91c4-514c-b186-c75a0cf29a2e",
+        "evt--8cbfd19f-29b4-5556-9c89-b761c7a67e61",
+        "evt--b351eb4e-5043-59e3-be1b-533769b93f67",
+        "evt--10e0b84e-f78d-5683-941f-a2c55707b3be",
+        "evt--d0748dd3-3cd8-5411-bd7e-279315d02391"
+      ],
+      "entity_refs": [
+        "ent--49a6a66e-c028-567a-a6a9-062d5713fd18",
+        "ent--51c65a49-8eb6-56cb-9cf0-6135919c6ac9",
+        "ent--de6b6c52-afe8-5349-92b3-b8af87619e94",
+        "ent--ff0c7d46-6ead-51eb-87a7-52a3626ce2fb",
+        "ent--64097b42-2f2d-583e-8cc7-a4cc9225cdf0",
+        "ent--a4451cf2-52a0-51eb-8de0-2f6268a0fcd0",
+        "ent--136e694b-1746-55ae-8351-e45be992df0f",
+        "ent--2488d4c5-210c-59c9-886e-1aacf20c8c61",
+        "ent--326d5de0-2b1a-5bbf-9c10-b70074d2f101",
+        "ent--68dae847-ed73-5046-8102-aa84e7c30971"
+      ]
+    }
+  ],
+  "benign_event_refs": [
+    "evt--52a343b6-90c2-56c6-8f89-dec425e1c40f",
+    "evt--e2b385a3-db24-5bb5-8fe6-95f5ba947d3e"
+  ]
+}

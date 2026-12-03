@@ -1,0 +1,15 @@
+# Intel pulled back from OpenCTI to sharpen fingerprints. Consumed by the planned feedback job.
+schedule:
+  interval: 15m
+pull:
+  indicators:
+    pattern_types: [stix]
+    observable_types: [ip, domain, url, file, email_address]
+    min_confidence: 0.6           # 0..1 after rescaling from OpenCTI's 0..100
+    only_valid: true              # valid_until in the future
+    revoked: exclude
+  attack_patterns:
+    source: mitre                 # must agree with the pinned ATT&CK version (scripts/fetch-attack.sh)
+output:
+  incoming: threat-intel/incoming/opencti/indicators.ndjson     # UDM Indicator, git-ignored
+  compiled: threat-intel/processed/atomic/                      # per-type lookup sets, git-ignored

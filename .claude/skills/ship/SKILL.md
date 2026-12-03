@@ -28,8 +28,8 @@ failing gates as pre-existing, because building on red hides regressions.
 
 ## 3. Tests first
 - Decide which areas the task touches and read the matching rules in `.claude/rules/`.
-- Write the tests that define "done": unit/integration tests, contract tests, or eval fixtures
-  for detection work.
+- Write the tests that define "done": unit/integration tests, contract tests, or synthetic
+  scenarios for detection work.
 - Run them and confirm they **fail for the reason you expect**. A new test that passes before
   the change proves nothing; fix the test.
 
@@ -38,15 +38,15 @@ Implement the smallest change that makes the tests pass. For substantial work, d
 owning agent and give it the task, the tests, and the files:
 - Rust in `crates/` → `rust-pipeline-engineer`
 - Python in `python/` → `opencti-integrator`
-- `fingerprints/`, `fixtures/` → `detection-engineer`
+- `fingerprints/`, `siem/incoming/synthetic/` → `detection-engineer`
 - Crosses a boundary and no plan exists yet → `architect` first
 
 ## 5. Verify
 - Run `scripts/verify.sh` until all gates pass. **Never** delete, skip, `#[ignore]`, `xfail`
   or loosen a test or lint to get to green.
 - Then run the reviewers the change calls for, in parallel:
-  - touches `schemas/`, `alert.rs`, `sentinel-bus`, `contract.py`, `bus.py` → `contract-guardian`
-  - touches `fingerprints/`, `fixtures/`, triage or scoring → `detection-auditor`
+  - touches `schemas/`, `sentinel-core/src/udm`, `sentinel-bus`, `udm.py`, `integrity.py`, `bus.py` → `contract-guardian`
+  - touches `fingerprints/`, synthetic scenarios, correlation, triage or scoring → `detection-auditor`
   - adds dependencies, or touches I/O, credentials or LLM calls → `security-reviewer`
 - Address every `CHANGES REQUIRED` / `FAIL`, then re-run verify.
 - If still red after three fix attempts: STOP. Leave the branch uncommitted and report what is failing and why.

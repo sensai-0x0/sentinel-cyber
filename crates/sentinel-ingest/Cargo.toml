@@ -9,8 +9,8 @@ repository.workspace = true
 [dependencies]
 opensearch = { version = "2.4.0", default-features = false, features = ["rustls-tls"] }
 sentinel-core.workspace = true
-serde_json = "1.0.154"
-thiserror = "2.0.21"
+serde_json.workspace = true
+thiserror.workspace = true
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time"] }
 tracing = "0.1.44"
 url = "2.5.9"
