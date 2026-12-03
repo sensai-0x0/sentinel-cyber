@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Refuse commits that stage ground truth, label material, secrets or key files.
+# Enable once per clone:  git config core.hooksPath scripts/git-hooks
+set -euo pipefail
+exec python3 -I "$(git rev-parse --show-toplevel)/scripts/check_sensitive.py" --staged

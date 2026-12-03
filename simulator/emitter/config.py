@@ -1,11 +1,18 @@
-"""Typed settings: config/*.yaml for the simulation, environment for broker credentials.
+"""Typed settings: config/*.yaml for the simulation; the seed and broker credentials from env.
 
 Every model is frozen and forbids unknown keys, so a typo in a YAML file fails fast at startup
 instead of silently changing the simulation.
+
+The seed is label material. With it and the committed config anyone can rebuild the ground
+truth, so it never lives in a tracked file: it comes from `SENTINEL_SIM_SEED` (or an explicit
+override in tests). The committed scenario config holds only windows; the exact day, time and
+indicator of each planted scenario are drawn from the seed (`emitter.schedule`).
 """
 
 from __future__ import annotations
 
+import os
+from collections.abc import Mapping
 from datetime import datetime, time
 from enum import StrEnum
 from pathlib import Path
@@ -24,6 +31,13 @@ from pydantic import (
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 Probability = Annotated[float, Field(ge=0.0, le=1.0)]
+
+SEED_ENV = "SENTINEL_SIM_SEED"
+# A guessable seed is as good as a published one: anyone could enumerate small integers and
+# rebuild the labels. Seeds are 64-bit (`rng.derive` keeps 64 bits), drawn with `secrets`.
+MIN_SEED = 1 << 32
+# Keys that carry labels and must never appear in a committed config file.
+LABEL_KEYS = frozenset({"seed", "malicious_indicator"})
 PositiveFloat = Annotated[float, Field(gt=0.0)]
 
 
@@ -138,7 +152,11 @@ class WorkPattern(_Frozen):
 
 class GenerationConfig(_Frozen):
     simulation_id: str = Field(pattern=r"^[A-Z0-9-]{3,40}$")
-    seed: int
+    seed: int = Field(
+        ge=MIN_SEED,
+        lt=1 << 64,
+        description="Secret. From SENTINEL_SIM_SEED; never in a tracked file.",
+    )
     start: datetime
     duration_days: int = Field(ge=1, le=90)
     home_timezone: str = "Australia/Sydney"
@@ -177,15 +195,33 @@ class ScenarioName(StrEnum):
 
 
 class ScenarioSpec(_Frozen):
+    """Where a scenario may fall. The exact day and time come from the secret seed."""
+
     name: ScenarioName
     enabled: bool = True
-    day: int = Field(ge=0, description="Day offset from the simulation start.")
-    at: time = Field(description="Local start time in the home timezone.")
+    days: tuple[int, int] = Field(description="Inclusive day-offset range from the start.")
+    window: tuple[time, time] = Field(
+        description="Local start-time window in the home timezone; may wrap past midnight."
+    )
+
+    @field_validator("days")
+    @classmethod
+    def _ordered_days(cls, value: tuple[int, int]) -> tuple[int, int]:
+        low, high = value
+        if not 0 <= low <= high:
+            raise ValueError("days must be [first, last] with 0 <= first <= last")
+        return value
+
+    @field_validator("window")
+    @classmethod
+    def _non_empty_window(cls, value: tuple[time, time]) -> tuple[time, time]:
+        if value[0] == value[1]:
+            raise ValueError("window start and end must differ")
+        return value
 
 
 class ScenariosConfig(_Frozen):
     scenarios: tuple[ScenarioSpec, ...]
-    malicious_indicator: str = Field(pattern=r"^198\.51\.100\.\d{1,3}$")
 
     @model_validator(mode="after")
     def _unique(self) -> Self:
@@ -203,10 +239,10 @@ class SimulatorConfig(_Frozen):
     @model_validator(mode="after")
     def _scenarios_inside_run(self) -> Self:
         for spec in self.scenarios.scenarios:
-            if spec.enabled and spec.day >= self.generation.duration_days:
+            if spec.enabled and spec.days[1] >= self.generation.duration_days:
                 raise ValueError(
-                    f"{spec.name} is scheduled on day {spec.day} but the run lasts "
-                    f"{self.generation.duration_days} day(s); disable it or extend the run"
+                    f"{spec.name} may fall on day {spec.days[1]} but the run lasts "
+                    f"{self.generation.duration_days} day(s); narrow its days or extend the run"
                 )
         return self
 
@@ -231,17 +267,55 @@ class ConfigError(Exception):
     """Configuration is missing or invalid; the message says which file and why."""
 
 
-def load(config_dir: Path, *, overrides: dict[str, Any] | None = None) -> SimulatorConfig:
+def _reject_label_keys(path: Path, loaded: dict[str, Any]) -> None:
+    leaked = sorted(LABEL_KEYS & loaded.keys())
+    if leaked:
+        raise ConfigError(
+            f"{path} sets {', '.join(leaked)}; these are labels and must not be in a "
+            f"tracked file. Set the seed with {SEED_ENV}; indicators come from the seed."
+        )
+
+
+def _seed_from_env(environ: Mapping[str, str]) -> int:
+    raw = environ.get(SEED_ENV)
+    if raw is None or not raw.strip():
+        raise ConfigError(
+            f"{SEED_ENV} is not set. Generate a secret seed with "
+            "`python3 -c 'import secrets; print(secrets.randbits(64))'` and keep it out of git."
+        )
+    try:
+        return int(raw.strip())
+    except ValueError:
+        # Never echo the value: it is a secret.
+        raise ConfigError(f"{SEED_ENV} must be a decimal integer") from None
+
+
+def load(
+    config_dir: Path,
+    *,
+    overrides: dict[str, Any] | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> SimulatorConfig:
     """Load organisation.yaml, generation.yaml and scenarios.yaml from `config_dir`.
 
-    `overrides` replaces top-level generation keys (e.g. seed, duration_days) from the CLI.
+    `overrides` replaces top-level generation keys (e.g. seed, duration_days) from the CLI or
+    tests. Without a `seed` override the seed comes from `SENTINEL_SIM_SEED`.
     """
-    generation = {**_read_yaml(config_dir / "generation.yaml"), **(overrides or {})}
+    overrides = overrides or {}
+    generation_path = config_dir / "generation.yaml"
+    scenarios_path = config_dir / "scenarios.yaml"
+    generation_file = _read_yaml(generation_path)
+    scenarios_file = _read_yaml(scenarios_path)
+    _reject_label_keys(generation_path, generation_file)
+    _reject_label_keys(scenarios_path, scenarios_file)
+    generation = {**generation_file, **overrides}
+    if "seed" not in overrides:
+        generation["seed"] = _seed_from_env(os.environ if environ is None else environ)
     return SimulatorConfig.model_validate(
         {
             "organisation": _read_yaml(config_dir / "organisation.yaml"),
             "generation": generation,
-            "scenarios": _read_yaml(config_dir / "scenarios.yaml"),
+            "scenarios": scenarios_file,
         }
     )
 

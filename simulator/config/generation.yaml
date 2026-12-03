@@ -1,8 +1,9 @@
-# Event rates, work patterns, data-quality noise and the seed.
+# Event rates, work patterns and data-quality noise.
 # One seed drives the world, the generators and the scheduler; IDs are UUIDv5 (udm_ids),
 # so the same seed and config reproduce a byte-identical stream.
+# The seed is secret: with it anyone can rebuild the ground truth. It comes from the
+# SENTINEL_SIM_SEED environment variable and never appears in a tracked file.
 simulation_id: AU-ENTERPRISE-001
-seed: 42017
 start: "2026-12-01T00:00:00Z"
 duration_days: 7
 home_timezone: Australia/Sydney

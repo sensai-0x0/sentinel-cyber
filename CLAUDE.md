@@ -10,6 +10,9 @@ Everything above is shared with other agent tools. Below is specific to Claude C
 - **Area guides**: each area's `CLAUDE.md` imports its `AGENTS.md`.
 - **Hooks** (`.claude/hooks/`):
   - `guard-main.sh` blocks commits, merges and pushes to `main`, and force-pushes or deletes of `develop`.
+  - `guard-sensitive.sh` blocks a commit or push that would carry ground truth, label material (simulator
+    seed, exact scenario times, indicators), secrets or key files (`scripts/check_sensitive.py`).
+    For humans: `git config core.hooksPath scripts/git-hooks` enables the same check at commit time.
   - `format.sh` formats `.rs` and `.py` files on write.
   - `validate-data.sh` validates canonical-model data on write. If it reports an error, fix the data before moving on.
 - **Permissions**: `.env`, secrets and `**/restricted_ground_truth/**` are denied. Do not work around them.

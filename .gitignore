@@ -252,3 +252,15 @@ __marimo__/
 # Labels are restricted under any spelling; only the harness reads them, from local disk.
 **/ground_truth_restricted/
 **/restricted_ground_truth/
+# Sensitive by construction (scripts/check_sensitive.py refuses them too): local overrides,
+# environment files other than the example, key material, and labels under any file name.
+*.local.yaml
+*.local.yml
+*.local.json
+*.local.toml
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx

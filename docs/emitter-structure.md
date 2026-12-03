@@ -72,8 +72,8 @@ simulator/
 | `app/publishers/jsonl.py` | Writes NDJSON to `data/synthetic/` for offline runs and replay |
 | `app/publishers/nats.py` | Live publisher onto the message bus (see note 1) |
 | `config/organisation.yaml` | Size and shape of the organisation (departments, headcount, device mix, criticality tiers) |
-| `config/generation.yaml` | Event rates, diurnal patterns, noise levels, seed |
-| `config/scenarios.yaml` | Which scenarios run, when, and how often |
+| `config/generation.yaml` | Event rates, diurnal patterns, noise levels. **Not** the seed: it is secret and comes from `SENTINEL_SIM_SEED` |
+| `config/scenarios.yaml` | Which scenarios run and the day range and time window each may fall in. The exact times and the malicious indicator are drawn from the seed (`emitter/schedule.py`) |
 | `data/synthetic/` | Emitted telemetry (git-ignored except small committed samples) |
 | `data/restricted_ground_truth/` | Labels. Readable by the harness only, **never** by the analysis agents (see note 2) |
 
@@ -98,8 +98,12 @@ simulator/
 4. **Optionally also feed OpenSearch.** Production input is OpenSearch, not the bus. An
    `opensearch.py` publisher (bulk API) lets integration tests exercise the real point-in-time
    ingest path as well as the fast bus path.
-5. **Determinism.** One seed in `generation.yaml` drives the world, generators and scheduler, and
-   all IDs use `udm_ids` (UUIDv5), so a run can be reproduced exactly and diffed.
+5. **Determinism.** One seed drives the world, generators and scheduler, and all IDs use
+   `udm_ids` (UUIDv5), so a run can be reproduced exactly and diffed. The seed is label material:
+   with it and the committed config anyone can rebuild the ground truth. So it comes from
+   `SENTINEL_SIM_SEED` (64-bit, drawn with `secrets`) and never appears in a tracked file, and the
+   committed scenario config holds windows, not times. `scripts/check_sensitive.py` enforces this
+   in `verify.sh`, a Claude hook and the git pre-commit hook.
 6. **`tests/`** should include: world determinism (same seed gives byte-identical output), every
    emitted record validates against the canonical schemas, and every ground-truth reference resolves
    to an emitted record.
