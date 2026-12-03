@@ -17,8 +17,9 @@ QUEUE_BINDING: Final = "alert.*"
 DELIVERY_LIMIT: Final = 5
 DLX: Final = "sentinel.alerts.dlx"
 DEAD_LETTER_QUEUE: Final = "sentinel.alerts.dead"
-HEADER_CONTRACT_VERSION: Final = "x-contract-version"
+HEADER_UDM_VERSION: Final = "x-udm-version"
 CONTENT_TYPE: Final = "application/json"
+# Payload: a UDM WireIncident (schemas/udm/v1/udm.schema.json#/$defs/WireIncident).
 
 # Consumer settings: ack only after OpenCTI accepted the bundle (at-least-once);
 # idempotent STIX IDs make redelivery safe.

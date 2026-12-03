@@ -22,5 +22,6 @@ def test_constants_match_shared_topology() -> None:
     assert t["queue"]["type"] == "quorum"
     assert t["queue"]["delivery_limit"] == bus.DELIVERY_LIMIT
     assert t["dead_letter"] == {"exchange": bus.DLX, "queue": bus.DEAD_LETTER_QUEUE}
-    assert t["headers"]["contract_version"] == bus.HEADER_CONTRACT_VERSION
+    assert t["headers"] == {"udm_version": bus.HEADER_UDM_VERSION}
     assert t["content_type"] == bus.CONTENT_TYPE
+    assert "#/$defs/WireIncident" in t["payload"]
