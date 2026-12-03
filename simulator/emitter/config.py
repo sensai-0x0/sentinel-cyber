@@ -25,6 +25,7 @@ from pydantic import (
     ConfigDict,
     Field,
     SecretStr,
+    ValidationError,
     field_validator,
     model_validator,
 )
@@ -36,6 +37,10 @@ SEED_ENV = "SENTINEL_SIM_SEED"
 # A guessable seed is as good as a published one: anyone could enumerate small integers and
 # rebuild the labels. Seeds are 64-bit (`rng.derive` keeps 64 bits), drawn with `secrets`.
 MIN_SEED = 1 << 32
+MAX_SEED = 1 << 64
+# Windows narrower than this would publish an exact time in all but name.
+MIN_WINDOW_MINUTES = 120
+MIN_DAY_SPAN = 2
 # Keys that carry labels and must never appear in a committed config file.
 LABEL_KEYS = frozenset({"seed", "malicious_indicator"})
 PositiveFloat = Annotated[float, Field(gt=0.0)]
@@ -152,10 +157,13 @@ class WorkPattern(_Frozen):
 
 class GenerationConfig(_Frozen):
     simulation_id: str = Field(pattern=r"^[A-Z0-9-]{3,40}$")
+    # Secret: hidden from repr() and model_dump() so a logged or dumped config cannot leak it.
     seed: int = Field(
         ge=MIN_SEED,
-        lt=1 << 64,
-        description="Secret. From SENTINEL_SIM_SEED; never in a tracked file.",
+        lt=MAX_SEED,
+        repr=False,
+        exclude=True,
+        description="Secret. From SENTINEL_SIM_SEED; never in a tracked file or on a command line.",
     )
     start: datetime
     duration_days: int = Field(ge=1, le=90)
@@ -210,13 +218,16 @@ class ScenarioSpec(_Frozen):
         low, high = value
         if not 0 <= low <= high:
             raise ValueError("days must be [first, last] with 0 <= first <= last")
+        if high - low + 1 < MIN_DAY_SPAN:
+            raise ValueError(f"days must span at least {MIN_DAY_SPAN} days")
         return value
 
     @field_validator("window")
     @classmethod
-    def _non_empty_window(cls, value: tuple[time, time]) -> tuple[time, time]:
-        if value[0] == value[1]:
-            raise ValueError("window start and end must differ")
+    def _wide_window(cls, value: tuple[time, time]) -> tuple[time, time]:
+        begin, end = (t.hour * 60 + t.minute for t in value)
+        if (end - begin) % (24 * 60) < MIN_WINDOW_MINUTES:
+            raise ValueError(f"window must be at least {MIN_WINDOW_MINUTES} minutes wide")
         return value
 
 
@@ -284,10 +295,20 @@ def _seed_from_env(environ: Mapping[str, str]) -> int:
             "`python3 -c 'import secrets; print(secrets.randbits(64))'` and keep it out of git."
         )
     try:
-        return int(raw.strip())
+        seed = int(raw.strip())
     except ValueError:
         # Never echo the value: it is a secret.
         raise ConfigError(f"{SEED_ENV} must be a decimal integer") from None
+    return _checked_seed(seed)
+
+
+def _checked_seed(seed: object) -> int:
+    """Range-check here so pydantic never sees a bad seed and echoes it in an error."""
+    if isinstance(seed, bool) or not isinstance(seed, int) or not MIN_SEED <= seed < MAX_SEED:
+        raise ConfigError(
+            "the seed must be an integer in [2**32, 2**64); draw one with secrets.randbits(64)"
+        )
+    return seed
 
 
 def load(
@@ -298,8 +319,11 @@ def load(
 ) -> SimulatorConfig:
     """Load organisation.yaml, generation.yaml and scenarios.yaml from `config_dir`.
 
-    `overrides` replaces top-level generation keys (e.g. seed, duration_days) from the CLI or
-    tests. Without a `seed` override the seed comes from `SENTINEL_SIM_SEED`.
+    `overrides` replaces top-level generation keys (e.g. duration_days). A `seed` override is
+    for tests only: never put the seed on a command line, where `ps` and shell history keep it.
+    Without one the seed comes from `SENTINEL_SIM_SEED`.
+
+    Validation errors are reported without their input values, which could hold the seed.
     """
     overrides = overrides or {}
     generation_path = config_dir / "generation.yaml"
@@ -309,15 +333,24 @@ def load(
     _reject_label_keys(generation_path, generation_file)
     _reject_label_keys(scenarios_path, scenarios_file)
     generation = {**generation_file, **overrides}
-    if "seed" not in overrides:
+    if "seed" in overrides:
+        generation["seed"] = _checked_seed(overrides["seed"])
+    else:
         generation["seed"] = _seed_from_env(os.environ if environ is None else environ)
-    return SimulatorConfig.model_validate(
-        {
-            "organisation": _read_yaml(config_dir / "organisation.yaml"),
-            "generation": generation,
-            "scenarios": scenarios_file,
-        }
-    )
+    try:
+        return SimulatorConfig.model_validate(
+            {
+                "organisation": _read_yaml(config_dir / "organisation.yaml"),
+                "generation": generation,
+                "scenarios": scenarios_file,
+            }
+        )
+    except ValidationError as error:
+        problems = "; ".join(
+            f"{'.'.join(str(part) for part in item['loc']) or 'config'}: {item['msg']}"
+            for item in error.errors(include_input=False, include_url=False)
+        )
+        raise ConfigError(f"invalid simulator config: {problems}") from None
 
 
 class BrokerSettings(BaseSettings):

@@ -23,7 +23,9 @@ export SENTINEL_SIM_SEED="$(python3 -c 'import secrets; print(secrets.randbits(6
 `config/scenarios.yaml` holds only day ranges and time windows; `emitter/schedule.py` draws the exact
 times and the malicious indicator from the seed. The dataset in `sentinel_event_logs_dataset/` is
 **retired**: its labels are in git history. `scripts/check_sensitive.py` (verify gate, Claude hook,
-`scripts/git-hooks/pre-commit`) refuses ground truth, seeds, exact scenario times and secrets.
+`scripts/git-hooks/pre-commit` and `pre-push`) refuses ground truth, seeds, exact scenario times and
+secrets, including in commits that a later commit deleted them from. The seed never appears in
+`repr()`, dumps or error messages; never pass it on a command line.
 
 ## Rules
 `.agents/rules/simulator.md`, `python.md`, `data.md`, `security.md`.

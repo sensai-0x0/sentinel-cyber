@@ -45,9 +45,42 @@ def test_bad_seed_is_not_echoed() -> None:
     assert bad_value not in str(error.value)
 
 
-def test_guessable_seed_is_rejected() -> None:
-    with pytest.raises(ValueError, match="seed"):
-        config.load(CONFIG_DIR, environ={config.SEED_ENV: "42017"})
+@pytest.mark.parametrize("value", ["42017", str(1 << 64), str((1 << 128) + 12345)])
+def test_out_of_range_seed_is_rejected_without_echo(value: str) -> None:
+    with pytest.raises(config.ConfigError) as error:
+        config.load(CONFIG_DIR, environ={config.SEED_ENV: value})
+    assert value not in str(error.value)
+    assert error.value.__cause__ is None
+
+
+def test_seed_is_hidden_from_repr_and_dumps() -> None:
+    cfg = _load()
+    for text in (repr(cfg), str(cfg), cfg.model_dump_json(), str(cfg.model_dump())):
+        assert str(SEED_A) not in text
+
+
+def test_validation_errors_do_not_echo_the_seed(tmp_path: Path) -> None:
+    for name in ("organisation.yaml", "scenarios.yaml"):
+        (tmp_path / name).write_text((CONFIG_DIR / name).read_text(encoding="utf-8"))
+    generation = (CONFIG_DIR / "generation.yaml").read_text(encoding="utf-8")
+    (tmp_path / "generation.yaml").write_text(
+        generation.replace("duration_days: 7", "duration_days: 1")
+    )
+    with pytest.raises(config.ConfigError) as error:
+        config.load(tmp_path, environ={config.SEED_ENV: str(SEED_A)})
+    assert "duration" in str(error.value) or "day" in str(error.value)
+    assert str(SEED_A) not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("days", "window"),
+    [((1, 1), ("20:02", "23:00")), ((0, 6), ("20:02", "20:03")), ((0, 6), ("23:30", "00:30"))],
+)
+def test_narrow_scenario_spec_is_rejected(days: tuple[int, int], window: tuple[str, str]) -> None:
+    with pytest.raises(ValueError, match="at least"):
+        config.ScenarioSpec.model_validate(
+            {"name": "t01-known-malicious-indicator", "days": days, "window": window}
+        )
 
 
 @pytest.mark.parametrize("key", sorted(config.LABEL_KEYS))

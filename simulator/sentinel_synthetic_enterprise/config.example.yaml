@@ -1,6 +1,6 @@
 simulation:
   id: AU-ENTERPRISE-001
-  seed: 42
+  # The seed is secret and comes from the SENTINEL_SIM_SEED environment variable.
   duration_days: 7
   clock_speed: 1
   average_events_per_second:
