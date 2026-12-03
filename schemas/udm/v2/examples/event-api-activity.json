@@ -1,0 +1,87 @@
+{
+  "class_uid": 6003,
+  "class_name": "API Activity",
+  "category_uid": 6,
+  "category_name": "Application Activity",
+  "activity_id": 1,
+  "activity_name": "Create",
+  "type_uid": 600301,
+  "type_name": "API Activity: Create",
+  "time": 1795165512481,
+  "time_dt": "2026-11-20T09:05:12.481Z",
+  "severity_id": 1,
+  "severity": "Informational",
+  "metadata": {
+    "version": "1.10.0",
+    "product": {
+      "name": "Azure Activity Log",
+      "vendor_name": "Microsoft"
+    },
+    "uid": "evt--bf6bc3a2-1b4d-5370-a1f1-c561587efb94",
+    "original_event_uid": "log--c8d83a78-7910-5b48-b004-e8cb42e5cf13",
+    "log_name": "logs-azure-activity-2026.11.20",
+    "log_provider": "azure-activity",
+    "labels": [
+      "origin:synthetic"
+    ],
+    "profiles": [
+      "datetime"
+    ],
+    "correlation_uid": "azure-3c9e01d2"
+  },
+  "observables": [
+    {
+      "name": "actor.user",
+      "type_id": 4,
+      "type": "User Name",
+      "value": "jdoe@corp.example"
+    },
+    {
+      "name": "src_endpoint.ip",
+      "type_id": 2,
+      "type": "IP Address",
+      "value": "198.51.100.23"
+    },
+    {
+      "name": "resources.uid",
+      "type_id": 10,
+      "type": "Resource UID",
+      "value": "/subscriptions/0b5e7a1c-0000-4000-8000-00000000c0de/resourcegroups/rg-payroll/providers/microsoft.authorization/roleassignments/6f1d2c3b-0000-4000-8000-0000000000a1"
+    }
+  ],
+  "actor": {
+    "user": {
+      "name": "jdoe@corp.example",
+      "uid": "a1b2c3d4-0000-4000-8000-000000000042"
+    }
+  },
+  "api": {
+    "operation": "MICROSOFT.AUTHORIZATION/ROLEASSIGNMENTS/WRITE",
+    "service": {
+      "name": "MICROSOFT.AUTHORIZATION"
+    }
+  },
+  "resources": [
+    {
+      "uid": "/SUBSCRIPTIONS/0B5E7A1C-0000-4000-8000-00000000C0DE/RESOURCEGROUPS/RG-PAYROLL/PROVIDERS/MICROSOFT.AUTHORIZATION/ROLEASSIGNMENTS/6F1D2C3B-0000-4000-8000-0000000000A1",
+      "type": "MICROSOFT.AUTHORIZATION/ROLEASSIGNMENTS"
+    }
+  ],
+  "src_endpoint": {
+    "ip": "198.51.100.23"
+  },
+  "status_id": 1,
+  "status": "Success",
+  "status_code": "Succeeded",
+  "status_detail": "Succeeded.OK",
+  "raw_data": "{\"time\":\"2026-11-20T09:05:12.481Z\",\"resourceId\":\"/SUBSCRIPTIONS/0B5E7A1C-0000-4000-8000-00000000C0DE/RESOURCEGROUPS/RG-PAYROLL/PROVIDERS/MICROSOFT.AUTHORIZATION/ROLEASSIGNMENTS/6F1D2C3B-0000-4000-8000-0000000000A1\",\"operationName\":\"MICROSOFT.AUTHORIZATION/ROLEASSIGNMENTS/WRITE\",\"category\":\"Administrative\",\"resultType\":\"Succeeded\",\"resultSignature\":\"Succeeded.OK\",\"level\":\"Informational\",\"callerIpAddress\":\"198.51.100.23\",\"correlationId\":\"azure-3c9e01d2\",\"identity\":{\"claims\":{\"http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn\":\"jdoe@corp.example\",\"http://schemas.microsoft.com/identity/claims/objectidentifier\":\"a1b2c3d4-0000-4000-8000-000000000042\"},\"authorization\":{\"action\":\"MICROSOFT.AUTHORIZATION/ROLEASSIGNMENTS/WRITE\",\"scope\":\"/subscriptions/0b5e7a1c-0000-4000-8000-00000000c0de/resourcegroups/rg-payroll/providers/microsoft.authorization/roleassignments/6f1d2c3b-0000-4000-8000-0000000000a1\"}},\"properties\":{\"eventCategory\":\"Administrative\",\"entity\":\"/subscriptions/0b5e7a1c-0000-4000-8000-00000000c0de/resourcegroups/rg-payroll/providers/microsoft.authorization/roleassignments/6f1d2c3b-0000-4000-8000-0000000000a1\",\"hierarchy\":\"corp\"}}",
+  "unmapped": {
+    "category": "Administrative",
+    "level": "Informational",
+    "identity.authorization.action": "MICROSOFT.AUTHORIZATION/ROLEASSIGNMENTS/WRITE",
+    "identity.authorization.scope": "/subscriptions/0b5e7a1c-0000-4000-8000-00000000c0de/resourcegroups/rg-payroll/providers/microsoft.authorization/roleassignments/6f1d2c3b-0000-4000-8000-0000000000a1",
+    "properties.eventCategory": "Administrative",
+    "properties.entity": "/subscriptions/0b5e7a1c-0000-4000-8000-00000000c0de/resourcegroups/rg-payroll/providers/microsoft.authorization/roleassignments/6f1d2c3b-0000-4000-8000-0000000000a1",
+    "properties.hierarchy": "corp"
+  }
+}

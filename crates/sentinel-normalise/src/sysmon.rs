@@ -151,6 +151,8 @@ impl Normaliser for Sysmon1 {
         base.actor = Some(Actor {
             user: Some(user),
             process: Some(parent),
+            app_name: None,
+            session: None,
             extra: Extra::new(),
         });
         base.observables.extend(
@@ -284,6 +286,8 @@ impl Normaliser for Sysmon3 {
                 file: Some(file(&raw.image)),
                 ..Process::default()
             }),
+            app_name: None,
+            session: None,
             extra: Extra::new(),
         });
         base.observables.extend(
@@ -426,6 +430,8 @@ impl Normaliser for Sysmon10 {
                 file: Some(file(&raw.source_image)),
                 ..Process::default()
             }),
+            app_name: None,
+            session: None,
             extra: Extra::new(),
         });
         base.observables.extend(

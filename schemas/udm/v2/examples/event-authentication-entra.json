@@ -1,0 +1,90 @@
+{
+  "class_uid": 3002,
+  "class_name": "Authentication",
+  "category_uid": 3,
+  "category_name": "Identity & Access Management",
+  "activity_id": 1,
+  "activity_name": "Logon",
+  "type_uid": 300201,
+  "type_name": "Authentication: Logon",
+  "time": 1795161520733,
+  "time_dt": "2026-11-20T07:58:40.733Z",
+  "severity_id": 1,
+  "severity": "Informational",
+  "metadata": {
+    "version": "1.10.0",
+    "product": {
+      "name": "Entra ID Sign-in Logs",
+      "vendor_name": "Microsoft"
+    },
+    "uid": "evt--ea5a90b6-a111-59ca-a0e5-9fc298602729",
+    "original_event_uid": "log--1286b936-6061-5158-8b7b-c270258b3101",
+    "log_name": "logs-entra-signin-2026.11.20",
+    "log_provider": "entra-signin",
+    "labels": [
+      "origin:synthetic"
+    ],
+    "profiles": [
+      "host",
+      "datetime"
+    ],
+    "correlation_uid": "correlation-5b7e2a90"
+  },
+  "observables": [
+    {
+      "name": "user",
+      "type_id": 4,
+      "type": "User Name",
+      "value": "jdoe@corp.example"
+    },
+    {
+      "name": "src_endpoint.ip",
+      "type_id": 2,
+      "type": "IP Address",
+      "value": "203.0.113.77"
+    }
+  ],
+  "device": {
+    "type_id": 0,
+    "type": "Unknown",
+    "hostname": "WS042",
+    "uid": "4e0c1d2a-0000-4000-8000-000000000042",
+    "os": {
+      "name": "Windows",
+      "type_id": 100,
+      "type": "Windows"
+    }
+  },
+  "user": {
+    "name": "jdoe@corp.example",
+    "uid": "a1b2c3d4-0000-4000-8000-000000000042"
+  },
+  "is_mfa": true,
+  "service": {
+    "name": "Office 365 Exchange Online",
+    "uid": "00000000-0000-4000-8000-0000000000a1"
+  },
+  "src_endpoint": {
+    "ip": "203.0.113.77",
+    "location": {
+      "country": "AU"
+    }
+  },
+  "status_id": 2,
+  "status": "Failure",
+  "status_code": "500121",
+  "status_detail": "Authentication failed during strong authentication request.",
+  "raw_data": "{\"time\":\"2026-11-20T07:58:40.733Z\",\"resourceId\":\"/tenants/corp/providers/Microsoft.aadiam\",\"operationName\":\"Sign-in activity\",\"category\":\"SignInLogs\",\"resultType\":\"500121\",\"resultDescription\":\"Authentication failed during strong authentication request.\",\"callerIpAddress\":\"203.0.113.77\",\"correlationId\":\"correlation-5b7e2a90\",\"identity\":\"jdoe@corp.example\",\"properties\":{\"id\":\"signin-9f4c1e27\",\"createdDateTime\":\"2026-11-20T07:58:40.733Z\",\"userPrincipalName\":\"jdoe@corp.example\",\"userId\":\"a1b2c3d4-0000-4000-8000-000000000042\",\"appDisplayName\":\"Office 365 Exchange Online\",\"appId\":\"00000000-0000-4000-8000-0000000000a1\",\"ipAddress\":\"203.0.113.77\",\"clientAppUsed\":\"Browser\",\"isInteractive\":true,\"conditionalAccessStatus\":\"notApplied\",\"authenticationRequirement\":\"multiFactorAuthentication\",\"status\":{\"errorCode\":500121,\"failureReason\":\"Authentication failed during strong authentication request.\"},\"deviceDetail\":{\"deviceId\":\"4e0c1d2a-0000-4000-8000-000000000042\",\"displayName\":\"WS042\",\"operatingSystem\":\"Windows\",\"isCompliant\":true,\"trustType\":\"Azure AD joined\"},\"location\":{\"countryOrRegion\":\"AU\"},\"riskLevelDuringSignIn\":\"none\"}}",
+  "unmapped": {
+    "resourceId": "/tenants/corp/providers/Microsoft.aadiam",
+    "operationName": "Sign-in activity",
+    "category": "SignInLogs",
+    "properties.id": "signin-9f4c1e27",
+    "properties.clientAppUsed": "Browser",
+    "properties.isInteractive": true,
+    "properties.conditionalAccessStatus": "notApplied",
+    "properties.deviceDetail.isCompliant": true,
+    "properties.deviceDetail.trustType": "Azure AD joined",
+    "properties.riskLevelDuringSignIn": "none"
+  }
+}

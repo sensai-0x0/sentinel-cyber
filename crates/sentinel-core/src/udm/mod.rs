@@ -50,8 +50,9 @@ pub use cloudevents::{
 };
 pub use entity::{Criticality, Entity, EntityType};
 pub use events::{
-    Authentication, BaseEvent, FileActivity, NetworkActivity, OcsfEvent, ProcessActivity,
-    SmbActivity, WindowsServiceActivity,
+    ApiActivity, Authentication, BaseEvent, DatastoreActivity, DnsActivity, FileActivity,
+    FileHostingActivity, HttpActivity, NetworkActivity, OcsfEvent, ProcessActivity, SmbActivity,
+    WindowsServiceActivity,
 };
 pub use findings::{DetectionFinding, IncidentFinding};
 pub use id::{

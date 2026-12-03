@@ -230,6 +230,8 @@ pub(crate) fn base(
         severity_id: SeverityId::Informational,
         severity: Some(SeverityId::Informational.caption().to_owned()),
         status: None,
+        status_code: None,
+        status_detail: None,
         message: None,
         metadata: Metadata {
             version: OcsfVersion,

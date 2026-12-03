@@ -1,0 +1,106 @@
+{
+  "class_uid": 4002,
+  "class_name": "HTTP Activity",
+  "category_uid": 4,
+  "category_name": "Network Activity",
+  "activity_id": 3,
+  "activity_name": "Get",
+  "type_uid": 400203,
+  "type_name": "HTTP Activity: Get",
+  "time": 1795164067215,
+  "time_dt": "2026-11-20T08:41:07.215Z",
+  "severity_id": 1,
+  "severity": "Informational",
+  "metadata": {
+    "version": "1.10.0",
+    "product": {
+      "name": "Forward Proxy",
+      "vendor_name": "Generic"
+    },
+    "uid": "evt--0d53665d-55c3-5a10-ad7e-00fdd8253e8b",
+    "original_event_uid": "log--891c80f8-9e27-5272-a1bf-08b736a5247e",
+    "log_name": "logs-web-proxy-2026.11.20",
+    "log_provider": "web-proxy",
+    "labels": [
+      "origin:synthetic"
+    ],
+    "profiles": [
+      "datetime",
+      "security_control"
+    ]
+  },
+  "observables": [
+    {
+      "name": "actor.user",
+      "type_id": 4,
+      "type": "User Name",
+      "value": "jdoe@corp.example"
+    },
+    {
+      "name": "src_endpoint.ip",
+      "type_id": 2,
+      "type": "IP Address",
+      "value": "192.0.2.42"
+    },
+    {
+      "name": "dst_endpoint.ip",
+      "type_id": 2,
+      "type": "IP Address",
+      "value": "203.0.113.25"
+    },
+    {
+      "name": "http_request.url.hostname",
+      "type_id": 1,
+      "type": "Hostname",
+      "value": "updates.vendor.example"
+    },
+    {
+      "name": "http_request.url",
+      "type_id": 6,
+      "type": "URL String",
+      "value": "https://updates.vendor.example/agent/check?channel=stable"
+    }
+  ],
+  "actor": {
+    "user": {
+      "name": "jdoe@corp.example"
+    }
+  },
+  "http_request": {
+    "http_method": "GET",
+    "uid": "proxy-7f3a2c41",
+    "url": {
+      "url_string": "https://updates.vendor.example/agent/check?channel=stable",
+      "scheme": "https",
+      "hostname": "updates.vendor.example",
+      "path": "/agent/check",
+      "query_string": "channel=stable",
+      "categories": [
+        "business"
+      ],
+      "category_ids": [
+        21
+      ]
+    }
+  },
+  "http_response": {
+    "code": 200
+  },
+  "src_endpoint": {
+    "ip": "192.0.2.42",
+    "hostname": "WS042"
+  },
+  "dst_endpoint": {
+    "ip": "203.0.113.25",
+    "port": 443
+  },
+  "traffic": {
+    "bytes_in": 48211,
+    "bytes_out": 912
+  },
+  "action_id": 1,
+  "action": "Allowed",
+  "disposition_id": 1,
+  "disposition": "Allowed",
+  "raw_data": "{\"timestamp\":\"2026-11-20T08:41:07.215Z\",\"request_id\":\"proxy-7f3a2c41\",\"client_ip\":\"192.0.2.42\",\"user\":\"jdoe@corp.example\",\"device\":\"WS042\",\"method\":\"GET\",\"url\":\"https://updates.vendor.example/agent/check?channel=stable\",\"host\":\"updates.vendor.example\",\"dest_ip\":\"203.0.113.25\",\"dest_port\":443,\"status\":200,\"bytes_out\":912,\"bytes_in\":48211,\"action\":\"allowed\",\"category\":\"business\"}"
+}
