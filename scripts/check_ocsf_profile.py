@@ -208,7 +208,7 @@ def check_schema(ocsf: Ocsf, schema: dict[str, Any]) -> list[str]:
                     problems.append(f"schema {def_name}.{prop}: not an attribute of OCSF {target}")
                     continue
                 allowed = None if prop in GENERATED else _enum(attrs[prop])
-                listed = spec.get("enum")
+                listed = spec.get("enum", spec.get("items", {}).get("enum"))  # or *_ids items
                 if allowed is not None and isinstance(listed, list):
                     extra = sorted(set(listed) - allowed)
                     if extra:
@@ -263,8 +263,10 @@ def check_value(
             or (k == "type_id" and where.endswith("]") and ".observables[" in where)
             else _enum(a)
         )
-        if allowed is not None and isinstance(v, int) and v not in allowed:
-            problems.append(f"{path}: {v} not in OCSF enum {sorted(allowed)}")
+        values = v if isinstance(v, list) else [v]  # *_ids attributes are arrays of enum values
+        for x in values if allowed is not None else []:
+            if isinstance(x, int) and x not in allowed:
+                problems.append(f"{path}: {x} not in OCSF enum {sorted(allowed)}")
         t = a.get("type", "")
         if t in ocsf.raw_objects and t != "object":
             items = v if isinstance(v, list) else [v]
