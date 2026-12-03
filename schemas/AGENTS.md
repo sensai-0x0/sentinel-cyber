@@ -1,0 +1,15 @@
+# AGENTS.md: schemas/ (canonical data model)
+
+Source of truth for every object Sentinel handles, built on industry standards (ADR 0003, plan
+0002): OCSF 1.10.0 for events and findings, STIX 2.1 for intel, CloudEvents 1.0 for bus
+envelopes, ATT&CK v20.1, JSON Schema 2020-12.
+
+## Rules
+`.agents/rules/wire-contract.md` and `data.md`.
+- Schema first; then the Rust mirror (`crates/sentinel-core`), the Python mirror
+  (`packages/sentinel-udm`), examples and generators, in the same commit.
+- Use the standard's own field names and enums. Add Sentinel-specific fields only where the
+  standard has no place for them, and only in the Sentinel envelope or bundle, never by
+  redefining an OCSF or STIX field.
+- Non-additive change → new version directory; the consumer reads both during rollout.
+- Every type has a valid example under `examples/`, and both language test suites round-trip it.

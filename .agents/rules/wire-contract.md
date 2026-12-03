@@ -1,36 +1,35 @@
 ---
 paths:
   - "schemas/**"
-  - "crates/sentinel-core/src/alert.rs"
-  - "crates/sentinel-core/tests/contract.rs"
+  - "crates/sentinel-core/src/udm/**"
+  - "crates/sentinel-core/tests/**"
   - "crates/sentinel-bus/**"
+  - "python/src/sentinel_cti/udm.py"
+  - "python/src/sentinel_cti/integrity.py"
   - "python/src/sentinel_cti/bus.py"
+  - "python/tests/test_udm.py"
   - "python/tests/test_bus.py"
-  - "python/src/sentinel_cti/contract.py"
-  - "python/tests/test_contract.py"
 ---
 
-# Wire contract rules
+# Unified data model and wire contract rules (ADR 0003)
 
-`TriagedAlert` is the single object that crosses from Rust to Python. It is defined in
-three places that must never drift:
+`schemas/udm/v1/udm.schema.json` is the **source of truth** for every object Sentinel handles.
+Two mirrors conform to it:
 
-1. `crates/sentinel-core/src/alert.rs` — **source of truth**
-2. `schemas/triaged-alert.v<N>.schema.json` — language-neutral spec
-3. `python/src/sentinel_cti/contract.py` — Pydantic mirror
+1. Rust: `crates/sentinel-core/src/udm/` (types, `ids`, `integrity`)
+2. Python: `python/src/sentinel_cti/udm.py`, `ids.py`, `integrity.py`
 
-Both test suites parse the same fixture, `schemas/examples/triaged-alert.v<N>.json`.
+Both test suites parse every file in `schemas/udm/v1/examples/` and the reference scenario,
+re-serialise them, and validate the result against the schema. The bus payload is
+`WireIncident`. The RabbitMQ topology follows the same pattern: `schemas/bus-topology.v1.json`,
+`crates/sentinel-bus`, `python/src/sentinel_cti/bus.py`.
 
-The RabbitMQ topology follows the same pattern: `crates/sentinel-bus` (source of truth),
-`schemas/bus-topology.v1.json`, `python/src/sentinel_cti/bus.py`. Quorum-queue arguments
-cannot be changed in place, so a topology change needs a migration plan.
-
-## Changing the contract
-- Additive, optional field → same version; update all three places and the fixture in one commit.
-- Anything else (rename, remove, type change, new required field, semantics change) →
-  bump `CONTRACT_VERSION`, add new `v<N+1>` schema + fixture beside the old one, and keep
-  the consumer able to read both until the producer is fully rolled out.
-- Both sides reject unknown fields. A contract change that only one side knows about must
-  fail tests, not silently drop data.
-- Only `high` and `critical` may appear on the wire. Filtering happens in Rust.
-- `triage_reasons` is never empty: an alert with no explanation is a bug.
+## Changing the model
+- Schema first, then both mirrors, examples and (if needed) the reference generator, **in one commit**.
+- Additive optional field → same `udm_version`. Anything else (rename, remove, type change, new
+  required field, semantics change) → new `schemas/udm/v<N+1>/` beside the old one, and the
+  consumer reads both until the producer has rolled out.
+- Both sides reject unknown fields. A change only one side knows about must fail tests.
+- Integrity rules and violation codes are identical in both languages. A new rule gets a new code
+  in the plan/ADR table, an implementation and a mutation test **on both sides**.
+- Quorum-queue arguments can't change in place, so a topology change needs a migration plan.

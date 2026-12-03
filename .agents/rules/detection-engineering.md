@@ -1,7 +1,7 @@
 ---
 paths:
   - "fingerprints/**"
-  - "fixtures/**"
+  - "siem/incoming/synthetic/**"
   - "crates/sentinel-triage/**"
   - "crates/sentinel-fingerprint/**"
   - "crates/sentinel-core/src/**"
@@ -26,7 +26,8 @@ observable features to one or more MITRE ATT&CK techniques. Four layers, cheapes
    produce a Critical on its own.
 
 Every fingerprint has: `id`, `version`, `attack` (technique IDs), `confidence`, `severity_floor`,
-`description`, `references`, and **at least one true-positive and one true-negative fixture**.
+`description`, `references`, and **at least one true-positive and one true-negative example** in a
+scenario under `siem/incoming/synthetic/scenarios/`.
 
 ## Scoring
 - Severity is a pure function of: rule severity, asset criticality, fingerprint confidence,
@@ -35,11 +36,16 @@ Every fingerprint has: `id`, `version`, `attack` (technique IDs), `confidence`, 
 - **Explainable**: each contributing factor appends a human-readable `triage_reasons` entry.
 
 ## Evaluation
-- `fixtures/` holds a labelled corpus (event → expected severity + expected techniques).
+- The labelled corpus is the scenarios in `siem/incoming/synthetic/` (UDM `Scenario` ground truth).
+  The harness is `sentinel-eval` (`validate`, `score`).
 - A triage change ships with the eval diff: precision/recall/F1 per severity class and per
   technique, before vs after.
-- Hard gates: **Critical recall = 100%** on the corpus. High precision must not regress.
-- A false negative found in production becomes a fixture before it becomes a fix.
+- Hard gates: **Critical recall = 100%**; **completeness = 100%** (every expected event, entity
+  and technique inside the matched incident, in order where `ordered`); zero integrity violations;
+  zero benign leakage; High precision must not regress against the develop baseline.
+- **Nothing left behind**: correlation closes every incident under reference. A step that is
+  low-severity on its own stays a member of a high-severity chain.
+- A false negative found in production becomes a synthetic scenario before it becomes a fix.
 
 ## ATT&CK hygiene
 - Use sub-technique IDs where they exist (`T1003.001`, not `T1003`).

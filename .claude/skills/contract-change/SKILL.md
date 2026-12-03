@@ -1,22 +1,24 @@
 ---
 name: contract-change
-description: Safely change the Rust→Python wire contract (TriagedAlert) or the RabbitMQ bus topology. Keeps the Rust source of truth, JSON Schema, Python mirror and shared fixture in step and makes the version-bump decision explicit.
-argument-hint: "<the change, e.g. 'add optional asset_criticality field'>"
+description: Safely change the unified data model (schemas/udm), the WireIncident bus payload, or the RabbitMQ topology. Keeps the schema (source of truth), the Rust and Python mirrors, integrity rules, examples and the reference generator in step, and makes the version decision explicit.
+argument-hint: "<the change, e.g. 'add optional asset owner to Entity'>"
 ---
 
-# Contract change: $ARGUMENTS
+# UDM / contract change: $ARGUMENTS
 
-Read `.claude/rules/wire-contract.md` and `docs/adr/0002-rabbitmq-message-bus.md`.
+Read `.claude/rules/wire-contract.md`, `docs/adr/0003-unified-data-model.md` and
+`docs/adr/0002-rabbitmq-message-bus.md`.
 
-1. **Classify.** Additive and optional → same version. Anything else (rename, remove, type change,
-   new required field, semantic change) → new version. Write the decision and reason down first.
-2. **Rust (source of truth)**: `crates/sentinel-core/src/alert.rs` (or `crates/sentinel-bus/src/lib.rs`
-   for topology). For a new version, bump `CONTRACT_VERSION`.
-3. **Schema**: edit `schemas/triaged-alert.v<N>.schema.json`, or for a new version add `v<N+1>` beside it.
-4. **Python mirror**: `python/src/sentinel_cti/contract.py` / `bus.py`. For a new version the
-   consumer must accept both versions until the producer is fully rolled out.
-5. **Fixture**: update or add `schemas/examples/triaged-alert.v<N>.json`, and make both contract
-   tests cover it.
-6. **Topology changes**: quorum-queue arguments cannot be changed in place. Write the migration
-   (new queue + shovel or drain-and-redeclare) in the PR description.
-7. Run `scripts/verify.sh`, then have `contract-guardian` review. Rollout order: consumer first, then producer.
+1. **Classify.** Additive and optional → same `udm_version`. Anything else → new
+   `schemas/udm/v<N+1>/`, with the consumer reading both until rollout. Write down the decision first.
+2. **Schema first**: `schemas/udm/v1/udm.schema.json`.
+3. **Rust**: `crates/sentinel-core/src/udm/` (types; `ids` if identity changes; `integrity` if a
+   reference changes).
+4. **Python**: `python/src/sentinel_cti/udm.py` (and `ids.py` / `integrity.py`).
+5. **Integrity**: a new cross-reference gets a new violation code, added to the table in
+   ADR 0003 / plan 0001, implemented on both sides, with a mutation test on both sides.
+6. **Examples and data**: update `scripts/synthetic/reference_scenario.py` and re-run it.
+   Hand-written scenarios that the change affects must be migrated in the same commit.
+7. **Topology**: quorum-queue arguments can't change in place, so write the migration.
+8. `scripts/verify.sh` (all scopes, including `data`), then `contract-guardian` review. Roll out
+   the consumer first, then the producer.

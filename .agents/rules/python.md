@@ -34,7 +34,7 @@ paths:
 ## RabbitMQ (`pika`)
 - Manual acks, `prefetch_count` from `bus.PREFETCH_COUNT`. Ack only after OpenCTI accepted
   the bundle. Retryable failure → `basic_nack(requeue=True)`; permanent → `basic_reject(requeue=False)`
-  so the message dead-letters. Check the `x-contract-version` header before parsing.
+  so the message dead-letters. Admission (`sentinel_cti.admission.admit`) checks the `x-udm-version` header, parses, runs `check_wire` and applies the origin policy before anything else.
 
 ## OpenCTI
 - Follow `opencti.md` for STIX modelling, IDs and idempotency.

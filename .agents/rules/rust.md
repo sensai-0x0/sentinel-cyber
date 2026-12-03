@@ -47,14 +47,14 @@ explain every decision it makes.
 - Prefer `&str`/`Cow` and `Bytes` on hot paths; measure with `criterion` before optimising.
 
 ## RabbitMQ (`lapin`)
-- Publisher confirms on. `message_id` = `alert_id`, `delivery_mode` = persistent, the
-  `x-contract-version` header set. Route via `sentinel_bus::routing_key(severity)`; `None`
+- Publisher confirms on. `message_id` = incident `id`, `delivery_mode` = persistent, the
+  `x-udm-version` header set. Route via `sentinel_bus::routing_key(severity)`; `None`
   means the alert must not be published.
 - If the broker is down, buffer in a bounded channel and apply back-pressure upstream. Never drop.
 
 ## Observability
 - `tracing` everywhere, structured fields not interpolated strings:
-  `info!(alert_id = %id, severity = ?sev, "alert forwarded")`.
+  `info!(incident_id = %id, severity = ?sev, "incident forwarded")`.
 - Never log raw event bodies at `info` or above — they contain PII and attacker-controlled
   text. Log IDs.
 
