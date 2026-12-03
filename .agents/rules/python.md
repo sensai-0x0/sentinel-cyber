@@ -1,15 +1,22 @@
 ---
 paths:
-  - "python/**/*.py"
-  - "python/pyproject.toml"
+  - "**/*.py"
+  - "pyproject.toml"
+  - "packages/*/pyproject.toml"
+  - "threat-intel/connector/pyproject.toml"
+  - "analysis/agents/pyproject.toml"
 ---
 
-# Python rules (OpenCTI publisher)
+# Python rules (uv workspace: sentinel-udm, sentinel-cti connector, sentinel-analysis agents)
 
 ## Tooling
 - `uv` only. Add deps with `uv add`, dev deps with `uv add --dev`. Commit `uv.lock`.
   Never `pip install` into the project.
-- Run tools via `uv run` from `python/`: `pytest`, `ruff check`, `ruff format`, `mypy src tests`.
+- One uv workspace at the repo root; members `packages/sentinel-udm`, `threat-intel/connector`,
+  `analysis/agents`. Run tools from the root: `uv run --package <member> pytest`, `uv run ruff check .`,
+  `uv run ruff format --check .`, `uv run mypy --strict <member>/src`. `scripts/verify.sh python` runs them all.
+- The shared model lives only in `sentinel-udm`; the connector and the agents depend on it and never
+  redefine its types.
 - `pycti` is pinned with `==` and **must equal the OpenCTI platform version**. Upgrading it
   is a deliberate, paired change with the server, never a drive-by.
 
@@ -42,4 +49,5 @@ paths:
   `@pytest.mark.integration`.
 
 ## Done means
-`uv run ruff check . && uv run ruff format --check . && uv run mypy src tests && uv run pytest`.
+`scripts/verify.sh python` passes: `uv sync --all-packages --locked`, `ruff check .`, `ruff format --check .`,
+`mypy --strict <member>/src <member>/tests` per member, and `uv run --package <member> pytest` per member.

@@ -1,7 +1,6 @@
 ---
 paths:
-  - "python/src/**"
-  - "python/tests/**"
+  - "threat-intel/connector/**"
 ---
 
 # OpenCTI modelling rules

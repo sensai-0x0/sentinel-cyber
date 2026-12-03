@@ -53,8 +53,8 @@ use agents where deeper reasoning is needed, and verify their output in code.
 
 ## Canonical data model
 Built on November 2026 industry standards (ADR 0003, plan 0002):
-**OCSF 1.10.0** for events and findings, **STIX 2.1** for intel, **MITRE ATT&CK v20.1** for
-techniques, **CloudEvents 1.0** for bus envelopes, **JSON Schema 2020-12** for validation,
+**OCSF 1.10.0** for events and findings, **STIX 2.1** for intel, **MITRE ATT&CK v20.1** and
+**MITRE ATLAS 2026.11** for techniques, **CloudEvents 1.0** for bus envelopes, **JSON Schema 2020-12** for validation,
 and **W3C Trace Context** for tracing. Sentinel adds only what the standards lack: the
 incident bundle (closed under reference), deterministic IDs, origin and lineage.
 
@@ -94,5 +94,11 @@ A change is done only when `scripts/verify.sh` passes.
 
 ## Rules (`.agents/rules/`)
 `security.md` (always), `data.md`, `wire-contract.md`, `detection-engineering.md`, `analysis.md`,
-`rust.md`, `python.md`, `opencti.md`. Each declares the paths it governs in its front matter.
+`ai-security.md`, `ml.md`, `evals.md`, `performance.md`, `simulator.md`, `rust.md`, `python.md`,
+`opencti.md`, `docs-and-plans.md`. Each declares the paths it governs in its front matter.
 Read the ones matching the files you touch.
+
+## Key decisions
+ADR 0006 canonical model · ADR 0007 AI threat model (MITRE ATLAS) · ADR 0008 hybrid detection
+cascade (Rust S0 → embedded ML S1 → LLM S2 → offline S3). Plans: 0003 evaluation programme,
+0004 cascade, 0005 OpenCTI configuration.

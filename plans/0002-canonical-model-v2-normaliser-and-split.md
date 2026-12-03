@@ -1,6 +1,6 @@
 # Plan 0002: Canonical model v2 (standards), Rust normaliser, Python split, runtime topology
 
-- Status: **In progress**
+- Status: **Done** (pending review); known gaps below
 - Decisions: ADR 0005 (topology), ADR 0006 (canonical model on standards)
 - Depends on: plan 0001 (harness v1), which is checkpointed on develop first
 
@@ -31,10 +31,85 @@
 |---|---|---|
 | Sysmon 1 | Process Activity 1007 / Launch 1 | `process`, `process.parent_process`, `actor.user`, `device` |
 | Sysmon 3 | Network Activity 4001 / Open 1 | `src_endpoint`, `dst_endpoint`, `connection_info.direction_id` = 2 (Outbound), `actor.process` |
-| Sysmon 10 | Process Activity 1007 / Open 3 | `actor.process` = source, `process` = target, `requested_permissions` = GrantedAccess |
+| Sysmon 10 | Process Activity 1007 / Open 3 | `actor.process` = source, `process` = target, `actual_permissions` = GrantedAccess (the granted mask, as an integer) |
 | Security 4624 | Authentication 3002 / Logon 1 | `logon_type_id`, `auth_protocol_id`, `user`, `src_endpoint`, `dst_endpoint`, `is_remote` |
-| Security 5140 | SMB Activity 4006 / File Open 2 | `share`, `share_type_id` = 1, `actor.user`, `src_endpoint` |
+| Security 5140 | SMB Activity 4006 / Other 99, `activity_name` "Share Access" | `share`, `share_type_id` = 1, `actor.user`, `src_endpoint`. OCSF 1.10.0 SMB activities are file operations only (1–6), so a share connect is Other rather than a misleading File Open |
 | System 7045 | Windows Service Activity 201004 / Create 1 | `win_service` (name, cmd_line, start/type ids) |
+
+## Known gaps (follow-ups, not blockers)
+- Invariant 3: fields outside `winlog.event_data` (e.g. `winlog.provider_name`, `host.*`) survive only in
+  `raw_data`, not in `unmapped`. Decide whether `unmapped` should carry them.
+- Real 4624 records with `IpAddress`/`IpPort` of `-` or a string `ProcessId` dead-letter as malformed.
+  Map `-` to absent before the normaliser sees production data.
+- Schema: `SourceType` allows `.` and `_` but the RawRecord `type` pattern forbids them; `metadata.uid`
+  and `original_event_uid` have no patterns although both mirrors type them strictly.
+- Hot-path follow-ups (`performance.md`): criterion benches and an input size limit for `sentinel-normalise`.
+- Producers that publish with headers and publisher confirms on the v2 stages are not built; the bus
+  crate declares the topology only.
 
 ## Gates
 `scripts/verify.sh` green (rust, python, data incl. OCSF drift); reviewers approve.
+
+## Normalisation conventions (pinned by the reference generator)
+`scripts/synthetic/reference_scenario.py` is the executable specification: its mapping
+functions produce `events.ndjson`, and `sentinel-normalise` must reproduce that file exactly from
+`raw.ndjson`.
+- `raw_data` = compact JSON of the CloudEvent `data`, source key order preserved.
+- `unmapped` = every `winlog.event_data.*` field the mapping did not consume, keyed by dotted
+  source path, plus `winlog.channel` and `winlog.record_id`. Nothing is discarded.
+- `time` = `@timestamp` in epoch ms; `time_dt` = `@timestamp`; events are `severity_id` 1
+  (severity belongs to findings, not to raw activity).
+- `device.type_id` = 0 (Unknown): the type is enrichment from the inventory, not in the record.
+- Observables carry the normalised entity key as `value`. Process key =
+  `<host fqdn lower>|<ProcessGuid lower, no braces>`; user key = `<domain lower>\\<name lower>`.
+- Lineage is checked by `sentinel-eval validate`: a RawRecord `id` = `log_id(subject)`, and an event's
+  `metadata.uid` = `event_id_from_log(metadata.original_event_uid)`.
+- `@timestamp` must be RFC 3339 UTC (`Z`). Duplicate JSON keys: the last value wins (both languages).
+- A 4624 `WorkstationName` is a NetBIOS name, so it maps to `src_endpoint.hostname` but is not
+  resolved to a host entity (no inventory lookup in the normaliser); the source IP is.
+
+## Integrity v2 (both languages, identical codes and semantics)
+`check_integrity(bundle) -> [violation]` and `check_wire(bundle)` (adds `severity_not_forwardable`).
+A violation is `{code, object, detail}`; `object` is the ID of the offending object (the bundle ID
+for bundle-level codes). Each missing reference is reported once per citing object. Order of checks
+and of reported violations: the table order, then member order within the bundle.
+
+"Member IDs": events by `metadata.uid`, findings by `metadata.uid`, entities by `id`, indicators by
+`id`, analysis notes by `id`. A finding's technique = `sub_technique.uid` if present, else
+`technique.uid`, for each entry of `finding_info.attacks`.
+
+| Code | Violation | Carried from v1 |
+|---|---|---|
+| `duplicate_id` | the same member ID appears twice | yes |
+| `incident_id_mismatch` | `bundle.id` ≠ `incident.metadata.uid` | new |
+| `finding_uid_mismatch` | a finding's `metadata.uid` ≠ its `finding_info.uid` | new |
+| `type_uid_mismatch` | an event, finding or the incident has `type_uid` ≠ `class_uid*100 + activity_id` | new |
+| `origin_mismatch` | an event, finding, the incident or an indicator carries an origin label other than `origin:<bundle.origin>` | new |
+| `incident_finding_mismatch` | the set of `incident.finding_info_list[].uid` ≠ the set of member finding IDs | new |
+| `finding_event_unresolved` | `finding_info.related_events[].uid` is not a member event | yes |
+| `finding_intel_unresolved` | `osint[].uid` is not a carried indicator | yes |
+| `event_entity_unresolved` | an event observable has no entity with the same `observable_type_id` and `key` = `value` | yes (now via observables) |
+| `technique_finding_unresolved` | a chain step cites a finding that is not a member | yes |
+| `claim_evidence_unresolved` | an analysis claim cites an ID that is not a member event, entity, finding or indicator | yes |
+| `analysis_incident_mismatch` | an analysis note's `incident_ref` ≠ `bundle.id` | yes |
+| `finding_technique_missing_from_chain` | a finding's technique has no chain step with that technique citing the finding | yes |
+| `chain_out_of_order` | a step's `first_seen` is strictly earlier than the previous step's (ties are in order) | yes |
+| `step_bounds_invalid` | a step has `first_seen > last_seen` | yes |
+| `incident_bounds_invalid` | `incident.start_time > end_time`, or a member event's `time` lies outside them | yes |
+| `severity_below_member` | `incident.severity_id` is lower than a member finding's `severity_id` (invariant 5) | new |
+| `empty_triage_reasons` | no triage reason, or only blank ones | yes |
+| `severity_not_forwardable` | wire check only: `incident.severity_id` not in {4, 5} | yes |
+
+A bundle with violations is still forwarded at rule severity, with a `triage_reasons` entry naming
+each code (fail open for visibility, invariant 1).
+
+Pinned semantics (agreed between the Rust and Python implementations):
+- `object` for the bundle-level codes `incident_id_mismatch`, `incident_finding_mismatch`,
+  `incident_bounds_invalid`, `severity_below_member`, `empty_triage_reasons` and
+  `severity_not_forwardable` is the bundle ID. `severity_below_member` is reported once per
+  offending finding, with the finding ID in `detail`.
+- Severity order for comparisons: Unknown (0) and Other (99) rank lowest, then 1 to 6.
+- `detail` never echoes event content (observable values, labels, command lines). It names positions,
+  type IDs and member IDs only, because details can become triage reasons that reach OpenCTI.
+- An analysis note may raise severity to Critical (5) at most. A Fatal (6) proposal is capped at 5,
+  because 6 is not forwardable.

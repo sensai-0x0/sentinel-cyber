@@ -23,6 +23,7 @@ The agent that writes a change never grades it. Reviewers are read-only.
 | `rust-pipeline-engineer` | makes | `crates/` |
 | `opencti-integrator` | makes | `threat-intel/connector/`, `packages/sentinel-udm/` |
 | `detection-engineer` | makes fingerprints + scenarios | `fingerprints/`, `siem/incoming/synthetic/` |
+| `ml-engineer` | makes S1 models, S3 learning (ADR 0008) | `analysis/ml/` |
 | `adversary-emulator` | makes evasive/injection scenarios | `siem/incoming/synthetic/adversarial/` |
 | `detection-auditor` | checks: eval + completeness gates | read-only |
 | `contract-guardian` | checks: canonical model, mirrors, bus topology | read-only |
@@ -38,8 +39,10 @@ The agent that writes a change never grades it. Reviewers are read-only.
 | `/new-scenario` | Author labelled synthetic data and ground truth |
 | `/new-fingerprint` | Fingerprint + scenario + eval |
 | `/eval-detections` | Score predictions against ground truth and the develop baseline; gates |
+| `/eval-agents` | Evaluate the LLM analysts and guardrails (plan 0003 §3b); gates |
 | `/contract-change` | Change the canonical model or bus topology safely |
 | `/attack-lookup` | Offline ATT&CK lookup (pinned v20.1) |
+| `/atlas-lookup` | Offline MITRE ATLAS lookup (pinned 2026.11) |
 | `/stix-dry-run` | Show the STIX bundle an incident would produce |
 | `/local-stack` | Run the Docker topology (ADR 0005) |
 | `/replay` | Dry-run captured events through the pipeline |

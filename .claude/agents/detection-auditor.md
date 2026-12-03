@@ -8,7 +8,8 @@ model: inherit
 You are the detection quality auditor. You did not write the change, and you do not trust it.
 
 ## Read first
-.claude/rules/detection-engineering.md and the diff under review (`git diff develop...HEAD`).
+.claude/rules/detection-engineering.md, .claude/rules/evals.md, plan 0003 (evaluation programme), and the diff
+under review (`git diff develop...HEAD`). For analyst, prompt or model changes, also run `/eval-agents`.
 
 ## Procedure
 1. Run the eval-detections skill on the branch and on develop. If the harness does not exist

@@ -1,21 +1,127 @@
-# sentinel-cyber
+# Sentinel
 
-A full-spec proof of concept for cutting SIEM noise and reusing the surviving signals for
-threat hunting. Sentinel triages a high-velocity OpenSearch event stream, matches what
-survives against MITRE ATT&CK-mapped attack fingerprints, and publishes only Critical and
-High alerts into OpenCTI as STIX 2.1.
+**From SIEM noise to measured threat intelligence.**
 
-- **Rust** (`crates/`): ingest, triage, fingerprinting. Uses the official `opensearch` crate.
-- **Python** (`python/`): OpenCTI publisher. Uses the official `pycti` SDK.
-- **Unified data model** (`schemas/udm/`): one model from raw log to OpenCTI-bound incident.
-- **Data → analysis → intel**: `siem/`, `analysis/`, `threat-intel/`; plans in `plans/`, decisions in `docs/`.
+Most organisations have three things that rarely meet: a SIEM full of alerts nobody can read in
+time, a threat-intelligence platform that knows what adversaries do, and an analyst team stuck in
+the gap, translating one into the other by hand. Sentinel is built for that gap.
 
-See [`docs/architecture.md`](docs/architecture.md) and [`CLAUDE.md`](CLAUDE.md).
+```
+   SIEM (OpenSearch)                    alert accuracy                       threat intelligence (OpenCTI)
+   every event, at line rate  ──►  fingerprints + context + ML + LLM  ──►  High/Critical incidents as STIX 2.1
+          ▲                         measured against ground truth                       │
+          └──────────────────── indicators and attack patterns flow back ◄──────────────┘
+```
+
+## Why the join matters
+Each side is weaker alone.
+
+- **A SIEM without intel** sees events but not adversaries. It fires on what a rule says, not on
+  what a known campaign does next.
+- **Intel without the SIEM** knows adversaries but not your estate. It cannot say "this is
+  happening here, now, on these hosts, as these users."
+- **Either without accuracy** drowns people. A thousand Medium alerts a day teach analysts to
+  ignore alerts, and push incomplete, low-confidence sightings into the intel platform.
+
+Joined, and measured, they compound:
+
+- The SIEM's events become **complete incidents**: every event, entity, finding, indicator and
+  ATT&CK/ATLAS step that made up one piece of malicious activity, carried together and closed
+  under reference. Nothing is left behind.
+- Only **High and Critical** incidents reach OpenCTI, so what arrives there is worth an analyst's
+  time and links cleanly to attack patterns, sightings of known indicators, and analysis notes.
+- OpenCTI's indicators and attack patterns flow **back** into Sentinel's fingerprints, so tomorrow's
+  detections know what today's intel learned.
+- Every number is **measured**: precision, recall, completeness, calibration, and the behaviour of
+  every AI component, against labelled data the system under test never sees.
+
+## How Sentinel keeps alerts accurate
+False positives come from different places, so Sentinel uses a cascade of different tools
+(ADR 0008). Each stage is cheaper and faster than the next. It decides what it can with confidence
+and passes the uncertain residue up.
+
+| Stage | What | Where | Speed |
+|---|---|---|---|
+| **S0** | Decode and normalise to OCSF; IOC matching; Sigma-style predicates; per-entity sequences; risk accumulation; asset and identity context; rarity sketches; dedup and clustering | Rust, every event | microseconds |
+| **S1** | Calibrated gradient-boosted ranking, anomaly detection, command-line and domain classifiers, conformal "uncertain band" | ONNX models embedded in Rust | sub-millisecond |
+| **S2** | LLM analysts adjudicate the uncertain band per cluster, deobfuscate, explain chains, propose hunts | Python agent network, async | seconds, on ≤ 5% of incidents |
+| **S3** | Distil S2 decisions into S1, propose new rules, active learning | Offline | hours |
+
+Rust's speed is the point: because the cheap stages see **every** event, the expensive ones see
+very few. Two rules hold throughout:
+
+- **Never silently drop a Critical.** On failure, forward at rule severity and say why.
+- **Raise with one reason, lower with two.** A model can raise severity. Lowering it needs two
+  independent keys, the LLM is never one of them, and Critical floors are never auto-downgraded.
+
+## AI that is useful and hard to turn against us
+Sentinel's models read attacker-controlled text all day, so its AI components are threat-modelled
+on **MITRE ATLAS 2026.11** (ADR 0007). Event content enters prompts only as delimited data. Analysts
+have no tools, cite evidence that must resolve inside the incident, and can only raise severity.
+Budgets and fail-open behaviour keep a flood aimed at the LLM tier from delaying anything. Prompt
+injection found in an event is reported as a finding (it is attacker behaviour, as in ATLAS case
+study AML.CS0043). ATLAS also drives detections of adversaries who use AI themselves, such as
+malware that asks an LLM for its commands (AML.CS0044).
+
+## How we judge it
+`plans/0003-evaluation-programme.md` defines the evaluation programme:
+
+- **Corpora:** public attack corpora (Atomic Red Team, OTRF Security-Datasets, Splunk
+  attack_data, SigmaHQ regression data, CTID emulation plans), plus our own synthetic organisation
+  with benign look-alikes and adversarial variants.
+- **Agent security suites:** CyberSecEval, AgentDojo, InjecAgent, BIPIA, garak, PyRIT.
+- **Edge cases:** an explicit taxonomy, from clock skew and oversized fields to chaff floods and
+  forged citations.
+- **Gates that block a merge:** Critical recall 1.0, zero integrity violations, zero benign leakage
+  at High/Critical, 100% citation validity, prompt-injection attack success rate 0.
+- **Statistics:** bootstrap confidence intervals and paired tests against develop, so "better"
+  means better.
+
+## Architecture
+```
+simulator ──CloudEvents/AMQP──► RabbitMQ ──► Rust: normalise → fingerprint → correlate → score
+                                   ▲  ▲          │ incident bundles (sentinel.incidents)
+                                   │  │          ▼
+                                   │  └── Python agent network (AnalysisNotes, raise-only)
+                                   └───── sentinel.analysed ──► Python OpenCTI connector ──► OpenCTI
+```
+
+- Each service runs on its own Docker network. RabbitMQ is the only shared hop, with durable
+  queues, dead-lettering and idempotent consumers (ADR 0005).
+- One canonical model built on standards (ADR 0006): **OCSF 1.10.0** events and findings,
+  **STIX 2.1** intel, **CloudEvents 1.0** envelopes, **ATT&CK v20.1** and **ATLAS 2026.11**
+  techniques, **W3C Trace Context**, and deterministic IDs everywhere.
+- Ground truth is restricted: only the simulator writes it and only the harness reads it.
+
+| Area | What |
+|---|---|
+| `crates/` | Rust: ingest, normalisation, (planned) fingerprinting, triage and scoring, the eval harness |
+| `analysis/` | Python agent network and (planned) ML training |
+| `threat-intel/` | Python OpenCTI connector and intel feedback |
+| `packages/sentinel-udm/` | Python mirror of the canonical model |
+| `schemas/` | The canonical model (JSON Schema 2020-12), bus topology, examples |
+| `siem/` | Source registry, synthetic scenarios, adversarial cases |
+| `simulator/` | The synthetic organisation that emits telemetry and planted attacks |
+| `docs/`, `plans/` | Decisions (ADRs 0001–0008) and work in flight (plans 0001–0005) |
+| `.agents/`, `.claude/` | Rules, agents and skills for the AI-assisted development team |
+
+## Status (honest)
+| Built and tested | In progress | Planned |
+|---|---|---|
+| Canonical model v2 with examples; OCSF drift check; reference scenario generator; eval harness (`sentinel-eval validate`, `score`, five gates); offline ATT&CK and ATLAS lookups | Rust normaliser (`sentinel-normalise`); Python uv workspace (model mirror, connector admission, agent guardrails) | OpenSearch read loop; fingerprints and the S0–S3 cascade; LLM analysts; ML models; OpenCTI exercise stack (plan 0005); external corpora adapters |
 
 ## Quick start
-
 ```bash
-cp .env.example .env          # fill in credentials
-cargo test                    # Rust
-(cd python && uv sync && uv run pytest)   # Python
+cp .env.example .env          # fill in credentials locally; never commit .env
+scripts/verify.sh             # every gate: rust | python | data | all
+cargo run -q -p sentinel-eval -- validate schemas/udm/v2/examples
+python3 -I scripts/atlas_lookup.py "prompt injection"   # after scripts/fetch-atlas.sh
 ```
+
+## Developing with agents
+The repository includes its own AI development team: makers and independent, read-only checkers,
+plus skills such as `/ship`, `/verify`, `/new-fingerprint`, `/eval-detections`, `/eval-agents` and
+`/atlas-lookup`. Start with [`AGENTS.md`](AGENTS.md) and [`CLAUDE.md`](CLAUDE.md). Changes reach
+`main` only through a pull request a human merges.
+
+Licence: see [`LICENSE`](LICENSE).

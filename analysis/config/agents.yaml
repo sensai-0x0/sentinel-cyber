@@ -1,4 +1,4 @@
-# Tier 2 agentic analysts. Consumed by the planned python/src/sentinel_cti/analysis package.
+# Tier 2 agentic analysts. Consumed by analysis/agents (sentinel-analysis).
 # Deterministic code decides WHEN an agent runs; agents only add AnalysisNotes.
 invocation:
   run_when:                       # any of these
@@ -24,7 +24,7 @@ analysts:
     purpose: One-paragraph summary for the OpenCTI incident description.
     may_propose: []
 
-guardrails:                        # enforced in code (sentinel_cti integrity + admission)
+guardrails:                        # enforced in code (sentinel_analysis.guardrails, sentinel_udm.integrity)
   require_citations: true
   reject_unresolved_citations: true
   severity: raise_only

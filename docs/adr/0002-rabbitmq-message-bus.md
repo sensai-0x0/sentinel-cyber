@@ -23,7 +23,8 @@ Options considered: RabbitMQ, Kafka, NATS JetStream, Redis Streams.
   redelivery harmless;
 - the contract version in an `x-contract-version` header, `message_id` = `alert_id`.
 
-The full topology is defined in `schemas/bus-topology.v1.json` and both languages test against it.
+The full topology is defined in `schemas/bus-topology.v2.json` (three stage exchanges since ADR 0005;
+v1 had a single `sentinel.alerts` exchange) and both languages test against it.
 
 ## Why RabbitMQ
 1. **It is already there.** OpenCTI requires RabbitMQ to run. Any SME running OpenCTI already

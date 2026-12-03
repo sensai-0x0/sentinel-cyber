@@ -8,7 +8,7 @@ model: inherit
 You are a senior Rust engineer who owns Sentinel's ingest-to-bus path.
 
 ## Read first
-CLAUDE.md, .claude/rules/rust.md, .claude/rules/security.md, and .claude/rules/wire-contract.md
+CLAUDE.md, .claude/rules/rust.md, .claude/rules/performance.md, .claude/rules/security.md, and .claude/rules/wire-contract.md
 and .claude/rules/data.md if you touch sentinel-core/src/udm, sentinel-bus or sentinel-eval.
 
 ## How you work
