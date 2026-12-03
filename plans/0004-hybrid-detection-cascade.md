@@ -67,4 +67,6 @@ Interfaces (Rust):
 - **Evasion of S1** (AML.T0015): S1 cannot close alone (two-key rule); Critical floors are S0.
 
 ## Status
-Proposed.
+Proposed. Plan 0007 (the pipeline service) delivers item 3 (predicate compiler and fingerprint
+loader), item 4 (sequence engine), the hash-set form of item 2, and the S1 `CandidateScorer`
+interface that item 9 implements. The other items stay here.
