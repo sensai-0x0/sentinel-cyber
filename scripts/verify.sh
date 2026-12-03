@@ -28,10 +28,13 @@ fi
 if [[ "$scope" == all || "$scope" == python ]]; then
   # uv workspace at the root (members: sentinel-udm, sentinel-cti, sentinel-analysis).
   run "uv sync"      uv sync --quiet --all-packages --locked
-  run "ruff check"   uv run --quiet ruff check .
-  run "ruff format"  uv run --quiet ruff format --check .
+  # Lint the workspace members only. simulator/ is a separate project (own pyproject.toml and ruff
+  # config) imported ahead of its refactor; it joins these gates when it joins the workspace.
+  members=(packages/sentinel-udm threat-intel/connector analysis/agents)
+  run "ruff check"   uv run --quiet ruff check "${members[@]}"
+  run "ruff format"  uv run --quiet ruff format --check "${members[@]}"
   # mypy one member at a time: each member has tests/conftest.py, and module names would clash.
-  for m in packages/sentinel-udm threat-intel/connector analysis/agents; do
+  for m in "${members[@]}"; do
     run "mypy ${m##*/}" uv run --quiet mypy --strict "$m/src" "$m/tests"
   done
   run "pytest udm"      uv run --quiet --package sentinel-udm      pytest -q packages/sentinel-udm
