@@ -243,3 +243,7 @@ __marimo__/
 
 # Emitter dataset: too large for GitHub (>100 MB); generate or fetch locally
 /simulator/sentinel_event_logs_dataset/logs/events.jsonl
+
+# Labels are restricted under any spelling; only the harness reads them, from local disk.
+**/ground_truth_restricted/
+**/restricted_ground_truth/
