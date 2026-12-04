@@ -17,7 +17,7 @@ use pyo3::prelude::*;
 
 use crate::normalise::{
     MAX_ATTRIBUTES, MAX_BODY_CHARS, MAX_INPUT_BYTES, MAX_KEY_LEN, MAX_SCOPE_LEN, MAX_VALUE_CHARS,
-    normalise_json_line,
+    SECRET_SCAN_SLACK, normalise_json_line,
 };
 use crate::panic::install_panic_hook;
 use crate::record::{LOG_VERSION, Resource};
@@ -60,5 +60,6 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("MAX_ATTRIBUTES", MAX_ATTRIBUTES)?;
     m.add("MAX_KEY_LEN", MAX_KEY_LEN)?;
     m.add("MAX_SCOPE_LEN", MAX_SCOPE_LEN)?;
+    m.add("SECRET_SCAN_SLACK", SECRET_SCAN_SLACK)?;
     Ok(())
 }

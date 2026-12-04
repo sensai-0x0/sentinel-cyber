@@ -24,6 +24,7 @@ mod panic;
 #[cfg(feature = "python")]
 mod python;
 mod record;
+mod secrets;
 
 use tracing::Level;
 use tracing_subscriber::Layer as _;
@@ -34,7 +35,8 @@ use tracing_subscriber::util::SubscriberInitExt as _;
 pub use layer::{LineSink, MemorySink, SentinelLayer, Stderr};
 pub use normalise::{
     MAX_ATTRIBUTES, MAX_BODY_CHARS, MAX_INPUT_BYTES, MAX_KEY_LEN, MAX_SCOPE_LEN, MAX_VALUE_CHARS,
-    REDACTED, RawLog, STRUCTURED, flag, normalise, normalise_json, normalise_json_line,
+    REDACTED, RawLog, SECRET_SCAN_SLACK, STRUCTURED, flag, normalise, normalise_json,
+    normalise_json_line,
 };
 pub use panic::{PANICS_PER_SECOND, install_panic_hook};
 pub use record::{LOG_VERSION, LogRecord, Resource, ResourceError, Severity};

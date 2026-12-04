@@ -35,6 +35,7 @@ from sentinel_log._native import (
     MAX_KEY_LEN,
     MAX_SCOPE_LEN,
     MAX_VALUE_CHARS,
+    SECRET_SCAN_SLACK,
     Normaliser,
 )
 
@@ -48,9 +49,14 @@ _STANDARD: Final = frozenset(vars(logging.LogRecord("", logging.INFO, "", 0, "",
 }
 _I64: Final = 2**63
 _SURROGATE: Final = re.compile("[\ud800-\udfff]")
+# Text is sent up to its limit plus the slack the normaliser's credential scan reads past the cut
+# (so it sees, and flags, the cut, and finds a credential the cut would halve).
+_MESSAGE_CHARS: Final = MAX_BODY_CHARS + SECRET_SCAN_SLACK
+_VALUE_CHARS: Final = MAX_VALUE_CHARS + SECRET_SCAN_SLACK
 # On the second attempt, string values longer than this once JSON-escaped are withheld. With the
-# other caps (1025-character message, 128-character scope, 32 ASCII keys of 64 bytes) the input
-# then stays under MAX_INPUT_BYTES whatever the text: 12 300 + 1 536 + 32 * (68 + 1 024) < 65 536.
+# other caps (1536-character message, 128-character scope, 32 ASCII keys of 64 bytes, 33-character
+# trace ids) the input then stays under MAX_INPUT_BYTES whatever the text, at 12 bytes per escaped
+# character at most: 18 432 + 1 536 + 32 * (68 + 1 024) + 2 * 400 < 65 536.
 _WITHHELD_ABOVE: Final = 1024
 # The raw record behind the fallback line: no part of the failed record.
 _FAILED: Final = (
@@ -116,7 +122,7 @@ def _message(record: logging.LogRecord) -> str:
 class _Raw:
     """Builds the JSON ``RawLog`` for one record within the normaliser's input cap.
 
-    Text is cut to one character over the normaliser's limit (so it sees, and flags, the cut) and
+    Text is cut to the normaliser's limit plus its scan slack (so it sees, and flags, the cut) and
     lone surrogates (``surrogateescape`` file names) become U+FFFD, so the JSON is always valid
     UTF-8. Keys that are not short ASCII ``str`` and keys past the attribute cap are dropped and
     counted. ``withhold`` is the second attempt for the rare record still over the cap (only
@@ -140,7 +146,7 @@ class _Raw:
         value = _value(value)
         if not isinstance(value, str):
             return value
-        text = self.text(value, MAX_VALUE_CHARS + 1)
+        text = self.text(value, _VALUE_CHARS)
         if self.withhold and len(json.dumps(text)) > _WITHHELD_ABOVE:
             self.truncated = True
             return "<str withheld>"
@@ -167,12 +173,12 @@ class _Raw:
                 continue
             attributes[str.__str__(key)] = self.value(value)
         if exc_type is not None:
-            attributes["exception.type"] = self.text(exc_type.__name__, MAX_VALUE_CHARS + 1)
+            attributes["exception.type"] = self.value(exc_type.__name__)
         # ``level`` first: if the input is ever unreadable, the normaliser still recovers it.
         raw: dict[str, Any] = {
             "level": _level(record.levelno),
             "time": round(record.created * 1_000_000) * 1_000,
-            "message": self.text(_message(record), MAX_BODY_CHARS + 1),
+            "message": self.text(_message(record), _MESSAGE_CHARS),
             "scope": self.text(record.name, MAX_SCOPE_LEN),
             "attributes": attributes,
             **trace,

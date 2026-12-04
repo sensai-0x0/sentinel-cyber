@@ -17,7 +17,7 @@ use tracing_subscriber::Layer;
 use tracing_subscriber::layer::Context;
 use tracing_subscriber::registry::LookupSpan;
 
-use crate::normalise::{MAX_BODY_CHARS, MAX_VALUE_CHARS, RawLog, normalise};
+use crate::normalise::{MAX_BODY_CHARS, MAX_VALUE_CHARS, RawLog, SECRET_SCAN_SLACK, normalise};
 use crate::record::Resource;
 
 /// Where finished lines go. Each call is one complete line without its newline.
@@ -213,25 +213,27 @@ impl Visit for FieldVisitor {
         self.put(field, Value::Bool(value));
     }
     fn record_str(&mut self, field: &Field, value: &str) {
-        let max = if field.name() == "message" {
-            MAX_BODY_CHARS
-        } else {
-            MAX_VALUE_CHARS
-        };
-        // Keep one character more than the limit so the normaliser sees (and flags) the cut.
-        let cut: String = value.chars().take(max + 1).collect();
+        let keep = kept_chars(field);
+        let cut: String = value.chars().take(keep).collect();
         self.put(field, Value::String(cut));
     }
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
-        let max = if field.name() == "message" {
-            MAX_BODY_CHARS
-        } else {
-            MAX_VALUE_CHARS
-        };
-        let mut buf = Bounded::new((max + 1) * 4);
+        let keep = kept_chars(field);
+        let mut buf = Bounded::new(keep * 4);
         let _ = write!(buf, "{value:?}");
-        self.put(field, Value::String(buf.into_string(max + 1)));
+        self.put(field, Value::String(buf.into_string(keep)));
     }
+}
+
+/// How much of a field to keep before the normaliser: its limit plus [`SECRET_SCAN_SLACK`], so the
+/// normaliser sees (and flags) the cut and finds a credential that the cut would halve.
+fn kept_chars(field: &Field) -> usize {
+    let max = if field.name() == "message" {
+        MAX_BODY_CHARS
+    } else {
+        MAX_VALUE_CHARS
+    };
+    max + SECRET_SCAN_SLACK
 }
 
 /// A `fmt::Write` that keeps at most `cap` bytes and then refuses more, which stops formatting.

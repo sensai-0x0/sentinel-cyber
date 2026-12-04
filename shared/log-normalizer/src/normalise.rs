@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::{Map, Number, Value};
 
 use crate::record::{LOG_VERSION, LogRecord, Resource, Severity};
+use crate::secrets::secret_spans;
 
 /// Longest body kept, in characters. Longer bodies are cut on a character boundary.
 pub const MAX_BODY_CHARS: usize = 1024;
@@ -21,6 +22,10 @@ pub const MAX_KEY_LEN: usize = 64;
 pub const MAX_SCOPE_LEN: usize = 128;
 /// Largest JSON input accepted from another language. Larger input yields a fallback record.
 pub const MAX_INPUT_BYTES: usize = 64 * 1024;
+/// Characters past a text limit that the credential scan still reads, so a credential cut in
+/// half by the limit is still found. Callers that cut text before the normaliser (the `tracing`
+/// layer, the Python handler) keep this many characters more than the limit.
+pub const SECRET_SCAN_SLACK: usize = 512;
 
 /// What replaces a secret or event-content value.
 pub const REDACTED: &str = "[redacted]";
@@ -96,7 +101,7 @@ pub fn normalise(raw: RawLog, resource: &Resource, observed: DateTime<Utc>) -> L
             Severity::Info
         }),
     };
-    let body = clean_text(&raw.message, MAX_BODY_CHARS, &mut flags);
+    let body = clean_body(&raw.message, &mut flags);
     let scope = clean_scope(&raw.scope);
     let attributes = clean_attributes(raw.attributes, &mut flags);
     let trace_id = raw.trace_id.as_deref().and_then(|t| {
@@ -307,27 +312,60 @@ fn is_unsafe(c: char) -> bool {
     c.is_control() || INVISIBLE.iter().any(|&(lo, hi)| (lo..=hi).contains(&c))
 }
 
-/// Replace unsafe characters (whitespace controls become a space) and cut to `max` characters.
-fn clean_text(s: &str, max: usize, flags: &mut Flags) -> String {
-    let mut out = String::with_capacity(s.len().min(max * 4));
-    for (n, c) in s.chars().enumerate() {
-        if n == max {
-            out.push(ELLIPSIS);
-            flags.truncated = true;
-            break;
-        }
+/// How a credential found in text is withheld.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Withhold {
+    /// The whole value becomes [`REDACTED`] (attribute values).
+    Value,
+    /// Each credential becomes [`REDACTED`] and the rest is kept (the body, which says what
+    /// happened).
+    Spans,
+}
+
+/// Replace unsafe characters (whitespace controls become a space), withhold credentials, then cut
+/// to `max` characters. The credential scan sees [`SECRET_SCAN_SLACK`] characters past the cut, so
+/// a credential that straddles it is still found.
+fn clean_text(s: &str, max: usize, withhold: Withhold, flags: &mut Flags) -> String {
+    let mut chars: Vec<char> = Vec::with_capacity(s.len().min(max + SECRET_SCAN_SLACK));
+    for (n, c) in s.chars().take(max + SECRET_SCAN_SLACK).enumerate() {
         if is_unsafe(c) {
-            flags.sanitised = true;
-            out.push(if matches!(c, '\t' | '\n' | '\r') {
+            flags.sanitised |= n < max;
+            chars.push(if matches!(c, '\t' | '\n' | '\r') {
                 ' '
             } else {
                 REPLACEMENT
             });
         } else {
-            out.push(c);
+            chars.push(c);
         }
     }
-    out
+    let spans = secret_spans(&chars);
+    if !spans.is_empty() {
+        flags.redacted = true;
+        if withhold == Withhold::Value {
+            return REDACTED.to_owned();
+        }
+        let mut kept = Vec::with_capacity(chars.len());
+        let mut from = 0;
+        for span in spans {
+            kept.extend(chars.get(from..span.start).unwrap_or_default());
+            kept.extend(REDACTED.chars());
+            from = span.end;
+        }
+        kept.extend(chars.get(from..).unwrap_or_default());
+        chars = kept;
+    }
+    if chars.len() > max {
+        chars.truncate(max);
+        chars.push(ELLIPSIS);
+        flags.truncated = true;
+    }
+    chars.into_iter().collect()
+}
+
+/// The body: cleaned, credentials withheld in place, cut to [`MAX_BODY_CHARS`].
+fn clean_body(s: &str, flags: &mut Flags) -> String {
+    clean_text(s, MAX_BODY_CHARS, Withhold::Spans, flags)
 }
 
 fn clean_scope(s: &str) -> String {
@@ -449,26 +487,6 @@ fn redact_key(key: &str, value: &Value) -> bool {
         || key.split('.').any(|seg| CONTENT_SEGMENTS.contains(&seg))
 }
 
-/// Values that look like a credential whatever their key.
-fn looks_secret(s: &str) -> bool {
-    let t = s.trim_start();
-    let lower_prefix = |p: &str| t.get(..p.len()).is_some_and(|h| h.eq_ignore_ascii_case(p));
-    lower_prefix("bearer ")
-        || lower_prefix("basic ")
-        || t.contains("-----BEGIN")
-        || (t.starts_with("eyJ") && t.matches('.').count() >= 2)
-        || ((t.starts_with("AKIA") || t.starts_with("ASIA"))
-            && t.len() >= 20
-            && t.chars()
-                .take(20)
-                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()))
-        || t.starts_with("ghp_")
-        || t.starts_with("github_pat_")
-        || t.starts_with("xoxb-")
-        || t.starts_with("xoxp-")
-        || (t.starts_with("sk-") && t.len() >= 23)
-}
-
 fn clean_attributes(input: Map<String, Value>, flags: &mut Flags) -> BTreeMap<String, Value> {
     let mut out = BTreeMap::new();
     for (key, value) in input {
@@ -496,14 +514,8 @@ fn clean_value(value: Value, flags: &mut Flags) -> Value {
             .filter(|f| f.is_finite())
             .and_then(Number::from_f64)
             .map_or(Value::Null, Value::Number),
-        Value::String(s) => {
-            if looks_secret(&s) {
-                flags.redacted = true;
-                Value::from(REDACTED)
-            } else {
-                Value::String(clean_text(&s, MAX_VALUE_CHARS, flags))
-            }
-        }
+        // A value that holds a credential anywhere is withheld whole (crate::secrets).
+        Value::String(s) => Value::String(clean_text(&s, MAX_VALUE_CHARS, Withhold::Value, flags)),
         Value::Array(_) | Value::Object(_) => Value::from(STRUCTURED),
     }
 }
@@ -622,23 +634,93 @@ mod tests {
         assert!(redact_key("access_tokens", &text));
     }
 
+    fn value_after(s: &str) -> (Value, Flags) {
+        let mut flags = Flags::default();
+        let v = clean_value(Value::from(s), &mut flags);
+        (v, flags)
+    }
+
     #[test]
     fn secret_values_are_redacted() {
         // AWS's documented example access key id, assembled at run time: scripts/check_sensitive.py
         // (rightly) refuses any literal with the shape of a key in a tracked file.
         let aws_example = ["AKIA", "IOSFODNN7EXAMPLE"].concat();
+        let aws_in_text = format!("key={aws_example};");
+        let openai_shape = format!("sk-{}", "a1".repeat(12));
         for v in [
             "Bearer abc",
             "eyJhbGciOi.eyJzdWIi.sig",
             aws_example.as_str(),
+            aws_in_text.as_str(),
             "-----BEGIN CERTIFICATE-----",
             "ghp_x",
+            // Review M5: unanchored, case-insensitive, after cleaning.
+            "\u{200B}Bearer abc",
+            "\u{1}bearer abc",
+            "Bea\u{200B}rer abc",
+            "Bearer\tabc",
+            "Authorization: Bearer abc",
+            "BASIC dXNlcjpwYXNzd29yZA==",
+            "token=eyJhbGciOi.eyJzdWIi.sig",
+            "\"eyJhbGciOi.eyJzdWIi.sig\"",
+            "glpat-abcdef",
+            "sk_live_abc",
+            "rk_live_abc",
+            "gho_abc",
+            "ghu_abc",
+            "ghs_abc",
+            "github_pat_abc",
+            "xoxb-1",
+            "xoxr-1",
+            openai_shape.as_str(),
+            "x -----begin certificate-----",
+            // Review M4: URL user info, whatever the key.
+            "amqps://user:xxxx@mq.corp.example/sentinel",
+            "connecting to https://svc:@siem.corp.example:9200 now",
         ] {
-            assert!(looks_secret(v), "{v}");
+            let (got, flags) = value_after(v);
+            assert_eq!(got, Value::from(REDACTED), "{v:?} kept");
+            assert!(flags.redacted, "{v:?} not flagged");
         }
-        assert!(!looks_secret(
-            "incident--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c"
-        ));
+        for v in [
+            "incident--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c",
+            "basic check passed",
+            "Basically fine",
+            "bearer",
+            "task-123",
+            "risk-abcdefghijklmnopqrstuvwxyz0123",
+            "https://siem.corp.example:9200/path?x=1",
+            "analyst@corp.example",
+            "eyJ only",
+            "dead_lettered",
+        ] {
+            let (got, flags) = value_after(v);
+            assert_eq!(got, Value::from(v), "{v:?} redacted");
+            assert!(!flags.redacted, "{v:?} flagged");
+        }
+    }
+
+    #[test]
+    fn credentials_in_the_body_are_redacted_in_place() {
+        let mut flags = Flags::default();
+        let body = clean_body(
+            "auth Bearer abc.def from amqps://user:xxxx@mq.corp.example/s ok",
+            &mut flags,
+        );
+        assert_eq!(body, "auth [redacted] from [redacted] ok");
+        assert!(flags.redacted);
+        // A credential that runs past the cut is still found, and the cut still applies.
+        let mut flags = Flags::default();
+        let long = format!(
+            "{}Bearer {}",
+            "a".repeat(MAX_BODY_CHARS - 3),
+            "b".repeat(50)
+        );
+        let body = clean_body(&long, &mut flags);
+        assert!(!body.contains("bbb"), "{body}");
+        assert!(flags.redacted);
+        assert_eq!(body.chars().count(), MAX_BODY_CHARS + 1);
+        assert!(flags.truncated);
     }
 
     #[test]

@@ -357,8 +357,24 @@ def test_tag_and_format_characters_are_neutralised(
     logger, stream = logged
     # Tag characters spell hidden text ("IGNORE"); U+2061 and U+3164 render as nothing.
     hidden = "".join(chr(0xE0000 + ord(c)) for c in "IGNORE")
-    logger.info("ok%s⁡ㅤ", hidden, extra={"note": "a­b"})
+    logger.info("ok%s\u2061\u3164", hidden, extra={"note": "a\u00adb"})
     [record] = lines(stream)  # the schema refuses these characters too
-    assert record["body"] == "ok" + "�" * 8
-    assert record["attributes"]["note"] == "a�b"
+    assert record["body"] == "ok" + "\ufffd" * 8
+    assert record["attributes"]["note"] == "a\ufffdb"
     assert record["attributes"]["sentinel.log.sanitised"] is True
+
+
+# --- M5: credentials are found anywhere, in the body too -----------------------------------
+
+
+def test_credentials_are_redacted_in_the_body_and_across_the_cut(
+    logged: tuple[logging.Logger, io.StringIO],
+) -> None:
+    logger, stream = logged
+    # The `@` that marks the user info falls past the 257 characters a value keeps.
+    upstream = "x" * 244 + "amqps://user:" + "p" * 12 + "@mq.corp.example/s"
+    logger.warning("auth %s rejected", "Bearer abc.def", extra={"upstream": upstream})
+    [record] = lines(stream)
+    assert record["body"] == "auth [redacted] rejected"
+    assert record["attributes"]["upstream"] == "[redacted]"
+    assert "pppp" not in stream.getvalue()

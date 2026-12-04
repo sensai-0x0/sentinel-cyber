@@ -616,6 +616,58 @@
      "sentinel.log.sanitised": true
     }
    }
+  },
+  {
+   "name": "credential_shaped_values_and_body_are_redacted",
+   "raw": {
+    "time": 1796342400000000000,
+    "level": "warn",
+    "message": "auth Bearer abc.def from amqps://user:xxxx@mq.corp.example/sentinel ok",
+    "scope": "s",
+    "attributes": {
+     "a": "\u200bBearer abc",
+     "b": "Authorization: Bearer abc",
+     "c": "token=eyJhbGciOi.eyJzdWIi.sig",
+     "d": "\"eyJhbGciOi.eyJzdWIi.sig\"",
+     "e": "glpat-abcdef",
+     "f": "sk_live_abc",
+     "g": "gho_abc",
+     "h": "-----begin certificate-----",
+     "i": "Bearer\tabc",
+     "j": "amqps://user:xxxx@mq.corp.example/sentinel",
+     "k": "basic check passed",
+     "l": "https://siem.corp.example:9200/path"
+    }
+   },
+   "expected": {
+    "log_version": 1,
+    "timestamp": "2026-12-04T00:00:00.000000Z",
+    "observed_timestamp": "2026-12-04T00:00:00.000000Z",
+    "severity_number": 13,
+    "severity_text": "WARN",
+    "body": "auth [redacted] from [redacted] ok",
+    "scope": "s",
+    "resource": {
+     "service.name": "sentinel-test",
+     "service.version": "0.0.0"
+    },
+    "attributes": {
+     "a": "[redacted]",
+     "b": "[redacted]",
+     "c": "[redacted]",
+     "d": "[redacted]",
+     "e": "[redacted]",
+     "f": "[redacted]",
+     "g": "[redacted]",
+     "h": "[redacted]",
+     "i": "[redacted]",
+     "j": "[redacted]",
+     "k": "basic check passed",
+     "l": "https://siem.corp.example:9200/path",
+     "sentinel.log.redacted": true,
+     "sentinel.log.sanitised": true
+    }
+   }
   }
  ]
 }

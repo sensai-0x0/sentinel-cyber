@@ -9,6 +9,7 @@ MAX_VALUE_CHARS: Final[int]
 MAX_ATTRIBUTES: Final[int]
 MAX_KEY_LEN: Final[int]
 MAX_SCOPE_LEN: Final[int]
+SECRET_SCAN_SLACK: Final[int]
 
 @final
 class Normaliser:
