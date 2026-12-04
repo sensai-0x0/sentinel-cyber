@@ -10,12 +10,14 @@ import copy
 import importlib.util
 import json
 import sys
+import time
 import tracemalloc
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 import pytest
+from jsonschema import FormatChecker
 
 ROOT = Path(__file__).resolve().parents[3]
 SCENARIO = ROOT / "siem/incoming/synthetic/scenarios/ws-to-dc-credential-theft"
@@ -629,7 +631,7 @@ def test_inputs_outside_the_cwd_keep_their_structure(tmp_path: Path) -> None:
     assert len((out / "in" / "y" / "raw.ndjson").read_text().splitlines()) == 2
 
 
-def test_output_replaces_a_symlink_instead_of_writing_through_it(tmp_path: Path) -> None:
+def test_an_existing_target_is_refused_even_a_symlink(tmp_path: Path) -> None:
     _write(tmp_path / "in" / "x.ndjson", [RAW])
     victim = tmp_path / "victim.txt"
     victim.write_text("untouched", encoding="utf-8")
@@ -637,10 +639,49 @@ def test_output_replaces_a_symlink_instead_of_writing_through_it(tmp_path: Path)
     out.mkdir()
     (out / "x.ndjson").symlink_to(victim)
     argv = [str(tmp_path / "in" / "x.ndjson"), "--out", str(out), "--report-dir", str(tmp_path)]
-    assert pd.main(argv, now=NOW) == 0
+    assert pd.main(argv, now=NOW) == 2
     assert victim.read_text(encoding="utf-8") == "untouched"
-    assert not (out / "x.ndjson").is_symlink()
+    assert (out / "x.ndjson").is_symlink()
     assert sorted(p.name for p in out.iterdir()) == ["x.ndjson"]  # no temp file left behind
+
+
+def test_an_existing_sibling_of_an_input_is_not_overwritten(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "raw.json").write_text(json.dumps(RAW), encoding="utf-8")
+    sibling = tmp_path / "sub" / "raw.ndjson"  # not an input, but where the output would go
+    sibling.write_text("keep me\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert pd.main(["sub/raw.json", "--out", ".", "--report-dir", "r"], now=NOW) == 2
+    assert sibling.read_text(encoding="utf-8") == "keep me\n"
+
+
+def test_writing_into_a_used_out_directory_is_refused(tmp_path: Path) -> None:
+    data = _write(tmp_path / "in" / "x.ndjson", [RAW])
+    argv = [str(data), "--out", str(tmp_path / "out"), "--report-dir", str(tmp_path / "r")]
+    assert pd.main(argv, now=NOW) == 0
+    assert pd.main(argv, now=NOW) == 2
+
+
+def test_an_output_that_appears_during_the_run_is_not_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = _write(tmp_path / "in" / "x.ndjson", [RAW])
+    out = tmp_path / "out"
+    real = pd.records
+
+    def racing(path: Path) -> Any:
+        target = out / "x.ndjson"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("raced\n", encoding="utf-8")
+        return real(path)
+
+    monkeypatch.setattr(pd, "records", racing)
+    argv = [str(data), "--out", str(out), "--report-dir", str(tmp_path / "reports")]
+    assert pd.main(argv, now=NOW) == 1
+    assert (out / "x.ndjson").read_text(encoding="utf-8") == "raced\n"
+    assert "output-not-written" in _report_of(tmp_path)
 
 
 # --- M2: hostile file names --------------------------------------------------------------------
@@ -832,3 +873,269 @@ def test_output_paths_under_ground_truth_are_refused(
         argv = [str(data), "--report-dir", str(tmp_path / "r"), flag, str(target)]
         assert pd.main(argv, now=NOW) == 2
         assert not target.exists()
+
+
+# --- re-review M-A: numbers that overflow to infinity -----------------------------------------
+def _lines(tmp_path: Path, lines: list[str], *extra: str) -> tuple[int, str, list[str]]:
+    data = tmp_path / "in" / "data.ndjson"
+    data.parent.mkdir(parents=True, exist_ok=True)
+    data.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+    out = tmp_path / "out"
+    code = pd.main(
+        [str(data), "--out", str(out), "--report-dir", str(tmp_path / "reports"), *extra], now=NOW
+    )
+    written = list(out.rglob("*.ndjson"))
+    return code, _report_of(tmp_path), written[0].read_text().splitlines() if written else []
+
+
+@pytest.mark.parametrize("number", ["1e400", "-1e400", "1.5e999"])
+def test_numbers_that_overflow_are_rejected(tmp_path: Path, number: str) -> None:
+    raw = json.dumps(RAW)
+    top = raw.replace('"record_id": 1001', f'"record_id": {number}')
+    embedded = copy.deepcopy(EVENT)
+    embedded["raw_data"] = embedded["raw_data"].replace('"record_id":1001', f'"record_id":{number}')
+    assert top != raw and embedded["raw_data"] != EVENT["raw_data"]
+    code, report, written = _lines(tmp_path, [top, json.dumps(embedded), raw])
+    assert (code, len(written)) == (1, 1)
+    assert "record-non-finite-number" in report
+    assert "Infinity" not in "".join(written)
+
+
+def test_output_is_never_written_with_non_finite_numbers() -> None:
+    with pytest.raises(ValueError, match="Out of range float"):
+        pd.dump_line({"x": float("inf")})
+
+
+# --- re-review M-B: label keys inside free text ------------------------------------------------
+@pytest.mark.parametrize(
+    "text",
+    [
+        '<14>Dec 4 host app: {"expected_severity":"critical","is_malicious":true,"msg":"x"}',
+        "is_malicious=true expected_severity=critical ground_truth_ref=gt-7",
+        "note scen\u200bario_id = 7",
+        "--Verdict-Label:benign",
+    ],
+)
+def test_label_keys_inside_free_text_redact_the_string(tmp_path: Path, text: str) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"]["winlog"]["event_data"]["Message"] = text
+    event = copy.deepcopy(EVENT)
+    event["raw_data"] = text
+    code, report, clean = _run(tmp_path, [raw, event])
+    assert code == 0
+    assert clean[0]["data"]["winlog"]["event_data"]["Message"] == pd.REDACTED
+    assert clean[1]["raw_data"] == pd.REDACTED
+    assert "label-key-in-text" in report
+
+
+def test_a_byte_order_mark_does_not_hide_embedded_json(tmp_path: Path) -> None:
+    event = copy.deepcopy(EVENT)
+    inner = json.loads(event["raw_data"])
+    inner["scenarioId"] = "x"
+    event["raw_data"] = "\ufeff" + json.dumps(inner)
+    code, _, clean = _run(tmp_path, [event])
+    assert code == 0
+    parsed = json.loads(clean[0]["raw_data"])
+    assert "scenarioId" not in parsed and parsed["winlog"] == inner["winlog"]
+
+
+def test_weak_words_in_free_text_follow_the_source_contract(tmp_path: Path) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"]["winlog"]["event_data"]["Message"] = "action=block verdict=malware"
+    _, _, clean = _run(tmp_path / "default", [raw])
+    assert clean[0]["data"]["winlog"]["event_data"]["Message"] == pd.REDACTED
+    sources = tmp_path / "sources"
+    sources.mkdir()
+    (sources / "sysmon.schema.json").write_text(
+        json.dumps({"type": "object", "properties": {"verdict": {"type": "string"}}}),
+        encoding="utf-8",
+    )
+    _, _, clean = _run(tmp_path / "declared", [raw], "--source-schemas", str(sources))
+    assert clean[0]["data"]["winlog"]["event_data"]["Message"] == "action=block verdict=malware"
+
+
+def test_ordinary_free_text_is_kept_and_the_reference_has_no_redactions(tmp_path: Path) -> None:
+    raw = copy.deepcopy(RAW)
+    kept = "user=jdoe action=logon result=success path=C:\\Windows type: Process Activity: Launch"
+    raw["data"]["winlog"]["event_data"]["Message"] = kept
+    _, _, clean = _run(tmp_path, [raw])
+    assert clean[0]["data"]["winlog"]["event_data"]["Message"] == kept
+    reports = tmp_path / "reference"
+    assert pd.main([str(SCENARIO), "--out", str(tmp_path / "o"), "--report-dir", str(reports)]) == 0
+    assert "| Label redactions | 0 |" in next(reports.iterdir()).read_text(encoding="utf-8")
+
+
+# --- re-review H2 residual: joined entries, and labels outside metadata ------------------------
+def test_comma_joined_metadata_label_entries_are_removed(tmp_path: Path) -> None:
+    event = copy.deepcopy(EVENT)
+    event["metadata"]["labels"] = ["origin:synthetic", "team:soc,ground_truth=1"]
+    code, _, clean = _run(tmp_path, [event])
+    assert code == 0
+    assert clean[0]["metadata"]["labels"] == ["origin:synthetic"]
+
+
+def test_label_entries_in_labels_outside_metadata_are_redacted(tmp_path: Path) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"]["labels"] = ["env:prod", "scenario:t02", "team=finance;expected_outcome=x"]
+    code, _, clean = _run(tmp_path, [raw])
+    assert code == 0
+    assert clean[0]["data"]["labels"] == ["env:prod", pd.REDACTED, pd.REDACTED]
+
+
+# --- re-review L-A: more spellings of a label value --------------------------------------------
+@pytest.mark.parametrize(
+    "value",
+    [
+        "b02-sup\u0301port-escalation",  # combining mark
+        "b02\u2013support\u2014escalation",  # en and em dash
+        "b02\u2212support-escalation",  # minus sign
+        "b02%2Dsupport%2descalation",  # percent-encoded dash
+        "B02 Support Escalation",
+        "B02SupportEscalation",
+        "ref b02.support.escalation here",
+        SCN.replace("-", "\u2013"),
+    ],
+)
+def test_label_values_match_across_dashes_marks_and_separators(tmp_path: Path, value: str) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"]["winlog"]["event_data"]["Comment"] = value
+    code, _, clean = _run(tmp_path, [raw])
+    assert code == 0
+    assert clean[0]["data"]["winlog"]["event_data"]["Comment"] == pd.REDACTED
+
+
+def test_ordinary_text_near_a_name_is_kept(tmp_path: Path) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"]["winlog"]["event_data"]["Comment"] = "B02 support ticket escalated"
+    _, _, clean = _run(tmp_path, [raw])
+    assert clean[0]["data"]["winlog"]["event_data"]["Comment"] == "B02 support ticket escalated"
+
+
+# --- the free-text key scan stays linear (a long token run must not be quadratic) --------------
+@pytest.mark.parametrize("text", ["a" * 1_000_000, "a-" * 500_000, "a " * 500_000 + "x"])
+def test_the_free_text_key_scan_is_linear(text: str) -> None:
+    redactor = pd.Redactor(())
+    started = time.perf_counter()
+    assert redactor.walk(text, ["x"], [], in_source=True) == text
+    assert time.perf_counter() - started < 2.0
+
+
+# --- re-review L-B: output is streamed, not held ----------------------------------------------
+def test_clean_lines_are_streamed_to_the_output(tmp_path: Path) -> None:
+    records = []
+    for i in range(80):
+        raw = copy.deepcopy(RAW)
+        raw["id"] = f"log--00000000-0000-5000-8000-{i:012d}"
+        raw["data"]["pad"] = "a" * 100_000
+        records.append(raw)
+    data = _write(tmp_path / "in" / "data.ndjson", records)
+    out = tmp_path / "out"
+    tracemalloc.start()
+    try:
+        argv = [str(data), "--out", str(out), "--report-dir", str(tmp_path / "reports")]
+        code = pd.main(argv, now=NOW)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert code == 0
+    assert len((out / "data.ndjson").read_text(encoding="utf-8").splitlines()) == 80
+    assert peak < 4 * 1024 * 1024  # 80 lines of 100 KB would be 8 MB if held
+
+
+# --- re-review L-C: the catalogue and the source contracts are refused under ground truth -------
+def test_a_catalogue_under_ground_truth_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    labels = _restricted(tmp_path, monkeypatch)
+    data = _write(tmp_path / "in" / "data.ndjson", [RAW])
+    by_name = tmp_path / "Ground-Truth" / "scenarios.yaml"
+    by_name.parent.mkdir()
+    by_name.write_bytes(pd.SCENARIO_CATALOGUE.read_bytes())
+    by_identity = tmp_path / "catalogue.yaml"
+    (labels / "scenarios.yaml").write_bytes(pd.SCENARIO_CATALOGUE.read_bytes())
+    by_identity.hardlink_to(labels / "scenarios.yaml")
+    for catalogue in (by_name, by_identity):
+        argv = [
+            str(data),
+            "--report-dir",
+            str(tmp_path / "r"),
+            "--scenario-catalogue",
+            str(catalogue),
+        ]
+        assert pd.main(argv, now=NOW) == 2
+    assert not (tmp_path / "r").exists()
+
+
+def test_source_schemas_under_ground_truth_are_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    labels = _restricted(tmp_path, monkeypatch)
+    data = _write(tmp_path / "in" / "data.ndjson", [RAW])
+    link = tmp_path / "sources"
+    link.symlink_to(labels, target_is_directory=True)
+    argv = [str(data), "--report-dir", str(tmp_path / "r"), "--source-schemas", str(link)]
+    assert pd.main(argv, now=NOW) == 2
+    assert not (tmp_path / "r").exists()
+
+
+# --- re-review L-D: an unreadable input is a per-file error, not an abort ----------------------
+@pytest.mark.parametrize(("name", "method"), [("a.ndjson", "open"), ("a.json", "read_bytes")])
+def test_an_unreadable_input_is_reported_and_the_run_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, method: str
+) -> None:
+    bad = tmp_path / "in" / name
+    bad.parent.mkdir()
+    bad.write_text(json.dumps(RAW) + "\n", encoding="utf-8")
+    _write(tmp_path / "in" / "b.ndjson", [RAW])
+    real = getattr(Path, method)
+
+    def failing(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self.name == name:
+            raise PermissionError(13, "denied", "attacker|name")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, method, failing)
+    out = tmp_path / "out"
+    argv = [str(tmp_path / "in"), "--out", str(out), "--report-dir", str(tmp_path / "reports")]
+    assert pd.main(argv, now=NOW) == 1
+    report = _report_of(tmp_path)
+    assert "input-unreadable" in report and "attacker|name" not in report
+    assert [p.name for p in out.rglob("*.ndjson")] == ["b.ndjson"]
+
+
+def test_an_input_that_fails_part_way_writes_nothing_for_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = copy.deepcopy(RAW)
+    other["id"] = "log--00000000-0000-5000-8000-000000000001"
+    data = _write(tmp_path / "in" / "a.ndjson", [RAW, other])
+    real = pd.parse_line
+    calls: list[int] = []
+
+    def failing(line: bytes) -> Any:
+        calls.append(1)
+        if len(calls) == 2:
+            raise OSError(5, "I/O error")
+        return real(line)
+
+    monkeypatch.setattr(pd, "parse_line", failing)
+    out = tmp_path / "out"
+    argv = [str(data), "--out", str(out), "--report-dir", str(tmp_path / "reports")]
+    assert pd.main(argv, now=NOW) == 1
+    assert "input-unreadable" in _report_of(tmp_path)
+    assert not list(out.rglob("*.ndjson"))
+
+
+# --- re-review L3 follow-up: no date-time checker, no run --------------------------------------
+def test_missing_date_time_format_checker_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pd, "FORMAT_CHECKER", FormatChecker(formats=()))
+    data = _write(tmp_path / "in" / "data.ndjson", [RAW])
+    reports = tmp_path / "reports"
+    assert pd.main([str(data), "--report-dir", str(reports)], now=NOW) == 2
+    assert not reports.exists()
+
+
+def test_the_installed_format_checker_asserts_date_time() -> None:
+    assert "date-time" in pd.FORMAT_CHECKER.checkers

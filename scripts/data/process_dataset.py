@@ -10,6 +10,13 @@ A dataset is passed along (to the pipeline, a replay, another team) only after t
    in some sources (a proxy's or an intel feed's own verdict); they are treated as labels and
    removed, failing closed, except inside source-native content (`data`, `raw_data`, `unmapped`)
    when a source input contract declares the property as telemetry.
+   Strings are checked too: a scenario ID or catalogue name in any case, with any dash, `_`,
+   space or no separator at all, or a label key written as `key=value` / `"key":` inside free
+   text, redacts the whole string; a string that is a JSON document is parsed and redacted
+   field by field. Fail-closed cost: ordinary text such as `Expected: 3` is redacted too.
+   Known limits, not detected: label text that is encoded inside a value (base64 or UTF-16, e.g.
+   a PowerShell `-enc` argument, or URL-encoded beyond `%2D`/`%5F`), reversed or otherwise
+   transformed text, and homoglyphs from other scripts.
 2. **Normalise time.** Every Sentinel-owned timestamp becomes RFC 3339 UTC with a `Z` (the
    CloudEvents `time`, the OCSF `time_dt`). An offset is converted. A timestamp without a zone
    is never guessed: the record is rejected. Source-native timestamps inside `data` are left as
@@ -31,11 +38,12 @@ may carry label material.
 
 Inputs are `.ndjson`/`.jsonl` files (one JSON object per line), `.json` files (an object or an
 array) or directories of them. Without `--out` the files are only checked. With it, each input is
-written (to a temp file, then renamed) under its path relative to the cwd, or, outside the cwd,
-`<directory argument name>/<path under it>`; an input whose name is unsafe to print is written as
-`input-<n>.ndjson`. `--out` may not be or lie inside an input directory, no output may be an input,
-and no two inputs may write the same file. Exit status: 0 clean, 1 records rejected or (without
-`--out`) label material found, 2 usage error.
+written (to a temp file, then linked into place) under its path relative to the cwd, or, outside
+the cwd, `<directory argument name>/<path under it>`; an input whose name is unsafe to print is
+written as `input-<n>.ndjson`. `--out` may not be or lie inside an input directory, no output may be
+an input, no two inputs may write the same file, and no existing file is ever replaced (use a new or
+empty `--out`). Exit status: 0 clean, 1 records rejected or (without `--out`) label material found,
+2 usage error.
 """
 
 from __future__ import annotations
@@ -46,6 +54,7 @@ import binascii
 import contextlib
 import importlib
 import json
+import math
 import os
 import re
 import sys
@@ -56,7 +65,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 from jsonschema import Draft202012Validator
 
@@ -68,6 +77,7 @@ except ImportError:  # pragma: no cover - depends on the environment
 # `format` is an annotation unless a checker asserts it: without one `2026-02-30T00:00:00Z` passes
 # the Timestamp pattern. `date-time` is checked through rfc3339-validator (a jsonschema extra).
 FORMAT_CHECKER = Draft202012Validator.FORMAT_CHECKER
+REQUIRED_FORMATS = frozenset({"date-time"})  # checked at start-up: a missing one fails closed
 
 # Raw JSON values are attacker-controlled and untyped by nature (python.md allows Any for them).
 Json = Any
@@ -125,6 +135,7 @@ WEAK_LABEL_WORDS = frozenset({"scenario", "malicious", "verdict"})
 LABEL_NAMESPACES = ("sentinel", "simulator", "sim", "x")
 # Code points that render as nothing yet count as letters (Hangul fillers).
 _INVISIBLE_LETTERS = dict.fromkeys((0x115F, 0x1160, 0x3164, 0xFFA0))
+NOT_ALNUM = re.compile(r"[^0-9a-z]+", re.ASCII)
 KEY_PARTS = re.compile(r"[./:\\]")
 # Characters that render as nothing (soft hyphen, zero-width, bidi controls, BOM, Hangul fillers):
 # dropped before a value is matched. `_` is read as `-`.
@@ -133,8 +144,13 @@ _VALUE_FOLD: dict[int, int | None] = {
     **dict.fromkeys(range(0x200B, 0x2010)),
     **dict.fromkeys(range(0x202A, 0x202F)),
     **dict.fromkeys(range(0x2060, 0x2070)),
+    # Every dash reads as `-`: hyphens, en/em dashes, minus signs, small and full-width hyphens.
+    **dict.fromkeys((*range(0x2010, 0x2016), 0x02D7, 0x2043, 0x2212, 0x2E3A, 0x2E3B), ord("-")),
+    **dict.fromkeys((0xFE58, 0xFE63, 0xFF0D), ord("-")),
     ord("_"): ord("-"),
 }
+# Percent-encoded `-` and `_` (after case folding).
+_PERCENT_DASHES = ("%2d", "%5f")
 # The label keys Sentinel knows by name: fixed vocabulary, used when reporting a redaction.
 LABEL_KEYS = frozenset(
     {
@@ -185,6 +201,15 @@ SOURCE_CONTENT = {
 # `key=value` (or a bare word) whose canonical key starts with one of these words, so a word
 # suffix (`scenario_id=`, `expected_severity:`) matches too, or is a label key by the rules above.
 LABEL_ENTRY_KEY = re.compile(r"^([^:=]*)[:=]")
+LABEL_ENTRY_JOIN = re.compile(r"[,;|]")
+# A key-like token inside free text (`is_malicious=true`, `{"expected_severity":...}` after a
+# syslog prefix, `--verdict-label:x`). Matched on the folded string (see `fold_value`), so case,
+# width and invisible characters do not hide it. A string holding a label key is redacted whole.
+# A token starts only where the previous character cannot extend it: without the lookbehind, a
+# long run of token characters is re-scanned from every position (quadratic, a ReDoS).
+KEY_IN_TEXT = re.compile(r"(?<![a-z0-9_.-])([a-z0-9_.-]+)[\"']?\s*[:=]", re.ASCII)
+# Characters before an embedded JSON document that do not stop it being one.
+JSON_LEAD = "\ufeff \t\r\n"
 LABEL_ENTRY_WORDS = (
     "scenario",
     "groundtruth",
@@ -424,13 +449,10 @@ def is_metadata_labels(path: list[str | int], name: str) -> bool:
 
 
 def label_entry(entry: Json) -> bool:
-    """Whether one `metadata.labels` entry is label material (see LABEL_ENTRY_*)."""
+    """Whether one `metadata.labels` entry is label material (see LABEL_ENTRY_*). An entry that
+    joins several (`team:soc,ground_truth=1`) is label material if any of them is."""
     if isinstance(entry, str):
-        match = LABEL_ENTRY_KEY.match(entry)
-        key = canon(match.group(1) if match else entry)
-        return bool(key) and (
-            key == "gt" or key.startswith(LABEL_ENTRY_WORDS) or label_rule(key) is not None
-        )
+        return any(_label_entry_part(part) for part in LABEL_ENTRY_JOIN.split(entry))
     if isinstance(entry, dict):
         return any(
             label_key(name) is not None
@@ -438,6 +460,14 @@ def label_entry(entry: Json) -> bool:
             for name, value in entry.items()
         )
     return False
+
+
+def _label_entry_part(part: str) -> bool:
+    match = LABEL_ENTRY_KEY.match(part)
+    key = canon(match.group(1) if match else part)
+    return bool(key) and (
+        key == "gt" or key.startswith(LABEL_ENTRY_WORDS) or label_rule(key) is not None
+    )
 
 
 def schema_keys(node: Json) -> set[str]:
@@ -560,9 +590,23 @@ def classify_native_time(text: str) -> str | None:
 
 # --- redaction ---------------------------------------------------------------------------------
 def fold_value(text: str) -> str:
-    """A string as label values are matched: NFKC, case-folded, invisible characters dropped,
-    `_` read as `-` (so `B02_Support_Escalation` and `SCN__...` match)."""
-    return unicodedata.normalize("NFKC", text).casefold().translate(_VALUE_FOLD)
+    """A string as label values are matched: NFKC, case-folded, combining marks (Mn) and invisible
+    characters dropped, every dash and `_` (also percent-encoded) read as `-` (so
+    `B02_Support_Escalation`, `b02\u2013support` and `SCN__...` match)."""
+    folded = unicodedata.normalize("NFKC", text).casefold()
+    if not folded.isascii():
+        decomposed = unicodedata.normalize("NFKD", folded)
+        folded = "".join(c for c in decomposed if unicodedata.category(c) != "Mn")
+    folded = folded.translate(_VALUE_FOLD)
+    for encoded in _PERCENT_DASHES:
+        folded = folded.replace(encoded, "-")
+    return folded
+
+
+def squash(folded: str) -> str:
+    """Letters and digits only: `B02 Support Escalation` and `B02SupportEscalation` both match the
+    catalogue name `b02-support-escalation` this way."""
+    return NOT_ALNUM.sub("", folded)
 
 
 class Redactor:
@@ -574,17 +618,26 @@ class Redactor:
     ) -> None:
         folded = sorted({fold_value(name) for name in names})
         self._names = re.compile("|".join(map(re.escape, folded))) if folded else None
+        squashed = sorted({squash(name) for name in folded} - {""})
+        self._squashed = re.compile("|".join(map(re.escape, squashed))) if squashed else None
         self._telemetry = telemetry  # canonical keys a source contract declares (weak words)
         self.paths = Paths(known, self.value)
 
     def value(self, text: str) -> bool:
         """Whether a string holds a scenario ID or a catalogue scenario name."""
-        folded = fold_value(text)
-        return bool(SCENARIO_ID.search(folded) or (self._names and self._names.search(folded)))
+        return self._folded_value(fold_value(text))
+
+    def _folded_value(self, folded: str) -> bool:
+        if SCENARIO_ID.search(folded) or (self._names and self._names.search(folded)):
+            return True
+        return bool(self._squashed and self._squashed.search(squash(folded)))
 
     def is_label_key(self, name: str, *, in_source: bool) -> bool:
         if self.value(name):  # a key that is a scenario ID or name is itself a label
             return True
+        return self._key_rule(name, in_source=in_source)
+
+    def _key_rule(self, name: str, *, in_source: bool) -> bool:
         rule = label_key(name)
         if rule == "weak" and in_source:
             return canon(name) not in self._telemetry
@@ -622,12 +675,14 @@ class Redactor:
     def _string(
         self, text: str, path: list[str | int], hits: list[tuple[str, str]], *, in_source: bool
     ) -> Json:
-        """A string: an embedded JSON object/array is parsed, redacted and re-serialised (only if
-        something was removed, so clean `raw_data` stays byte for byte); otherwise the string is
-        redacted whole if it holds a label value."""
-        if text.lstrip()[:1] in {"{", "["}:
+        """A string. An embedded JSON object/array (after any BOM or whitespace) is parsed,
+        redacted and re-serialised, only if something was removed, so clean `raw_data` stays byte
+        for byte. Any other string is redacted whole if it holds a label value or a label key
+        token (free text such as a syslog line with JSON after its prefix)."""
+        document = text.lstrip(JSON_LEAD)
+        if document[:1] in {"{", "["}:
             try:
-                embedded = parse_json(text)
+                embedded = parse_json(document)
             except ValueError:
                 embedded = None
             if isinstance(embedded, dict | list):
@@ -636,9 +691,14 @@ class Redactor:
                 redacted = self.walk(embedded, path, inner, in_source=in_source)
                 if inner:
                     hits.extend(inner)
-                    return json.dumps(redacted, ensure_ascii=False, separators=(",", ":"))
-        if self.value(text):
+                    return dump_line(redacted)
+                return text  # keys were checked one by one, values by the walk
+        folded = fold_value(text)
+        if self._folded_value(folded):
             hits.append(("label-value", self.paths(path)))
+            return REDACTED
+        if any(self._key_rule(token, in_source=in_source) for token in KEY_IN_TEXT.findall(folded)):
+            hits.append(("label-key-in-text", self.paths(path)))
             return REDACTED
         return text
 
@@ -896,15 +956,29 @@ def unpaired(text: str) -> None:
         raise RecordError("record-lone-surrogate") from None
 
 
+def dump_line(value: Json) -> str:
+    """Compact JSON; `allow_nan=False` so a non-finite number can never be written."""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
 def reject_constant(_: str) -> Json:
     """`NaN`/`Infinity` are not JSON; the writer would emit them and break every reader."""
     raise ValueError
 
 
+def finite_float(text: str) -> float:
+    """A JSON number that overflows (`1e400`) is infinity in Python and `Infinity` when written:
+    not JSON. The record is refused rather than passed along."""
+    value = float(text)
+    if not math.isfinite(value):
+        raise RecordError("record-non-finite-number")
+    return value
+
+
 def parse_json(text: str | bytes) -> Json:
     """json.loads that raises only ValueError or RecordError (`RecursionError` included)."""
     try:
-        return json.loads(text, parse_constant=reject_constant)
+        return json.loads(text, parse_constant=reject_constant, parse_float=finite_float)
     except RecursionError:
         raise RecordError("record-too-deep") from None
 
@@ -1036,7 +1110,9 @@ def expand(
 
 def plan_outputs(inputs: list[Input], dirs: list[Path], out: Path) -> dict[int, Path]:
     """Each input's output file. Refuses (M1) an --out that is or is inside an input directory,
-    a target that is an input file, and two inputs that would write the same file."""
+    a target that is an input file, two inputs that would write the same file, and any target
+    that already exists: the tool never replaces a file it did not write in this run (a sibling
+    of an input, an earlier run's output, a symlink), so --out should be new or empty."""
     out_resolved = out.resolve()
     for directory in dirs:
         if out_resolved.is_relative_to(directory.resolve()):
@@ -1055,21 +1131,61 @@ def plan_outputs(inputs: list[Input], dirs: list[Path], out: Path) -> dict[int, 
         if key in seen:
             raise UsageError(f"inputs #{seen[key]} and #{item.index} would write the same file")
         seen[key] = item.index
+        if target.is_symlink() or target.exists():
+            raise UsageError(
+                f"input #{item.index}: its output file already exists; this tool never replaces "
+                "a file it did not write (use a new or empty --out)"
+            )
         targets[item.index] = target
     return targets
 
 
-def write_atomic(target: Path, lines: list[str]) -> None:
-    """Write via a temp file in the same directory and rename: no partial file, and an existing
-    symlink at the target is replaced, never written through."""
-    target.parent.mkdir(parents=True, exist_ok=True)
-    handle, temp = tempfile.mkstemp(dir=target.parent, prefix=".process-dataset-", suffix=".tmp")
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            stream.writelines(f"{line}\n" for line in lines)
-        Path(temp).replace(target)
-    finally:
-        Path(temp).unlink(missing_ok=True)
+class OutputError(Exception):
+    """An output file could not be written; the input's records are not passed along."""
+
+
+class OutputFile:
+    """One input's clean lines, streamed as they are produced (never all held in memory) to a
+    temp file beside the target. `commit` links it into place: no partial file, and a target that
+    appeared since `plan_outputs` (or a symlink) is never replaced or written through. `close`
+    removes the temp file whatever happened. With no target, nothing is written."""
+
+    def __init__(self, target: Path | None) -> None:
+        self._target = target
+        self._stream: TextIO | None = None
+        self._temp: Path | None = None
+
+    def write(self, line: str) -> None:
+        if self._target is None:
+            return
+        try:
+            if self._stream is None:
+                self._target.parent.mkdir(parents=True, exist_ok=True)
+                handle, temp = tempfile.mkstemp(
+                    dir=self._target.parent, prefix=".process-dataset-", suffix=".tmp"
+                )
+                self._temp = Path(temp)
+                self._stream = os.fdopen(handle, "w", encoding="utf-8")
+            self._stream.write(f"{line}\n")
+        except OSError:
+            raise OutputError from None
+
+    def commit(self) -> None:
+        if self._target is None or self._stream is None or self._temp is None:
+            return  # nothing clean: no file, as before
+        try:
+            self._stream.close()
+            self._target.hardlink_to(self._temp)
+        except OSError:
+            raise OutputError from None
+
+    def close(self) -> None:
+        if self._stream is not None:
+            with contextlib.suppress(OSError):
+                self._stream.close()
+        if self._temp is not None:
+            with contextlib.suppress(OSError):
+                self._temp.unlink(missing_ok=True)
 
 
 def display(path: Path) -> str:
@@ -1087,8 +1203,19 @@ def parse_line(data: bytes) -> Json:
         return Bad("record-not-a-json-object")
 
 
+class InputError(Exception):
+    """An input could not be read (opened, stat-ed or read part way); the message is not kept."""
+
+
 def records(path: Path) -> Iterator[tuple[int, Json]]:
-    """(line number, parsed value or `Bad`)."""
+    """(line number, parsed value or `Bad`). Raises InputError if the file cannot be read."""
+    try:
+        yield from _records(path)
+    except OSError:
+        raise InputError from None  # the OS message can quote the (hostile) file name
+
+
+def _records(path: Path) -> Iterator[tuple[int, Json]]:
     if path.suffix == ".json":
         # A whole-file document: refused by its size before it is read.
         if path.stat().st_size > MAX_JSON_BYTES:
@@ -1123,49 +1250,75 @@ def process(
     report = Report()
     for item in inputs:
         report.files.append(item.shown)
-        clean: list[str] = []
-        for number, record in records(item.path):
-            report.read += 1
-            where = f"#{item.index}:{number}"
-            if isinstance(record, Bad) or not isinstance(record, dict):
-                code = record.code if isinstance(record, Bad) else "record-not-a-json-object"
-                report.add(Finding(code, "error", "unknown", "?", "(root)"), where)
-                report.rejected += 1
-                continue
-            line: str | None = None
-            try:
-                scan(record)
-                kind = kind_of(record)
-                report.by_kind[kind] += 1
-                if kind == "ground-truth":
-                    report.dropped_ground_truth += 1
-                    report.add_redaction("ground-truth-document", "(root)")
-                    continue
-                line = handle_record(
-                    record,
-                    kind,
-                    checker=checker,
-                    redactor=redactor,
-                    report=report,
-                    where=where,
-                    strict=strict,
-                )
-            except RecordError as problem:
-                report.add(Finding(problem.code, "error", "unknown", "?", "(root)"), where)
-            except INTERNAL_ERRORS:
-                # Fail open for visibility: the record is reported and the run goes on. The
-                # exception text is not reported; it may quote the input.
-                report.add(
-                    Finding("record-internal-error", "error", "unknown", "?", "(root)"), where
-                )
-            if line is None:
-                report.rejected += 1
-            else:
-                clean.append(line)
-                report.written += 1
-        if targets is not None and clean:
-            write_atomic(targets[item.index], clean)
+        output = OutputFile(None if targets is None else targets[item.index])
+        written_before = report.written
+        try:
+            process_file(
+                item, output, checker=checker, redactor=redactor, report=report, strict=strict
+            )
+            output.commit()
+        except (InputError, OutputError) as error:
+            # Visible, not fatal (fail open for visibility): this input's records are not passed
+            # along, even those checked before the failure, and the run goes on.
+            code = "input-unreadable" if isinstance(error, InputError) else "output-not-written"
+            report.add(Finding(code, "error", "unknown", "?", "(root)"), f"#{item.index}")
+            moved = report.written - written_before
+            report.written -= moved
+            report.rejected += moved + (
+                1 if isinstance(error, InputError) else 0
+            )  # the file itself
+        finally:
+            output.close()
     return report
+
+
+def process_file(
+    item: Input,
+    output: OutputFile,
+    *,
+    checker: Checker,
+    redactor: Redactor,
+    report: Report,
+    strict: bool,
+) -> None:
+    """Read, redact and check one input, streaming its clean lines to `output`."""
+    for number, record in records(item.path):
+        report.read += 1
+        where = f"#{item.index}:{number}"
+        if isinstance(record, Bad) or not isinstance(record, dict):
+            code = record.code if isinstance(record, Bad) else "record-not-a-json-object"
+            report.add(Finding(code, "error", "unknown", "?", "(root)"), where)
+            report.rejected += 1
+            continue
+        line: str | None = None
+        try:
+            scan(record)
+            kind = kind_of(record)
+            report.by_kind[kind] += 1
+            if kind == "ground-truth":
+                report.dropped_ground_truth += 1
+                report.add_redaction("ground-truth-document", "(root)")
+                continue
+            line = handle_record(
+                record,
+                kind,
+                checker=checker,
+                redactor=redactor,
+                report=report,
+                where=where,
+                strict=strict,
+            )
+        except RecordError as problem:
+            report.add(Finding(problem.code, "error", "unknown", "?", "(root)"), where)
+        except INTERNAL_ERRORS:
+            # Fail open for visibility: the record is reported and the run goes on. The
+            # exception text is not reported; it may quote the input.
+            report.add(Finding("record-internal-error", "error", "unknown", "?", "(root)"), where)
+        if line is None:
+            report.rejected += 1
+        else:
+            output.write(line)
+            report.written += 1
 
 
 def handle_record(
@@ -1197,7 +1350,7 @@ def handle_record(
         keep = False
     for what, path in hits:
         report.add_redaction(what, path)
-    return json.dumps(redacted, ensure_ascii=False, separators=(",", ":")) if keep else None
+    return dump_line(redacted) if keep else None
 
 
 def relative(path: Path, base: Path) -> str:
@@ -1340,6 +1493,18 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
     )
     args = parser.parse_args(argv)
     now = now or datetime.now(UTC)
+    if REQUIRED_FORMATS - set(FORMAT_CHECKER.checkers):
+        # Without rfc3339-validator jsonschema silently skips `date-time`: fail closed instead.
+        sys.stderr.write("error: the `date-time` format checker is missing (rfc3339-validator)\n")
+        return 2
+    try:
+        # Every path the tool reads or writes is checked before anything is read (L1, L-C).
+        restricted = Restricted.scan(RESTRICTED_ROOTS)
+        for path in (args.report_dir, args.scenario_catalogue, args.source_schemas):
+            refuse_restricted(path, restricted)
+    except UsageError as error:
+        sys.stderr.write(f"error: {error}\n")
+        return 2
     try:
         names: tuple[str, ...] | None = catalogue_names(args.scenario_catalogue)
     except CatalogueError as error:
@@ -1358,8 +1523,6 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
         known_keys(canonical, args.source_schemas),
     )
     try:
-        restricted = Restricted.scan(RESTRICTED_ROOTS)
-        refuse_restricted(args.report_dir, restricted)
         inputs = expand(
             args.inputs, base=Path.cwd(), is_label_value=redactor.value, restricted=restricted
         )
