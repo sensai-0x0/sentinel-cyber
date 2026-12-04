@@ -69,4 +69,5 @@ Interfaces (Rust):
 ## Status
 Proposed. Plan 0007 (the pipeline service) delivers item 3 (predicate compiler and fingerprint
 loader), item 4 (sequence engine), the hash-set form of item 2, and the S1 `CandidateScorer`
-interface that item 9 implements. The other items stay here.
+interface that item 9 implements. The other items stay here. Fingerprint rules are JSON, not YAML
+(user decision, 2026-12-03; plan 0007 §4.4), so item 3's loader reads JSON.

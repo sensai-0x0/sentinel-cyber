@@ -1,10 +1,11 @@
 # ADR 0009: Pipeline service runtime: one staged process, epoch commits, a signal log
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-03
 - Context docs: ADR 0002 (RabbitMQ), ADR 0005 (runtime topology), ADR 0006 (canonical model),
   ADR 0008 (hybrid cascade), `plans/0007-rust-pipeline-service.md` (the design and work)
-- Nothing in this ADR is built yet.
+- Accepted as proposed. One addition was decided at acceptance: Critical signals bypass the reorder
+  buffer (§4). Nothing in this ADR is built yet.
 
 ## Context
 The Rust pipeline (`sentineld`) reads `sentinel.raw` (development, harness) or OpenSearch
@@ -56,7 +57,8 @@ Rejected alternatives:
 
 ### 2. Epoch commits: ack and checkpoint only after the output is durable
 Input is processed in **epochs**. An epoch closes after `commit.interval` (default 250 ms) or
-`commit.max_records`, whichever comes first. An epoch commits in this order:
+`commit.max_records`, whichever comes first. It also closes at once when a provisional Critical is
+produced (§4). An epoch commits in this order:
 
 1. The epoch's signals are appended to the signal log and the log is `fsync`ed.
 2. Dead letters from the epoch's records are published and confirmed.
@@ -73,19 +75,24 @@ an upsert (invariant 6).
 ### 3. State is rebuilt from a local signal log, not stored in a database
 The stateful thread is a deterministic function of its input sequence of signals plus the loaded
 configuration. Its input is appended to a **signal log**: newline-delimited JSON segment files on a
-volume that only the pipeline mounts. Recovery replays the log from the retention horizon through
-the same code, with publishing suppressed for revisions the log records as already published. It
-then republishes anything newer.
+volume that only the pipeline mounts. Recovery replays the log through the same code, with publishing
+suppressed for revisions the log records as already published. It then republishes anything newer.
 
 - The log holds signals only (events with hits, and their hits), not every event.
-- Retention is the longest state horizon: maximum incident lifetime plus the reorder lateness.
-  Segments older than that are deleted. A byte cap protects the disk. Going over it deletes the
-  oldest segment early and records a metric and a warning.
-- No new infrastructure: no state database, no broker streams. The existing OpenSearch checkpoint
-  plan (`siem/config/opensearch.yaml`, `store: file`) is already a local file.
+- **Pruned after commit.** After each commit, the log keeps only signals that live state still
+  references: open incidents, sequence buffers and the reorder buffer.
+  - A segment with no live signal is deleted.
+  - A mostly dead segment has its live signals copied forward, and is then deleted.
+  - A byte cap protects the disk. Going over it deletes the oldest segment early and records a metric
+    and a warning.
+  - Event content therefore stays at rest only while state needs it.
+- **Encrypted host volume.** Deployment puts the log on an encrypted volume, for example dm-crypt or
+  an encrypted cloud disk. The service does not encrypt the log itself. It refuses to start if the
+  log directory is not mode `0700`.
+- No new infrastructure: no state database, no broker streams. The OpenSearch checkpoint was already
+  planned as a local file.
 - The log holds event content, which is hostile and may contain PII. It is treated like OpenSearch
-  data: pipeline volume only, never shared with the analysis or intel networks, never in git,
-  bounded retention.
+  data: pipeline volume only, never shared with the analysis or intel networks, never in git.
 
 Rejected alternatives:
 - In-memory state only: a crash silently loses in-window sequences, which can include a Critical
@@ -95,13 +102,13 @@ Rejected alternatives:
 - An external state store such as Redis or a database: it is new infrastructure that no ADR has
   accepted, and replay is enough.
 
-### 4. Event time with bounded lateness; late events are processed, never dropped
+### 4. Event time with bounded lateness; Critical bypasses the reorder buffer
 - Windows (sequence windows, correlation windows, incident idle timeouts) use **event time**
   (`time` of the OCSF event), passed into the pure crates. The pure crates never read a clock.
 - Before the stateful stage, a **reorder buffer** holds signals until the watermark passes them.
   The watermark is the maximum event time seen, minus `reorder.lateness` (default 2 s). The buffer
   releases signals in `(time, event uid)` order. Within the lateness bound, arrival order does not
-  change the output: the same incidents come out with the same IDs and byte-identical bundles.
+  change the final output: the same incidents come out with the same IDs and byte-identical bundles.
 - In live mode the watermark never advances past wall-clock now plus `max_future_skew`. A
   future-dated event, possibly crafted by an attacker, therefore cannot push every later event into
   "late".
@@ -110,8 +117,41 @@ Rejected alternatives:
 - **Late events** (older than the watermark) are processed immediately. Each one joins any open
   incident it matches and adds a triage reason saying it arrived late. A late event is never
   dropped.
-- `reorder.lateness = 0` disables the buffer. Deployments that care more about latency than about
-  reorder determinism can choose it.
+- `reorder.lateness = 0` disables the buffer.
+
+**Critical bypass.** A Critical does not wait for the watermark.
+
+- **Candidates.** On arrival, a signal is a candidate if either:
+  - it carries a finding whose floor is High or above;
+  - or it matches the last step of a sequence rule.
+- **Dry run.** For a candidate, the stateful thread runs sequences, correlation and scoring on a
+  scratch overlay. The inputs are:
+  - the current state, read only;
+  - the buffered signals at or before the candidate's time;
+  - the candidate.
+
+  If the result is Critical, the overlay's incident is published at once as a **provisional
+  revision**. The current epoch closes immediately so the publish is not delayed.
+- **The main state is never changed by the dry run.** The signal stays in the reorder buffer and is
+  processed in order when the watermark passes it.
+- **The final bundle is the no-bypass bundle.** When the reordered context arrives, the incident is
+  upserted under the same ID. That final revision is byte-identical to the one a run without the
+  bypass would produce. Only the provisional revision is early.
+- **The provisional revision is marked.** It carries one extra triage reason: "provisional:
+  published before the reorder window closed". Final revisions do not carry it.
+- **Severity stays monotone (invariant 5).** The provisional revision is Critical. The final
+  revision contains the same Critical evidence, so it is Critical too, and the published-severity
+  floor applies to every later revision.
+- **Rare case: the final incident gets a different ID.** This happens when a finding with an earlier
+  time, joining the same entities, arrives after the Critical but within the lateness bound, and
+  becomes the seed. Then:
+  - the provisional incident is republished once with OCSF `verdict_id` 10 (Duplicate) and
+    `metadata.correlation_uid` set to the final incident's ID;
+  - its members and severity are unchanged;
+  - nothing is dropped, and the final bundle is still the no-bypass bundle.
+- **Bounded.** The overlay copies only the incidents and sequence keys the candidate touches.
+  Provisional records are kept until the watermark passes them, under a cap. When the cap is full,
+  new candidates take the normal path: they are delayed by up to the lateness bound, never dropped.
 
 ### 5. One active replica: scale up, not out
 Until the input is partitioned by entity (a new decision), exactly one `sentineld` consumes
@@ -169,25 +209,40 @@ fallback. It is documented as lossy when ingest lag exceeds the overlap.
 - An incident is published at most once per epoch. Medium, High and Critical incidents are
   published. Lower ones stay in state, unpublished, until evidence raises them.
 - When one finding joins two open incidents, the incidents merge. The survivor is the incident with
-  the earlier seed. The absorbed incident is republished once, with
-  `metadata.correlation_uid` set to the survivor's ID and a triage reason. Its severity and members
-  are unchanged.
+  the earlier seed. The absorbed incident is republished once with:
+  - `verdict_id` 10 (Duplicate);
+  - `metadata.correlation_uid` set to the survivor's ID;
+  - a triage reason.
+
+  Its severity and members are unchanged. The superseded provisional incident in §4 uses the same
+  marking.
 - An incident whose serialised bundle would exceed `bundle.max_bytes` (default 6 MiB, below the
   connector's 8 MiB admission limit) is sealed. A successor incident continues it. Every bundle the
-  successor publishes carries `metadata.correlation_uid` set to the root incident's ID. Each bundle
-  stays closed under reference, and no member is dropped (ADR 0003).
+  successor publishes carries `metadata.correlation_uid` set to the root incident's ID and no
+  Duplicate verdict. Each bundle stays closed under reference, and no member is dropped (ADR 0003).
+- `verdict_id` and `metadata.correlation_uid` are already in the UDM v2 schema, so no contract
+  change is needed for them.
 
 ## Consequences
-- At-least-once holds end to end without an external store. The price is a local volume per
-  pipeline, an `fsync` per epoch, and a replay on start-up that is bounded by retention.
-- Within the lateness bound, output is deterministic regardless of arrival order. This makes golden
-  tests and `sentinel-eval` scores reproducible. It costs up to `reorder.lateness` of added latency
-  before a Critical is published. Time to detect is tracked (plan 0003 §3a).
-- Single-replica throughput is bounded by one stateful thread over signals, plus N worker threads
+- At-least-once holds end to end without an external store. The price is:
+  - a local encrypted volume per pipeline;
+  - an `fsync` per epoch;
+  - log pruning after each commit;
+  - a replay on start-up bounded by live state.
+- **Final output is deterministic** regardless of arrival order within the lateness bound. This keeps
+  golden tests and `sentinel-eval` scores reproducible.
+- **A Critical is not delayed by the lateness bound.** Its provisional revision is published in the
+  epoch it arrives in. The cost is a dry run per candidate signal, and in the rare case of §4 one
+  extra incident marked Duplicate downstream.
+- **Throughput is bounded by one replica:** one stateful thread over signals, plus N worker threads
   over events. Plan 0007 benchmarks both. Horizontal scale-out needs a future ADR, for example a
   consistent-hash exchange keyed by host.
-- Two additive contract changes follow: the dead-letter headers and permission above, and possibly
-  a bundle `revision` field (plan 0007 open question). Both go through `contract-guardian`.
-- `siem/config/opensearch.yaml` changes its sort from `@timestamp` to the ingest-time cursor.
-- Changing any default above (lateness, epoch interval, retention, size cap) is a configuration
-  change. Changing the mechanism is a new ADR.
+- **Contract changes:**
+  - additive: the dead-letter headers and permission above;
+  - possible: a bundle `revision` field (plan 0007 open question 3).
+
+  Both go through `contract-guardian`.
+- **OpenSearch config moves.** The read settings move into `sentineld`'s JSON configuration, sorted
+  on the ingest-time cursor. The lead converts or retires `siem/config/opensearch.yaml`.
+- **Changing it.** Changing any default above (lateness, epoch interval, size cap, the bypass
+  candidate filter) is a configuration change. Changing the mechanism is a new ADR.

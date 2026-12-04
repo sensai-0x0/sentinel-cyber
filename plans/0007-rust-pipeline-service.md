@@ -5,8 +5,15 @@
   integrity), `sentinel-normalise` (six Windows mappings, `Registry`, `DeadLetterKind`),
   `sentinel-ingest` (OpenSearch client construction only), `sentinel-bus` (topology declaration only),
   `sentinel-eval` (validate, score).
-- Decisions: ADR 0009 (runtime: staged process, epoch commits, signal log, event time, one replica,
-  dead-letter publishing, OpenSearch tailing, upsert). It builds on ADR 0002, 0003, 0005, 0006 and 0008.
+- Decisions:
+  - **ADR 0009, Accepted 2026-12-03:** staged process, epoch commits, signal log, event time with a
+    Critical bypass, one replica, dead-letter publishing, OpenSearch tailing, upsert. It builds on
+    ADR 0002, 0003, 0005, 0006 and 0008.
+  - **Decided by the user on 2026-12-03:**
+    - rules and configuration are JSON;
+    - scenario indicators feed the pipeline as intel;
+    - Critical bypasses the reorder buffer;
+    - one replica.
 - Related plans:
   - **Plan 0006** (source normalisation; in progress in parallel) changes `Registry` dispatch and adds
     OCSF classes. §10 says which phases wait for it.
@@ -28,11 +35,11 @@ up with the S0 budget and passes the `sentinel-eval` gates on `siem/incoming/syn
 - Batching, flow control and the commit protocol.
 - Decode and size check, normalise, entities, S0 atomic, behavioural and sequence matching.
 - Correlation, scoring and the S1 interface.
-- Bundle building and publishing.
+- Bundle building and publishing, including the Critical bypass.
 - Dead letters, the signal log and recovery.
 - The `sentineld` binary: config, TLS, health, metrics, logging, shutdown, and `replay --dry-run`.
 - Benchmarks and tests.
-- The fingerprint rule format and its loader. Rule *content* comes from `detection-engineer`.
+- The fingerprint rule format (JSON) and its loader. Rule *content* comes from `detection-engineer`.
 
 **Out**
 - These parts of plan 0004 stay there:
@@ -48,16 +55,16 @@ up with the S0 budget and passes the `sentinel-eval` gates on `siem/incoming/syn
 ## Invariants touched, and how the design keeps them
 | # | Invariant | How it is kept |
 |---|---|---|
-| 1 | Never silently drop a Critical | Ack only after the output is durable (§3.3). Every failure path in §5 ends in one of two places: a forwarded incident at rule severity with a reason, or a dead letter with a typed reason. The signal log survives crashes. A publish is retried forever, and while it fails the pipeline applies back-pressure. |
+| 1 | Never silently drop a Critical | Ack only after the output is durable (§3.3). Every failure path in §5 ends in one of two places: a forwarded incident at rule severity with a reason, or a dead letter with a typed reason. The signal log survives crashes. A publish is retried forever, and while it fails the pipeline applies back-pressure. A Critical is published provisionally without waiting for the reorder window (§3.2). |
 | 2 | Only High and Critical reach OpenCTI; incidents carry all members | Routing goes through `sentinel_bus::routing_key`. Medium is published for analysis, and only High and Critical bind to the OpenCTI queue. Low findings join incidents as members. |
 | 3 | Nothing left behind | The bundle builder derives entities, indicators and chain from the member events and findings, so closure holds by construction. `check_integrity` runs on every bundle. Normalisation keeps `unmapped` and `raw_data` (unchanged). Oversized incidents roll over; members are never dropped. |
-| 4 | Every incident explains itself | Triage reasons are `NonEmpty`, built from the seed finding first. Every raise, late arrival, fault and integrity code adds a reason. |
-| 5 | Severity is monotonic | Scoring is max-plus-bounded-raises over monotone predicates (§4.6). A property test checks it. A published severity is a floor for every later revision. |
+| 4 | Every incident explains itself | Triage reasons are `NonEmpty`, built from the seed finding first. Every raise, late arrival, fault, provisional publish and integrity code adds a reason. |
+| 5 | Severity is monotonic | Scoring is max-plus-bounded-raises over monotone predicates (§4.6). A property test checks it. A published severity is a floor for every later revision, the provisional Critical revision included. |
 | 6 | Idempotent everywhere | IDs come from `sentinel_core::udm::ids`. Member sets are keyed by ID. Redelivery and replay upsert. |
 | 7 | Event content is hostile | No content in logs, metrics labels, dead-letter reasons, titles or triage reasons (§4.8). Regexes use the `regex` crate only. Size limits apply before any parse. |
-| 8 | One canonical model | Two additive contract changes (dead-letter headers, optional `revision`) go through `/contract-change`. |
+| 8 | One canonical model | Two additive contract changes (dead-letter headers, optional `revision`) go through `/contract-change`. `verdict_id` and `correlation_uid` are already in the schema. |
 | 9 | Synthetic stays synthetic | State is partitioned by origin, so no incident mixes origins. Bundles carry their origin. The connector enforces the policy (unchanged). |
-| 10 | Ground truth stays restricted | Pipeline crates never read `scenario.json` or the `Scenario` type, and a test enforces it (§8.4). The end-to-end test feeds `raw.ndjson` only, plus intel subject to open question 2. |
+| 10 | Ground truth stays restricted | Pipeline crates never read `scenario.json` or the `Scenario` type, and a test enforces it (§8.4). The end-to-end test feeds the pipeline two inputs only: raw records and an intel feed, each merged across all scenarios. Which events belong to which scenario is never pipeline input (§8.2). |
 | 11 | `pycti` == server | Not touched. |
 
 ## Design
@@ -76,12 +83,12 @@ sentinel-core ◄── sentinel-normalise ◄─┐
 |---|---|---|
 | `sentinel-core` | yes | Adds `score` (the pure severity function and reason builders) and `udm::build` (the bundle builder, closed by construction). |
 | `sentinel-normalise` | yes | Unchanged here. Plan 0006 extends it. |
-| `sentinel-fingerprint` (new) | yes | The rule model, a loader from `&str`, a compiler to typed predicates, the atomic matcher, the behavioural evaluator, the sequence engine and the OCSF field-accessor table. No filesystem: the caller passes the text in. |
-| `sentinel-correlate` (new) | yes | Entity extraction and enrichment, the reorder buffer and watermark, the correlator (incidents, merge, rollover, eviction), the S1 trait, and `Signal`/`Revision` types. Time is passed in as event-time `u64` ms. |
+| `sentinel-fingerprint` (new) | yes | The rule model, a JSON loader from `&str` (`serde_json`), a compiler to typed predicates, the atomic matcher, the behavioural evaluator, the sequence engine and the OCSF field-accessor table. No filesystem: the caller passes the text in. |
+| `sentinel-correlate` (new) | yes | Entity extraction and enrichment, the reorder buffer and watermark, the correlator (incidents, merge, rollover, eviction), the dry-run overlay for the Critical bypass, the S1 trait, and `Signal`/`Revision` types. Time is passed in as event-time `u64` ms. |
 | `sentinel-pipeline` (new) | no (tokio) | The `Source` and `Sink` traits; `MemorySource` and `MemorySink`; the batcher; the worker pool; the in-order merge; the stateful-thread driver; the commit controller; the signal log; dead-letter types; config structs; the metrics registry; health state. There are no network clients here, so the whole pipeline runs in tests without a broker. |
 | `sentinel-bus` | no | Existing topology code, plus `AmqpSource` and `AmqpSink`. The latter does publisher confirms, `mandatory`, and dead-letter publishing. |
 | `sentinel-ingest` | no | Existing client code, plus `OpenSearchSource` (PIT, `search_after`, checkpoint). |
-| `sentineld` (new, bin) | no | `main`, CLI (`run`, `replay --dry-run`, `check-config`, `check-rules`), config and env loading, TLS policy, the HTTP endpoint (`/healthz`, `/readyz`, `/metrics`), signals and shutdown. `anyhow` only here. |
+| `sentineld` (new, bin) | no | `main`, CLI (`run`, `replay --dry-run`, `check-config`, `check-rules`), JSON config and env loading, TLS policy, the HTTP endpoint (`/healthz`, `/readyz`, `/metrics`), signals and shutdown. `anyhow` only here. |
 
 The `sentinel-pipeline` → bus/ingest direction keeps the pipeline generic over `S: Source, K: Sink`.
 The network crates implement the traits, and only `sentineld` wires concrete types. Pure crates
@@ -145,8 +152,8 @@ pub enum CommitToken { Amqp { generation: u64, delivery_tag: u64 }, OpenSearch(C
   broker in the local stack, and the code reads the header without assuming it is present.
 
 #### 2.3 `OpenSearchSource` (`sentinel-ingest`)
-- Index patterns map to `sentinelsourcetype`, from `siem/config/opensearch.yaml` and
-  `sources.yaml`. Each record becomes a RawRecord CloudEvent with these fields:
+- Index patterns map to `sentinelsourcetype` through the `opensearch.indices` section of the
+  `sentineld` JSON config (§6.2). Each record becomes a RawRecord CloudEvent with these fields:
   - `id` = `log_id(index, _id)`;
   - `subject` = `<index>/<_id>`;
   - `time` = `@timestamp`;
@@ -167,8 +174,8 @@ pub enum CommitToken { Amqp { generation: u64, delivery_tag: u64 }, OpenSearch(C
   message text. It opens a new PIT and resumes from the **committed** checkpoint, re-reading
   uncommitted records, which upsert.
 - PITs are closed on shutdown and on pass end. A failed close is logged; the server expires the PIT.
-- Checkpoint: per index pattern, `{cursor_field, value, pit-independent}`. It is written atomically
-  at commit: write a temp file, `fsync`, rename, `fsync` the directory.
+- Checkpoint: per index pattern, `{cursor_field, value}`, with no PIT-specific part. It is written
+  atomically at commit: write a temp file, `fsync`, rename, `fsync` the directory.
 - Read-only credentials:
   - A role with `read` and PIT create/delete on the configured patterns only. Verify the action names
     against the deployed OpenSearch Security plugin.
@@ -177,7 +184,7 @@ pub enum CommitToken { Amqp { generation: u64, delivery_tag: u64 }, OpenSearch(C
 - Queries are built with typed `serde_json::json!` values, never `format!` (security.md).
 
 #### 2.4 `MemorySource` (`sentinel-pipeline`)
-- It is built from a `Vec<Vec<u8>>` or an NDJSON file (`replay`). Its `CommitToken::Memory(offset)`
+- It is built from a `Vec<Vec<u8>>` or from NDJSON files (`replay`). Its `CommitToken::Memory(offset)`
   is recorded so tests can assert exactly what was committed.
 - Options:
   - shuffle, with a fixed RNG input given by the test, to test ordering;
@@ -202,7 +209,7 @@ source task ──(2×W batches)──► W worker threads ──(2×W batches)�
   | Source | `batch.max_records` 512 or `batch.max_wait` 20 ms |
   | Workers | whole batches |
   | Stateful thread | whole batches |
-  | Commit | an epoch: `commit.interval` 250 ms or `commit.max_records` 8192 (ADR 0009 §2) |
+  | Commit | an epoch: `commit.interval` 250 ms or `commit.max_records` 8192 (ADR 0009 §2); also closed at once by a provisional Critical |
   | Publish | all of an epoch's revisions are pipelined on one channel, then all confirms are awaited |
 
 - **Back-pressure:**
@@ -221,7 +228,21 @@ source task ──(2×W batches)──► W worker threads ──(2×W batches)�
   most 2×W batches.
 - **Into state:** the reorder buffer releases signals in `(time, event uid)` order once the watermark
   passes them (ADR 0009 §4). With `reorder.lateness` L (default 2 s), any arrival permutation whose
-  disorder stays within L gives byte-identical bundles (property test P4-c).
+  disorder stays within L gives byte-identical final bundles (property test P4-c).
+- **Critical bypass (ADR 0009 §4):**
+  - Candidate signals (a finding with floor ≥ High, or a match on a sequence rule's last step) get a
+    dry run on a scratch overlay of the touched state.
+  - If the dry run scores Critical, the overlay incident is published at once as a provisional
+    revision, with the reason "provisional: published before the reorder window closed", and the
+    epoch closes.
+  - The main state is untouched, and the signal is processed again in order. The final revision
+    upserts the same ID and is byte-identical to the no-bypass run.
+  - If the final incident gets a different ID (an earlier joining finding arrived late, within L),
+    the provisional incident is republished once with `verdict_id` 10 (Duplicate) and
+    `correlation_uid` = the final ID. Its members and severity are unchanged.
+  - Provisional records are capped at `bypass.max_pending` (1024). When the cap is full, a candidate
+    takes the normal path, delayed by at most L. `sentinel_bypass_total{outcome}` counts
+    `published`, `same_id`, `superseded` and `capped`.
 - **Late signals** (time < watermark) are processed on arrival, never dropped. Each one:
   - joins any open incident whose correlation window covers it;
   - adds the reason "late event: arrived after the reorder window";
@@ -246,11 +267,12 @@ This is ADR 0009 §2. At the end of epoch *e*, the commit controller does the fo
 
 1. Wait until the signal log is `fsync`ed for *e*.
 2. Publish the dead letters from *e* and await their confirms.
-3. Publish the latest revision of every incident made dirty in *e* (Medium or higher) and await the
-   confirms.
+3. Publish the latest revision of every incident made dirty in *e* (Medium or higher, provisional
+   revisions included) and await the confirms.
 4. Append `published{incident, revision, severity}` records and a `commit{e}` record to the signal
    log. This write does not need its own `fsync`: if it is lost, recovery republishes, which upserts.
 5. Call `source.commit(last token of e)`.
+6. Prune the signal log (§3.5).
 
 Commits are strictly ordered. If any step fails, it retries (§5.4), and nothing later in the epoch is
 acked. A record is acked only when one of these is durable:
@@ -283,18 +305,26 @@ is bounded, counted (`sentinel_state_evictions_total`) and documented.
   - source meta: source type, origin, `traceparent`, log ID.
 
   Delivery tags are not stored.
-- **Segments:** a segment closes at 64 MiB or 1 h. A segment is deleted when it is older than
-  `max_incident_lifetime + reorder.lateness + 10 min`. `wal.max_bytes` (default 4 GiB) forces early
-  deletion, with a warning and a metric.
+- **Segments:** a segment closes at 64 MiB or 1 h.
+- **Pruning after every commit** (ADR 0009 §3):
+  - A segment whose signals are all unreferenced is deleted. Live state is open incidents, sequence
+    buffers, the reorder buffer and pending provisional records.
+  - A segment that is more than half dead has its live signals and the latest `published` record per
+    live incident copied into the current segment. Then it is deleted.
+  - `wal.max_bytes` (default 4 GiB) forces early deletion of the oldest segment, with a warning and
+    a metric.
 - **Recovery:**
   1. Read the segments in order.
   2. Ignore anything after the last `commit` record; that is a torn tail.
   3. Replay the signals through the reorder buffer and the stateful thread, with publishing
-     suppressed for `(incident, revision)` pairs already recorded.
+     suppressed for `(incident, revision)` pairs already recorded. No bypass runs during replay.
   4. Publish what differs.
   5. Then mark ready and start the source.
-- **Security:** event content at rest (ADR 0009 §3). The directory is created `0700`. The volume is
-  mounted only into the pipeline. The log is never read by anything else.
+- **Security:** event content at rest (ADR 0009 §3).
+  - The log sits on an **encrypted host volume** mounted only into the pipeline. Encryption is a
+    deployment requirement; the service does not encrypt the log itself.
+  - The directory must be mode `0700`, or the service refuses to start.
+  - Nothing else reads the log.
 
 #### 3.6 Publishing (`AmqpSink`)
 - The publish channel runs in confirm mode (`confirm_select`).
@@ -332,7 +362,7 @@ pub trait Normalise: Send + Sync {
 ```
 Plan 0006's dispatch change therefore touches only the adapter impl. Content decoding (base64 and
 UTF-16LE PowerShell, NFKC, zero-width stripping) is plan 0004 item 1. Its output slot is
-`Signal.decoded`, and predicates with `on: [original, decoded]` use it once it exists.
+`Signal.decoded`, and predicates with `"on": ["original", "decoded"]` use it once it exists.
 
 #### 4.2 Normalise (worker)
 `NormaliseError::dead_letter_kind()` maps to `unsupported`, `malformed` or `oversized`, with
@@ -346,40 +376,58 @@ UTF-16LE PowerShell, NFKC, zero-width stripping) is plan 0004 item 1. Its output
 - The map must be total over every observable type a normaliser emits. Otherwise integrity fails
   with `event_entity_unresolved`. A test runs every normaliser vector, the plan 0006 vectors included,
   and asserts that every observable maps.
-- Enrichment: `criticality` comes from an **inventory** file (host key → tier; user key → tier and
-  service-account flag). It is loaded at start and reloaded on change. A bad file keeps the previous
-  snapshot and sets a metric. Unknown keys get `Unknown`. The inventory is organisation knowledge,
-  not a label (open question 11 covers its source).
+- Enrichment: `criticality` comes from an **inventory** JSON file (host key → tier; user key → tier
+  and service-account flag). It is loaded at start and reloaded on change. A bad file keeps the
+  previous snapshot and sets a metric. Unknown keys get `Unknown`. The inventory is organisation
+  knowledge, not a label (open question 11 covers its source).
 - Entity IDs are interned as `u128`, from the UUID, inside the state maps.
 
 #### 4.4 S0 fingerprinting (`sentinel-fingerprint`, pure)
 
-**Rule format** (YAML; owned by `detection-engineer`; one rule per file under
-`fingerprints/rules/<layer>/<id>.yaml`; library pinned to ATT&CK v20.1 and ATLAS 2026.11 in
-`fingerprints/README.md`):
+**Rule format.** Rules are JSON (user decision, 2026-12-03), parsed with `serde_json`. No YAML crate
+is added.
+- `detection-engineer` owns them: one rule per file at `fingerprints/rules/<layer>/<id>.json`.
+- `fingerprints/README.md` pins the library to ATT&CK v20.1 and ATLAS 2026.11.
+- `fingerprints/rule.schema.json` (JSON Schema 2020-12) describes the format.
+- The Rust types are `#[serde(deny_unknown_fields)]`: rules are Sentinel-owned objects.
 
-```yaml
-id: fp-cred-lsass-dump             # ^fp-[a-z0-9]+(-[a-z0-9]+)*$, stable forever
-version: 1                         # integer; bump on ANY logic change (finding IDs include it)
-layer: behavioural                 # atomic | behavioural | sequence | statistical
-title: LSASS memory dumped         # trusted text; may reach OpenCTI
-description: Process opened lsass.exe with full access rights.
-attack:                            # ≥ 1; sub-techniques where they exist (detection-engineering.md)
-  - technique: T1003.001
-    tactic: TA0006
-confidence: 80                     # 0..=100, base confidence
-severity_floor: high               # informational | low | medium | high | critical (critical = Critical floor, ADR 0008)
-references: ["https://attack.mitre.org/techniques/T1003/001/"]
-match:                             # behavioural only
-  class: process_activity          # OCSF class name → class_uid (1007)
-  activity: [open]                 # OCSF activity names for that class
-  all:
-    - { field: process.file.name, op: equals_ci, value: lsass.exe }
-    - { field: actual_permissions, op: mask_any, value: 0x1010 }
-  none:
-    - { field: actor.process.file.name, op: in_ci, value: [allowed-backup-agent.exe] }
-step_only: false                   # true: feeds sequences, makes no finding alone
+```json
+{
+  "id": "fp-cred-lsass-dump",
+  "version": 1,
+  "layer": "behavioural",
+  "title": "LSASS memory dumped",
+  "description": "Process opened lsass.exe with full access rights.",
+  "attack": [{ "technique": "T1003.001", "tactic": "TA0006" }],
+  "confidence": 80,
+  "severity_floor": "high",
+  "references": ["https://attack.mitre.org/techniques/T1003/001/"],
+  "match": {
+    "class": "process_activity",
+    "activity": ["open"],
+    "all": [
+      { "field": "process.file.name", "op": "equals_ci", "value": "lsass.exe" },
+      { "field": "actual_permissions", "op": "mask_any", "value": 4112 }
+    ],
+    "none": [
+      { "field": "actor.process.file.name", "op": "in_ci", "value": ["allowed-backup-agent.exe"] }
+    ]
+  },
+  "step_only": false
+}
 ```
+
+| Field | Rule |
+|---|---|
+| `id` | `^fp-[a-z0-9]+(-[a-z0-9]+)*$`, stable forever |
+| `version` | positive integer. Bump it on **any** logic change, because finding IDs include it. |
+| `layer` | `atomic` \| `behavioural` \| `sequence` \| `statistical` |
+| `title`, `description` | trusted text; may reach OpenCTI |
+| `attack` | at least one entry; sub-techniques where they exist (detection-engineering.md); ATT&CK or ATLAS |
+| `confidence` | 0..=100, base confidence |
+| `severity_floor` | `informational` \| `low` \| `medium` \| `high` \| `critical` (`critical` = Critical floor, ADR 0008) |
+| `match` | behavioural only. `class` and `activity` use OCSF names (here 1007 and Open). Integers are decimal; 4112 is `0x1010`. |
+| `step_only` | `true` = feeds sequences and makes no finding alone |
 
 - **Operators:** `equals`, `equals_ci`, `in`, `in_ci`, `contains_ci`, `starts_with_ci`,
   `ends_with_ci`, `regex`, `exists`, `mask_any`, `mask_all`, `gt`, `lt`, `cidr`, and `any`/`all`/`none`
@@ -395,41 +443,60 @@ step_only: false                   # true: feeds sequences, makes no finding alo
   - The accessor table is the one exhaustive `match` on `OcsfEvent`. When plan 0006 adds classes,
     the build breaks in exactly that file.
 - **`atomic`:**
-  ```yaml
-  atomic: { fields: [dst_endpoint.ip], indicator_types: [ipv4-addr] }
+  ```json
+  { "atomic": { "fields": ["dst_endpoint.ip"], "indicator_types": ["ipv4-addr"] } }
   ```
-  - It matches field values against the intel snapshot. The snapshot is STIX 2.1 `indicator`
-    objects with simple equality patterns, loaded from `intel.path` (NDJSON). Values are compared
-    after `normalise_key`.
+  - It matches field values against the **intel feed**: STIX 2.1 `indicator` objects with simple
+    equality patterns, loaded from `intel.paths` (NDJSON). Values are compared after
+    `normalise_key`.
   - A hit sets `osint[].uid` = the indicator ID, and the bundle carries that indicator (closure:
     `finding_intel_unresolved`).
-  - The snapshot reloads on change and swaps an `Arc` atomically. A bad file keeps the previous
-    snapshot. v1 uses a `HashMap`; plan 0004 item 2 adds the xor filter and Aho-Corasick.
+  - The feed reloads on change and swaps an `Arc` atomically. A bad file keeps the previous snapshot.
+    v1 uses a `HashMap`; plan 0004 item 2 adds the xor filter and Aho-Corasick.
+  - In production the feed is OpenCTI intel from the feedback job. In the harness it is the scenarios'
+    `indicators.ndjson` (§8.2).
 - **`sequence`:**
-  ```yaml
-  sequence:
-    key: device.hostname            # observable name whose entity must be shared by every step
-    window: 15m                     # event time, first step → last step
-    order: strict                   # strict | any
-    steps: [ { ref: fp-auth-network-logon-service-account }, { ref: fp-smb-admin-share }, { ref: fp-service-install-remote } ]
+  ```json
+  {
+    "sequence": {
+      "key": "device.hostname",
+      "window_secs": 900,
+      "order": "strict",
+      "steps": [
+        { "ref": "fp-auth-network-logon-service-account" },
+        { "ref": "fp-smb-admin-share" },
+        { "ref": "fp-service-install-remote" }
+      ]
+    }
+  }
   ```
-  Steps reference behavioural rules by ID, and those may be `step_only`. A sequence must use the same
-  key entity for every step. The loader rejects any cycle or unknown `ref`.
+  - `key` is the observable name whose entity every step must share.
+  - `window_secs` is measured in event time, from the first step to the last.
+  - `order` is `strict` or `any`.
+  - Steps reference behavioural rules by ID, and those may be `step_only`. The loader rejects any
+    cycle or unknown `ref`.
 - **`statistical`:** the format is defined (built-in `feature` name, `threshold`). The loader rejects
   `severity_floor: critical` for this layer (advisory only, detection-engineering.md). The evaluator
   is plan 0004 item 6; until then, loading such a rule is a load error ("layer not implemented").
 - **Loading:**
-  - At start, from `fingerprints/rules/**`. Any invalid rule refuses start. Running without a
+  - At start, from `fingerprints/rules/**/*.json`. Any invalid rule refuses start. Running without a
     Critical rule would be silent, so a bad rule set stops the service.
   - `sentineld check-rules` runs the same loader in CI.
   - IDs are unique, versions are positive, and techniques and tactics parse as `TechniqueId` and
     `TacticId`. Existence in the pinned ATT&CK and ATLAS releases is checked by `verify.sh` (a new
     `fingerprints` gate), never at runtime.
 - **Version discipline:** `fingerprints/fingerprints.lock` lists `id, version, sha256 of the
-  canonicalised rule`. The `verify.sh` gate fails if a rule's hash changes and its version does not.
+  canonical JSON` (keys sorted, no insignificant whitespace). The `verify.sh` gate fails if a rule's
+  hash changes and its version does not.
 - **Coverage stays outside the runtime.** The true-positive and true-negative scenario links live in
-  `fingerprints/coverage.yaml`, read only by `verify.sh` and `detection-auditor`. Runtime rule files
+  `fingerprints/coverage.json`, read only by `verify.sh` and `detection-auditor`. Runtime rule files
   must not name scenarios (evals.md: no labels or revealing scenario names in fingerprints).
+- **Lead follow-up (not part of any maker phase):** amend `.agents/rules/detection-engineering.md`
+  line "YAML under `fingerprints/`" to "JSON under `fingerprints/rules/`". The same YAML wording also
+  appears in:
+  - `.claude/agents/detection-engineer.md`;
+  - `.claude/skills/new-fingerprint/SKILL.md`;
+  - `docs/agentic-dev-team.md`.
 
 **Evaluator:**
 - **Workers:** for each event, atomic and behavioural rules (`step_only` included) run against the
@@ -454,6 +521,8 @@ step_only: false                   # true: feeds sequences, makes no finding alo
     last-seen time first. Every eviction is counted, and any incident later built on that key gets
     the reason "sequence state evicted under pressure" (AML.T0046: chaff must not silently erase
     state).
+  - The engine also has a read-only `dry_run` used by the Critical bypass. It clones only the touched
+    keys and never mutates state.
 
 **Memory bounds** (each has a test that inserts 10M distinct keys and asserts the cap; performance.md):
 
@@ -462,6 +531,7 @@ step_only: false                   # true: feeds sequences, makes no finding alo
 | sequence keys per rule | 1M | oldest last-seen |
 | step matches per key per step | 8 | oldest |
 | reorder buffer | 100k signals | early release |
+| pending provisional records | 1024 | none; new candidates take the normal path |
 | open incidents | 100k | below Medium and quiescent first; never an unpublished Medium-or-higher incident |
 | members per incident | until `bundle.max_bytes` | rollover |
 | entity → incidents index | bounded with incidents | with incidents |
@@ -487,16 +557,20 @@ step_only: false                   # true: feeds sequences, makes no finding alo
   - This is how a low step that precedes a high step stays in the chain (detection-engineering.md:
     nothing left behind).
 - **Merge:** a finding that joins several incidents merges them. The survivor has the minimum
-  (seed time, seed ID). The absorbed incident is published one last time with `correlation_uid` =
-  the survivor, its own members, and its severity (ADR 0009 §8).
+  (seed time, seed ID). The absorbed incident is published one last time with `verdict_id` 10
+  (Duplicate), `correlation_uid` = the survivor, its own members, and its severity (ADR 0009 §8).
 - **Grow:** adding a finding adds its events, and the entities and indicators they reference. The
   incident is marked dirty.
+- **Dry run (Critical bypass):** `dry_run(&self, signals) -> Option<IncidentParts>` takes the
+  candidate and the buffered signals at or before its time. It copies only the incidents those
+  signals touch, applies them to the copy, scores the result, and returns it. `&self` makes "never
+  mutates state" a compile-time fact.
 - **Seal:** an incident is sealed when any of these happens:
   - no member arrives within `incident.idle_timeout` (1 h event time);
   - its age passes `incident.max_lifetime` (24 h);
   - the next member would push it over `bundle.max_bytes`. The size is estimated from cached
     serialised member lengths. A sealed oversize incident gets a successor that carries
-    `correlation_uid` = the root.
+    `correlation_uid` = the root and no verdict.
 
   A sealed incident leaves state after its last publish is confirmed. Its status stays New (1).
   Sealing is not closing: closing needs two keys (ADR 0008, plan 0004 item 5).
@@ -508,7 +582,7 @@ step_only: false                   # true: feeds sequences, makes no finding alo
 
 - **Evidence** is a *set*: member findings (floor, confidence, layer, techniques, tactics), entity
   criticality, osint hits and sequence hits. The score is a function of the set, never of arrival
-  order.
+  order. That is what lets the dry run and the in-order run agree.
 - **Structure, which is fixed here:**
   - severity = max(floors) raised by a bounded number of steps, capped at Critical;
   - each raise is a **monotone predicate**: adding evidence can only make it true;
@@ -522,7 +596,8 @@ step_only: false                   # true: feeds sequences, makes no finding alo
     confidences.
 - **Floors:**
   - result ≥ every member finding's severity (integrity `severity_below_member`);
-  - result ≥ `previous` (the last published severity, kept in state and in the signal log);
+  - result ≥ `previous` (the last published severity, provisional revisions included, kept in state
+    and in the signal log);
   - a Critical floor stays Critical.
 - **Reasons:**
   - the first reason always names the highest floor: "fingerprint `<id>`@`<v>` floor `<sev>`";
@@ -543,6 +618,7 @@ step_only: false                   # true: feeds sequences, makes no finding alo
   - In v1, S1 may only *add* a reason and raise. Lowering is plan 0004 item 5's two-key rule, and
     the `Decision` type there makes a one-key `Close` unrepresentable.
   - An S1 error records the reason "S1 unavailable (<kind>)" and keeps the S0 severity.
+  - S1 does not run in the dry run, so the bypass decision is S0-only and deterministic.
 
 #### 4.7 Bundle building (`sentinel-core::udm::build`, pure)
 `build(parts: IncidentParts) -> Built { bundle: IncidentBundle, violations: Vec<IntegrityViolation> }`
@@ -560,7 +636,8 @@ step_only: false                   # true: feeds sequences, makes no finding alo
   - `severity_id`, `confidence_score`, `status_id` = 1, `activity_id` = 1;
   - `desc` = the reasons as a markdown list;
   - `metadata.uid` = incident ID;
-  - `correlation_uid` when it is merged or a successor;
+  - `correlation_uid` and `verdict_id` 10 only when it is absorbed or superseded; `correlation_uid`
+    alone for a rollover successor;
   - `metadata.labels` = `origin:<origin>`.
 - `tlp` = `TLP:AMBER`. `producer` = {component `sentinel-correlate`, version = crate version}.
   `title` comes from the highest-floor fingerprint title and the count of hosts (§4.8).
@@ -576,7 +653,7 @@ Titles and triage reasons are built only from:
 - technique and tactic IDs and names from the rule;
 - severity and criticality words;
 - counts;
-- member IDs (`evt--`, `ent--`, `fnd--`).
+- member IDs (`evt--`, `ent--`, `fnd--`, `inc--`).
 
 They never contain event values: no hostnames, command lines or IPs. The OpenCTI mapper resolves
 IDs to observables. This repeats the plan 0002 rule for integrity `detail`, because reasons reach
@@ -604,6 +681,7 @@ appears in any reason, log line, metric label or `Debug` output.
 | Normaliser or S0 panic on a record | `catch_unwind` per record (release keeps `panic = "unwind"`). The record is dead-lettered as `internal_error`. Findings already produced for it continue, with the reason "S0 fault after <n> rules". |
 | S1 error or timeout | S0 severity, plus a reason |
 | Sequence or correlator panic on a signal | `catch_unwind` per signal. Mutations are compute-then-apply, so state stays consistent. The signal's own findings are published as a standalone incident at rule severity with the reason "correlation fault". |
+| Dry-run panic (Critical bypass) | Caught. No provisional publish. The signal takes the normal in-order path, and the fault is counted (`sentinel_fail_open_total{stage="bypass"}`). |
 | Integrity violations | Forwarded at the computed severity, with one reason per code |
 | Bundle over the size cap | Rollover (§4.5), never truncation |
 | Unroutable publish (`mandatory` return), nack or confirm timeout | Retry with backoff, forever. Back-pressure builds; `/readyz` fails after `readiness.max_publish_failing` (30 s). Nothing is acked. |
@@ -648,10 +726,16 @@ appears in any reason, log line, metric label or `Debug` output.
 - Shutdown is a `tokio::sync::watch` channel, so `tokio-util` is not needed.
 
 #### 6.2 Configuration
-- **File:** `sentineld --config <path>` (YAML). Sections: `source`, `batch`, `commit`, `reorder`,
-  `sequence`, `correlation`, `incident`, `bundle`, `wal`, `intel`, `inventory`, `fingerprints`,
-  `http`, `readiness`, `shutdown`, `opensearch` (path to `siem/config/opensearch.yaml`, which gains
-  `cursor_field` and `settle_lag`). An example ships as `crates/sentineld/sentineld.example.yaml`.
+- **File:** `sentineld --config <path>`, a **JSON** file parsed with `serde_json` into
+  `#[serde(deny_unknown_fields)]` structs. An unknown key is a startup error. An example ships as
+  `crates/sentineld/sentineld.example.json`.
+- **Sections:** `source`, `batch`, `commit`, `reorder`, `bypass`, `sequence`, `correlation`,
+  `incident`, `bundle`, `wal`, `intel`, `inventory`, `fingerprints`, `http`, `readiness`,
+  `shutdown`, `opensearch`.
+- **The `opensearch` section** holds what `siem/config/opensearch.yaml` holds today: `indices` mapped
+  to source types, paging, `cursor_field`, `settle_lag`, the checkpoint path and the channel capacity.
+  `sentineld` never reads that YAML file. The lead converts it to JSON or retires it.
+  `siem/config/sources.yaml` stays documentation; the Rust registry is the authority for normalisers.
 - **Environment** holds endpoints and secrets only. The names match the connector's settings:
 
   | Group | Variables |
@@ -679,7 +763,7 @@ appears in any reason, log line, metric label or `Debug` output.
 2. The source stops: AMQP `basic.cancel`; OpenSearch stops paging.
 3. In-flight batches drain through the workers and the stateful thread. The reorder buffer is *not*
    flushed: its signals are in the log and replay on start.
-4. The final epoch commits (log `fsync`, publishes and confirms, ack or checkpoint).
+4. The final epoch commits (log `fsync`, publishes and confirms, ack or checkpoint, prune).
 5. Close the PIT, the channels and the connection, then exit 0.
 
 The deadline is `shutdown.deadline` (20 s; the compose `stop_grace_period` must exceed it). Past the
@@ -720,6 +804,8 @@ recorded as `unknown`.
 | `sentinel_channel_blocked_seconds_total` | counter | `channel` |
 | `sentinel_findings_total` | counter | `layer` |
 | `sentinel_incidents_published_total` | counter | `severity` |
+| `sentinel_bypass_total` | counter | `outcome` (`published`, `same_id`, `superseded`, `capped`) |
+| `sentinel_critical_publish_seconds` | histogram | none (arrival of the Critical signal → confirmed publish) |
 | `sentinel_publish_retries_total` | counter | none |
 | `sentinel_late_events_total`, `sentinel_reorder_overflow_total` | counter | none |
 | `sentinel_state_entries` | gauge | `structure` |
@@ -739,12 +825,12 @@ The budgets come from ADR 0008 and `performance.md`. They change there, not here
 | S0 p99 ≤ 50 µs per event (decode, size check, normalise, entities, atomic, behavioural) | `crates/sentinel-pipeline/benches/s0_latency.rs` (`harness = false`): per-event `Instant` samples into a pre-sized `Vec`, reporting p50, p99 and p99.9. Criterion reports means, not p99. | reference raw records, the adversarial set, a 1 MB command line, 1M indicators loaded |
 | ≥ 100k events/s sustained per core class | `benches/throughput.rs`: `MemorySource` → full pipeline → `MemorySink`, W = 1 and W = n | a 1M-record mix: 99% no-hit, 1% signals |
 | Regression ≤ 10% | criterion benches per crate (§8.3) | the same inputs |
-| Sequence and correlation per signal | criterion in `sentinel-fingerprint` and `sentinel-correlate`, recorded as a baseline (no ADR budget yet) | 100k open incidents, 1M sequence keys |
+| Sequence, correlation and dry run per signal | criterion in `sentinel-fingerprint` and `sentinel-correlate`, recorded as a baseline (no ADR budget yet) | 100k open incidents, 1M sequence keys |
 | Atomic ≤ 2 µs/event at 1M indicators (plan 0004 item 2) | criterion in `sentinel-fingerprint` | 1M indicators |
 | Memory caps | 10M-key tests per structure (§4.4) | synthetic keys |
 
-Time to detect (event time to confirmed publish) is reported by the end-to-end test and tracked
-(plan 0003 §3a). It is not gated until the runtime is stable.
+Time to detect (event time to confirmed publish) and Critical publish latency are reported by the
+end-to-end test and tracked (plan 0003 §3a). They are not gated until the runtime is stable.
 
 ### 8. Testing
 
@@ -754,9 +840,12 @@ Time to detect (event time to confirmed publish) is reported by the end-to-end t
 - Accessor table: every (class, path) round trip. The exhaustiveness test fails when a class has no
   table.
 - Loader:
-  - every invalid-rule class is a load error: unknown field, operator/type mismatch, unknown `ref`,
-    cycle, critical statistical rule, duplicate ID, bad technique;
-  - property test: a random valid rule round-trips through `load → canonicalise`.
+  - every invalid-rule class is a load error: unknown key (`deny_unknown_fields`), unknown field,
+    operator/type mismatch, unknown `ref`, cycle, critical statistical rule, duplicate ID, bad
+    technique;
+  - every rule in `fingerprints/rules` validates against `fingerprints/rule.schema.json` *and*
+    loads;
+  - property test: a random valid rule round-trips through `load → canonical JSON → load`.
 - Behavioural: truth tables per operator. Property test: Unicode case folding agrees with a
   reference implementation.
 - Sequence (P3):
@@ -768,20 +857,46 @@ Time to detect (event time to confirmed publish) is reported by the end-to-end t
 - Correlator (P4):
   - `a`: incidents are invariant under arrival permutations within L;
   - `b`: `build` gives zero integrity violations for random member sets;
-  - `c`: output is byte-identical for permutations within L;
-  - `d`: merge picks the earliest seed;
+  - `c`: final output is byte-identical for permutations within L;
+  - `d`: merge picks the earliest seed and marks the absorbed incident Duplicate;
   - `e`: hub entities never join;
   - `f`: origins never mix;
   - `g`: rollover keeps every member across the successor bundles.
+- **Critical bypass (P4-h, the test that proves ADR 0009 §4).** One property test over random
+  signal streams with at least one Critical, each run twice: once with `bypass` on and once off.
+  1. **Early.** With bypass on, the first publish of an incident containing the Critical finding
+     happens while the watermark is still below that finding's time. `MemorySink` records publishes,
+     and the driver exposes the watermark at each publish.
+  2. **Same final bundles.** The latest revision of every incident without a Duplicate verdict is
+     byte-identical between the two runs.
+  3. **Monotone.** Every revision's severity is ≥ the previous revision's for the same ID.
+     Provisional revisions are Critical.
+  4. **Superseded case.** A fixed case delivers an earlier joining finding after the Critical, within
+     L. The provisional incident is republished with `verdict_id` 10 and `correlation_uid` = the
+     final ID. Its members are a subset of the final incident's, and condition 2 still holds.
+  5. **No state change.** The dry run cannot mutate state (`&self`); a mutation test of the overlay
+     confirms that condition 2 catches a leak.
 - Score: property test over evidence sets E ⊆ E′ ⇒ `score(E) ≤ score(E′)`. Score ≥ every member
   floor, and ≥ `previous`.
 - Reasons never empty (`NonEmpty` by type). A Critical floor always gives Critical.
 
 #### 8.2 End to end, in memory (`crates/sentinel-pipeline/tests/e2e_synthetic.rs`)
-1. For every scenario directory under `siem/incoming/synthetic/scenarios/`, feed **only**
-   `raw.ndjson` through `MemorySource`. Intel is subject to open question 2.
+**Intel feed** (user decision, 2026-12-03). In the harness, scenario indicators reach the pipeline
+the way OpenCTI intel would in production: as a separate intel input, loaded as the atomic layer's
+indicator set.
+
+The steps:
+1. **Inputs.** The harness gives the pipeline exactly two inputs, each the union over every scenario
+   directory under `siem/incoming/synthetic/scenarios/`:
+   - **records:** all `raw.ndjson` lines, merged into one stream ordered by (`time`, `id`), through
+     `MemorySource`;
+   - **intel:** all `indicators.ndjson` lines, deduplicated by ID, through `intel.paths`.
+
+   Nothing else reaches the pipeline. Not `scenario.json`, not `events.ndjson`, not
+   `entities.ndjson`, and not the grouping of records or indicators by scenario. Which events belong
+   to which scenario stays restricted to the harness.
 2. Run the full pipeline with the real `fingerprints/rules`.
-3. Collect the `IncidentMessage`s from `MemorySink`.
+3. Collect the `IncidentMessage`s from `MemorySink` and keep the latest revision per incident ID.
 4. Write `predictions.ndjson` to a temp directory.
 5. Call `sentinel_eval::score::{load_scenarios, load_predictions, score}`. The library is a
    dev-dependency only.
@@ -790,10 +905,23 @@ Time to detect (event time to confirmed publish) is reported by the end-to-end t
 Variants of the same run:
 - shuffled input within L;
 - every record duplicated;
-- a crash at each commit step via `fail_commit_at`, then restart from the signal log.
+- a crash at each commit step via `fail_commit_at`, then restart from the signal log;
+- bypass on and off.
 
-Each variant must give identical final bundles. `sentineld replay --dry-run <raw.ndjson> --out
-<predictions.ndjson>` runs the same code from the command line for `/replay` and `/eval-detections`.
+Each variant must give identical final bundles.
+
+**Scoring rule for Duplicate incidents** (a `sentinel-eval` change in P5, approved by
+detection-auditor). A predicted incident with `verdict_id` 10 whose `correlation_uid` names another
+predicted incident is folded into that incident, but only if that incident carries a superset of its
+members. Otherwise it is scored as its own prediction. Nothing is hidden.
+
+**Shared stream.** Scenarios share one stream, as production would. Cross-scenario joins are
+therefore real correlation behaviour, and `sentinel-eval` reports them (benign leakage, precision).
+Scenario authors must not hide them by tuning; a cross-scenario join that should not happen is a
+correlation bug.
+
+**Command line.** `sentineld replay --dry-run --records <raw.ndjson>... --intel <indicators.ndjson>...
+--out <predictions.ndjson>` runs the same code for `/replay` and `/eval-detections`.
 
 #### 8.3 Benchmarks
 Benchmarks live in `crates/<crate>/benches/` for `sentinel-normalise` (the plan 0002 follow-up),
@@ -811,7 +939,7 @@ contains any of:
 - `restricted_ground_truth`.
 
 The e2e test file is excluded, because it is harness code. This mirrors ADR 0005's check on the
-agent network.
+agent network. The intel loader takes file paths only; it has no notion of a scenario.
 
 #### 8.5 Integration tests (`#[ignore]`, run with `/local-stack` once `deploy/docker-compose.yml` exists)
 | ID | Proves |
@@ -832,6 +960,7 @@ phase lands.
 
 | Crate | Line | Used by | Reason | New? |
 |---|---|---|---|---|
+| `serde_json` | workspace (1.0.154) | fingerprint, pipeline, sentineld | Rule files, config, signal log, intel and inventory. Already a workspace dependency. | existing |
 | `tokio` | 1.x (repo has 1.54.1) | pipeline, bus, ingest, sentineld | Runtime, bounded `mpsc`, `time`, `signal`, `net`, `sync` | moves to workspace |
 | `lapin` | 4 (repo) | bus | AMQP 0-9-1 with confirms. Enable its rustls TLS feature; check its default features. | moves to workspace |
 | `opensearch` | 2.4 (repo) | ingest | Official client, rustls | existing |
@@ -841,21 +970,21 @@ phase lands.
 | `hyper` 1, `hyper-util`, `http-body-util` | 1.x / 0.1 | sentineld | `/healthz`, `/readyz`, `/metrics`. `hyper` is already in the graph through `opensearch`'s HTTP stack; confirm with `cargo tree -i hyper`. | **new direct** |
 | `regex` | 1.x | fingerprint | Linear-time regex (performance.md) | **new** |
 | `aho-corasick` | 1.x | fingerprint | Multi-literal `contains` per field | **new** |
-| YAML parser (decision 1) | — | fingerprint, sentineld | Rule files and service config. Not `serde_yaml` (deprecated upstream). Not `serde_yml` (RUSTSEC-2025-0068). | **new** |
 | `futures-util` | 0.3 | bus | `StreamExt` for the lapin consumer. Already transitive; confirm with `cargo tree -i futures-util`. | **new direct** |
 | `anyhow` | 1.x | sentineld only | Top-level errors (rust.md) | **new** |
 | `clap` | 4.5 (in sentinel-eval) | sentineld | CLI | moves to workspace |
 | `criterion` | 0.x (dev) | benches | Regression benches | **new (dev)** |
-| `proptest`, `jsonschema` | workspace | tests | Already pinned | existing |
+| `proptest`, `jsonschema` | workspace | tests | Already pinned. `jsonschema` also validates rule files against `rule.schema.json` in tests. | existing |
 | `sentinel-eval` | path (dev) | pipeline e2e test | Scoring as a library | internal |
 
 Deliberately avoided:
-- `tokio-util`: use `watch` instead.
-- `rand`/`fastrand`: `RandomState` gives jitter.
-- `rayon`: use dedicated threads.
-- `xorf`: plan 0004 item 2, if benchmarks need it.
-- `ort`: plan 0004 item 9.
-- An OpenTelemetry SDK, `axum`, `toml` and a database.
+- any YAML crate (user decision; rules and config are JSON);
+- `tokio-util`: use `watch` instead;
+- `rand`/`fastrand`: `RandomState` gives jitter;
+- `rayon`: use dedicated threads;
+- `xorf`: plan 0004 item 2, if benchmarks need it;
+- `ort`: plan 0004 item 9;
+- an OpenTelemetry SDK, `axum`, `toml` and a database.
 
 ### 10. What waits for plan 0006
 - **Independent of 0006:** P1–P9 work against today's `Registry` through the `Normalise` adapter
@@ -875,22 +1004,23 @@ Reviewers are listed under Review gates.
 
 | Phase | Owner | Scope (files) | Proving test | Depends on |
 |---|---|---|---|---|
-| **P0** Fingerprint library bootstrap | detection-engineer | `fingerprints/README.md` (format from §4.4; pins ATT&CK v20.1 and ATLAS 2026.11), `fingerprints/rules/**` for the reference scenario's four analytics plus the sequence's step rules, `fingerprints/coverage.yaml`, `fingerprints/fingerprints.lock` | The P2 loader accepts every rule (once P2 lands). Until then, rules validate against `fingerprints/rule.schema.json`, which P0 writes, in a new `fingerprints` gate in `scripts/verify.sh`; the lead adds the gate, since `scripts/` is outside detection-engineer's scope. Every technique checked with `/attack-lookup`. | none (parallel with 0006) |
-| **P1** Pipeline skeleton | rust-pipeline-engineer | new `crates/sentinel-pipeline`: `Source`/`Sink` traits, `MemorySource`/`MemorySink`, batcher, worker pool, in-order merge, commit controller (no log yet), `classify`, `Normalise` adapter, `DeadLetterKind`, config structs, metrics registry, health state; workspace deps (`tokio`, `tracing` move). The lead adds the new crates to `performance.md`'s path list. | (a) every input record is committed exactly once *after* the sink confirms, or dead-lettered; (b) a slow sink blocks the source, with memory flat over 1M records; (c) the no-unbounded-channel lint; (d) the dead-letter marker test; (e) a caught panic in the normaliser becomes `internal_error` | none |
-| **P2** S0 atomic and behavioural | rust-pipeline-engineer (+ detection-engineer reviews semantics) | new `crates/sentinel-fingerprint`: rule model, loader, compiler, accessor table, behavioural evaluator, atomic matcher with intel snapshot; worker integration in `sentinel-pipeline` | §8.1 loader and operator tests; every P0 rule loads; on the reference raw records, the expected behavioural and atomic hits appear and benign look-alikes produce none; criterion baseline; `s0_latency` p99 ≤ 50 µs | P1 (worker hook); P0 for real rules (synthetic test rules until then) |
-| **P3** Sequence engine | rust-pipeline-engineer | `sentinel-fingerprint::sequence` | §8.1 P3-a…e, including 10M keys | P2 |
-| **P4** Entities, correlation, scoring, bundle | rust-pipeline-engineer | new `crates/sentinel-correlate` (entities, reorder, correlator, S1 trait with `NoS1`); `sentinel-core::score`; `sentinel-core::udm::build` | §8.1 P4-a…g; score monotonicity proptest; `build` closure proptest; `check_integrity` empty on all outputs | P1 (types); P3 for sequence findings |
-| **P5** End to end in memory and `replay` | rust-pipeline-engineer | stateful-thread driver in `sentinel-pipeline`; `tests/e2e_synthetic.rs`; `tests/no_ground_truth.rs`; minimal `crates/sentineld` with `replay --dry-run` and `check-rules` | §8.2: `sentinel-eval` gates pass on all of `siem/incoming/synthetic/scenarios`, including the shuffle and duplicate variants; the separation test | P0, P2, P3, P4; decision on open question 2 |
+| **L** Lead follow-ups | lead | `.agents/rules/detection-engineering.md` (one line: rules are JSON under `fingerprints/rules/`); the same wording in `.claude/agents/detection-engineer.md`, `.claude/skills/new-fingerprint/SKILL.md` and `docs/agentic-dev-team.md`; `performance.md` path list; the `fingerprints` gate in `scripts/verify.sh`; `siem/config/opensearch.yaml` converted to JSON or retired | `scripts/verify.sh` green; no rule or skill still says fingerprints are YAML | none; before P0 merges |
+| **P0** Fingerprint library bootstrap | detection-engineer | `fingerprints/README.md` (format from §4.4; pins ATT&CK v20.1 and ATLAS 2026.11), `fingerprints/rule.schema.json`, `fingerprints/rules/**/*.json` for the reference scenario's four analytics plus the sequence's step rules, `fingerprints/coverage.json`, `fingerprints/fingerprints.lock` | Every rule validates against `rule.schema.json` in the `fingerprints` gate (from L); the P2 loader accepts every rule once P2 lands. Every technique checked with `/attack-lookup`. | L (gate) |
+| **P1** Pipeline skeleton | rust-pipeline-engineer | new `crates/sentinel-pipeline`: `Source`/`Sink` traits, `MemorySource`/`MemorySink`, batcher, worker pool, in-order merge, commit controller (no log yet), `classify`, `Normalise` adapter, `DeadLetterKind`, config structs, metrics registry, health state; workspace deps (`tokio`, `tracing` move) | (a) every input record is committed exactly once *after* the sink confirms, or dead-lettered; (b) a slow sink blocks the source, with memory flat over 1M records; (c) the no-unbounded-channel lint; (d) the dead-letter marker test; (e) a caught panic in the normaliser becomes `internal_error` | none |
+| **P2** S0 atomic and behavioural | rust-pipeline-engineer (+ detection-engineer reviews semantics) | new `crates/sentinel-fingerprint`: JSON rule model and loader, compiler, accessor table, behavioural evaluator, atomic matcher with the intel feed; worker integration in `sentinel-pipeline` | §8.1 loader and operator tests; every P0 rule loads; on the reference raw records, with the reference indicators as intel, the expected behavioural and atomic hits appear and benign look-alikes produce none; criterion baseline; `s0_latency` p99 ≤ 50 µs | P1 (worker hook); P0 for real rules (synthetic test rules until then) |
+| **P3** Sequence engine | rust-pipeline-engineer | `sentinel-fingerprint::sequence`, including the read-only `dry_run` | §8.1 P3-a…e, including 10M keys | P2 |
+| **P4** Entities, correlation, scoring, bundle, bypass | rust-pipeline-engineer | new `crates/sentinel-correlate` (entities, reorder, correlator, dry-run overlay, S1 trait with `NoS1`); `sentinel-core::score`; `sentinel-core::udm::build` | §8.1 P4-a…h, including the Critical bypass test; score monotonicity proptest; `build` closure proptest; `check_integrity` empty on all outputs | P1 (types); P3 for sequence findings |
+| **P5** End to end in memory and `replay` | rust-pipeline-engineer | stateful-thread driver (with bypass) in `sentinel-pipeline`; `tests/e2e_synthetic.rs` with merged records and merged intel; `tests/no_ground_truth.rs`; the `sentinel-eval` Duplicate-fold rule (§8.2); minimal `crates/sentineld` with `replay --dry-run --records … --intel …` and `check-rules` | §8.2: `sentinel-eval` gates pass on the merged run over all synthetic scenarios, including the shuffle, duplicate and bypass on/off variants; the separation test | P0, P2, P3, P4 (P2's intel loader feeds the indicators) |
 | **P6a** Contract: dead-letter publishing | rust-pipeline-engineer + opencti-integrator (Python mirror), via `/contract-change` | `schemas/bus-topology.v2.json` (`pipeline` publish on `sentinel.raw.dlx`; `dead_letter_headers`), `crates/sentinel-bus` constants and tests, `packages/sentinel-udm` bus constants and tests | Both mirrors' topology tests assert the new constants; a one-sided change fails | none |
 | **P6b** AMQP source and sink | rust-pipeline-engineer | `crates/sentinel-bus`: `AmqpSource`, `AmqpSink` (confirms, `mandatory`, dead-letter publish, reconnect, backoff, generations, suspect isolation) | Unit: generation-stale acks are skipped, backoff bounds, header building. IT-1…IT-5 (`#[ignore]`) once the compose file exists. | P1, P6a |
-| **P7** Signal log and recovery | rust-pipeline-engineer | `sentinel-pipeline::wal`; commit-protocol step 1; recovery on start | Crash at each commit step via `fail_commit_at` → restart → identical final bundles and no lost member; torn-tail test; retention and byte-cap tests; directory mode `0700` | P4, P5 |
-| **P8** Service binary | rust-pipeline-engineer | `crates/sentineld`: `run`, config file and env, `Secret`, TLS policy, HTTP endpoint, `tracing-subscriber`, signals, shutdown, `check-config`; `sentineld.example.yaml` | Config: insecure transport refused without the dev flag; `Debug` redacts; secret keys in the file rejected. Shutdown: SIGTERM mid-stream commits the last epoch within the deadline (`MemorySource`). HTTP: the `/readyz` transitions; requests over 8 KiB refused. The log marker test. | P1, P5; P6b and P9 for the `run` sources |
-| **P9** OpenSearch source | rust-pipeline-engineer (lead edits `siem/config/`) | `crates/sentinel-ingest`: `OpenSearchSource`, checkpoint file; `siem/config/opensearch.yaml` gains `cursor_field` and `settle_lag`, and its sort moves to the ingest-time cursor | Unit: query JSON built with `json!` (golden); checkpoint atomic write; PIT-expiry classification. IT-6, IT-7. | P1 |
+| **P7** Signal log and recovery | rust-pipeline-engineer | `sentinel-pipeline::wal`; commit-protocol steps 1 and 6; pruning; recovery on start | Crash at each commit step via `fail_commit_at` → restart → identical final bundles and no lost member; torn-tail test; after each commit the log holds only live signals (pruning test); byte cap; start refused unless the directory is `0700` | P4, P5 |
+| **P8** Service binary | rust-pipeline-engineer | `crates/sentineld`: `run`, JSON config and env, `Secret`, TLS policy, HTTP endpoint, `tracing-subscriber`, signals, shutdown, `check-config`; `sentineld.example.json` | Config: unknown keys rejected; insecure transport refused without the dev flag; `Debug` redacts; secret keys in the file rejected. Shutdown: SIGTERM mid-stream commits the last epoch within the deadline (`MemorySource`). HTTP: the `/readyz` transitions; requests over 8 KiB refused. The log marker test. | P1, P5; P6b and P9 for the `run` sources |
+| **P9** OpenSearch source | rust-pipeline-engineer | `crates/sentinel-ingest`: `OpenSearchSource`, checkpoint file; the `opensearch` config section (`cursor_field`, `settle_lag`, ingest-time sort) | Unit: query JSON built with `json!` (golden); checkpoint atomic write; PIT-expiry classification. IT-6, IT-7. | P1 |
 | **P10** Plan 0006 integration | rust-pipeline-engineer; detection-engineer for new rules | accessor entries for the new classes, entity mappings for the new observable types, adapter update; rules for the new sources | Every plan 0006 vector flows through the pipeline: each observable maps to an entity; the e2e gates still pass; new rules have TP and TN coverage | **plan 0006 C**, P2, P4 |
 | **P11** Budgets and docs | rust-pipeline-engineer (benches); architect (docs) | `benches/throughput.rs`, `s0_latency.rs` baselines; `docs/architecture.md` updated to what exists; this plan's Status | ≥ 100k events/s per core class and S0 p99 ≤ 50 µs on the agreed hardware (open question 13) | P5, P8 |
 
 **Parallelism:**
-- P0, P1 and P6a start at once, in parallel with plan 0006.
+- L, P1 and P6a start at once, in parallel with plan 0006. P0 follows L's gate.
 - P2 → P3 → P4 is the critical path.
 - P9 needs only P1.
 - P7 and P8 follow P5.
@@ -901,18 +1031,18 @@ Reviewers are listed under Review gates.
 |---|---|---|---|
 | P0 | — | yes: format, coverage, look-alikes | — |
 | P1 | — | — | yes: dead-letter text, channel bounds |
-| P2 | — | yes: semantics, eval diff | yes: `regex` limits, YAML crate, intel loading |
-| P3, P4 | yes: bundle shape, `correlation_uid` use | yes: eval diff; Critical recall | — |
-| P5 | yes: emitted `IncidentMessage`s validate | yes: runs `/eval-detections` and owns the verdict | yes: separation test |
+| P2 | — | yes: semantics, eval diff | yes: `regex` limits, intel loading |
+| P3, P4 | yes: bundle shape, `correlation_uid` and `verdict_id` use | yes: eval diff; Critical recall; bypass test | — |
+| P5 | yes: emitted `IncidentMessage`s validate | yes: runs `/eval-detections`, owns the verdict, approves the Duplicate-fold rule | yes: separation test, intel input path |
 | P6a | **yes** | — | yes: broker permissions |
 | P6b, P9 | yes: headers and topology | — | yes: TLS, credentials, timeouts, query building |
-| P7 | — | — | yes: event content at rest, retention, file mode |
+| P7 | — | — | yes: event content at rest, encrypted volume requirement, pruning, file mode |
 | P8 | — | — | yes: secrets, TLS policy, HTTP surface, logs |
 | P10 | yes | yes | — |
 
 ## Gates (every phase)
 `scripts/verify.sh` green: fmt, clippy `-D warnings`, tests, data, and the new `fingerprints` gate.
-From P5 on, the `sentinel-eval` gates also apply on all synthetic scenarios:
+From P5 on, the `sentinel-eval` gates also apply on the merged synthetic run:
 - Critical recall 1.0;
 - completeness;
 - integrity 0;
@@ -922,35 +1052,25 @@ From P5 on, the `sentinel-eval` gates also apply on all synthetic scenarios:
 Hot-path benchmarks must not regress by more than 10%, and `cargo audit` must be clean for new
 dependencies.
 
-## Open questions and decisions needed
-1. **YAML crate** (fingerprints and config). `serde_yaml` is deprecated upstream, and `serde_yml`
-   has RUSTSEC-2025-0068. Candidates:
-   - `serde_yaml_ng` 0.10: a small dependency set, but it builds on `unsafe-libyaml`, which the
-     advisory lists as unmaintained;
-   - `serde-saphyr`: pure Rust, still at 1.0 release candidates.
-
-   The input is trusted repository files, not event content, which lowers the risk. The alternative
-   is to change the rule format to JSON (no new dependency) and amend `detection-engineering.md`.
-   Owner: the user, with security-reviewer.
-2. **Scenario `indicators.ndjson` as intel input.** `security.md` lists planted indicators as label
-   material. But the atomic layer needs intel, and the reference incident's C2 step depends on it.
-   - Option a: treat a scenario's indicators as the organisation's prior intel (as if pulled from
-     OpenCTI) and feed them to the pipeline.
-   - Option b: author a separate, non-label intel fixture.
-   - Option c: accept that atomic-layer steps are tested only in unit tests.
-
-   Owner: the user, with detection-auditor.
+## Open questions and decisions
+1. **Resolved (2026-12-03): rule format is JSON.** Rules and `sentineld` config are JSON parsed with
+   `serde_json`; no YAML crate is added. Lead follow-ups are listed in phase L.
+2. **Resolved (2026-12-03): intel feed.** Scenario indicators reach the pipeline as a separate intel
+   input, merged across scenarios, the way OpenCTI intel would in production. Scenario membership
+   never reaches the pipeline (§8.2).
 3. **Bundle `revision` field.** Should an optional `revision` (member-finding count, monotone and
    deterministic) be added to `IncidentBundle`, so consumers can keep the newest and ignore stale
    redeliveries? Monotone growth makes it optional. Severity overwrite in OpenCTI upserts is the
    case it protects. It is additive, so the `udm_version` is unchanged. Owner: contract-guardian.
-4. **Merge semantics for published incidents** (ADR 0009 §8). Republish the absorbed incident with
-   `correlation_uid`, or stop publishing it silently? The design republishes.
+4. **Merge semantics for published incidents** (ADR 0009 §8): the absorbed incident is republished
+   with `verdict_id` 10 and `correlation_uid`. Still open: whether the connector should map Duplicate
+   to an OpenCTI relationship rather than a second incident (opencti-integrator, plan 0005).
 5. **Oversize incidents:** rollover (designed) vs claim-check storage (ADR 0003 mentions both).
-6. **`reorder.lateness` default** of 2 s, which is added Critical latency, versus a smaller value.
-   Should Critical-floor signals bypass the buffer, giving up determinism for that incident?
-7. **One replica:** is it acceptable for v1 deployments? Does RabbitMQ allow an exclusive consumer on
-   the quorum queue in our version (IT-3)?
+6. **Resolved (2026-12-03): Critical bypasses the reorder buffer** (ADR 0009 §4). `reorder.lateness`
+   stays 2 s for non-Critical signals. Still open: the bypass candidate filter (floor ≥ High, or a
+   sequence's last step) is a first guess; tune it on measured dry-run cost.
+7. **Resolved (2026-12-03): one replica, scaling up** (ADR 0009 §5). Still to verify: whether
+   RabbitMQ allows an exclusive consumer on the quorum queue in our version (IT-3).
 8. **OpenSearch ingest time:** production indices need an `event.ingested`-style field set by an
    ingest pipeline. Without it, the `@timestamp`-with-overlap fallback can miss late documents.
 9. **Topology ownership:** who declares the topology in deployment (broker definitions vs services)?
@@ -961,8 +1081,10 @@ dependencies.
 11. **Inventory source:** where criticality comes from in production (CMDB export?) and for the
     simulator (its organisation model, which is not label material).
 12. **`deploy/docker-compose.yml` does not exist**, so IT-1…IT-7 cannot run until it does. That is an
-    architect design task under `/local-stack`.
+    architect design task under `/local-stack`. It must also give the pipeline its encrypted signal-log
+    volume.
 13. **Benchmark hardware class** for the ADR 0008 numbers.
 
 ## Status
-Proposed, 2026-12-03. No phase has started. ADR 0009 is Proposed alongside this plan.
+Proposed, 2026-12-03. No phase has started. ADR 0009 is Accepted (2026-12-03). Open questions 1, 2,
+6 and 7 were decided by the user on 2026-12-03; the rest are open.
