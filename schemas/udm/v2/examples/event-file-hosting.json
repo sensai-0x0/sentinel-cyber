@@ -1,0 +1,71 @@
+{
+  "class_uid": 6006,
+  "class_name": "File Hosting Activity",
+  "category_uid": 6,
+  "category_name": "Application Activity",
+  "activity_id": 2,
+  "activity_name": "Download",
+  "type_uid": 600602,
+  "type_name": "File Hosting Activity: Download",
+  "time": 1795166131004,
+  "time_dt": "2026-11-20T09:15:31.004Z",
+  "severity_id": 1,
+  "severity": "Informational",
+  "metadata": {
+    "version": "1.10.0",
+    "product": {
+      "name": "Unified Audit Log",
+      "vendor_name": "Microsoft"
+    },
+    "uid": "evt--9c4e1a03-8416-5800-b5c5-db9d1bfd1f07",
+    "original_event_uid": "log--ce288023-282d-5472-84fd-761d021e9fe4",
+    "log_name": "logs-m365-audit-2026.11.20",
+    "log_provider": "m365-audit",
+    "labels": [
+      "origin:synthetic"
+    ],
+    "profiles": [
+      "datetime"
+    ]
+  },
+  "observables": [
+    {
+      "name": "actor.user",
+      "type_id": 4,
+      "type": "User Name",
+      "value": "jdoe@corp.example"
+    },
+    {
+      "name": "src_endpoint.ip",
+      "type_id": 2,
+      "type": "IP Address",
+      "value": "198.51.100.23"
+    }
+  ],
+  "actor": {
+    "user": {
+      "name": "jdoe@corp.example",
+      "uid": "a1b2c3d4-0000-4000-8000-000000000042"
+    }
+  },
+  "file": {
+    "name": "payroll-2026.xlsx",
+    "path": "https://corp.sharepoint.example/sites/finance/Shared Documents/payroll-2026.xlsx",
+    "type_id": 1,
+    "type": "Regular File"
+  },
+  "src_endpoint": {
+    "ip": "198.51.100.23"
+  },
+  "status_id": 1,
+  "status": "Success",
+  "status_code": "Succeeded",
+  "raw_data": "{\"CreationTime\":\"2026-11-20T09:15:31.004\",\"Id\":\"m365-8d2b6f01\",\"Operation\":\"FileDownloaded\",\"OrganizationId\":\"corp\",\"RecordType\":6,\"ResultStatus\":\"Succeeded\",\"UserKey\":\"a1b2c3d4-0000-4000-8000-000000000042\",\"UserType\":0,\"Workload\":\"SharePoint\",\"ClientIP\":\"198.51.100.23\",\"UserId\":\"jdoe@corp.example\",\"ObjectId\":\"https://corp.sharepoint.example/sites/finance/Shared Documents/payroll-2026.xlsx\"}",
+  "unmapped": {
+    "Id": "m365-8d2b6f01",
+    "OrganizationId": "corp",
+    "RecordType": 6,
+    "UserType": 0,
+    "Workload": "SharePoint"
+  }
+}

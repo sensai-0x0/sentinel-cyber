@@ -48,6 +48,8 @@ use agents where deeper reasoning is needed, and verify their output in code.
 | `analysis/` | Python + config | Agent network: deterministic floor + LLM analysts, and their eval harness | `analysis/AGENTS.md` |
 | `threat-intel/` | Python + config | OpenCTI connector (admission, STIX) and intel feedback | `threat-intel/AGENTS.md` |
 | `packages/sentinel-udm/` | Python | Shared Python mirror of the canonical model | `packages/sentinel-udm/AGENTS.md` |
+| `shared/` | Rust + Python binding | Code both languages use: the log normaliser (`sentinel-log`) | `shared/AGENTS.md` |
+| `observability/` | Python | SQLite store of state, transactions and events | `observability/README.md` |
 | `schemas/` | JSON Schema | Canonical data model, bus topology, examples | `schemas/AGENTS.md` |
 | `docs/`, `plans/` | Markdown | Decisions (ADRs) and work in flight | |
 

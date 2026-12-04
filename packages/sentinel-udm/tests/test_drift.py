@@ -35,6 +35,11 @@ MIRRORS: list[tuple[str, tuple[str, ...], type[BaseModel]]] = [
     ("ocsf.NetworkActivity", ("metadata",), ocsf.EventMetadata),
     ("ocsf.SmbActivity", ("metadata",), ocsf.EventMetadata),
     ("ocsf.WindowsServiceActivity", ("metadata",), ocsf.EventMetadata),
+    ("ocsf.HttpActivity", ("metadata",), ocsf.EventMetadata),
+    ("ocsf.DnsActivity", ("metadata",), ocsf.EventMetadata),
+    ("ocsf.ApiActivity", ("metadata",), ocsf.EventMetadata),
+    ("ocsf.DatastoreActivity", ("metadata",), ocsf.EventMetadata),
+    ("ocsf.FileHostingActivity", ("metadata",), ocsf.EventMetadata),
     ("ocsf.DetectionFinding", ("metadata",), ocsf.FindingMetadata),
     ("ocsf.IncidentFinding", ("metadata",), ocsf.IncidentMetadata),
     ("ocsf.Os", (), ocsf.Os),
@@ -43,7 +48,9 @@ MIRRORS: list[tuple[str, tuple[str, ...], type[BaseModel]]] = [
     ("ocsf.Fingerprint", (), ocsf.Fingerprint),
     ("ocsf.File", (), ocsf.File),
     ("ocsf.Process", (), ocsf.Process),
+    ("ocsf.Session", (), ocsf.Session),
     ("ocsf.Actor", (), ocsf.Actor),
+    ("ocsf.Location", (), ocsf.Location),
     ("ocsf.NetworkEndpoint", (), ocsf.NetworkEndpoint),
     ("ocsf.ConnectionInfo", (), ocsf.ConnectionInfo),
     ("ocsf.Observable", (), ocsf.Observable),
@@ -57,6 +64,20 @@ MIRRORS: list[tuple[str, tuple[str, ...], type[BaseModel]]] = [
     ("ocsf.FindingInfo", (), ocsf.FindingInfo),
     ("ocsf.Osint", (), ocsf.Osint),
     ("ocsf.WinService", (), ocsf.WinService),
+    ("ocsf.Service", (), ocsf.Service),
+    ("ocsf.Url", (), ocsf.Url),
+    ("ocsf.HttpRequest", (), ocsf.HttpRequest),
+    ("ocsf.HttpResponse", (), ocsf.HttpResponse),
+    ("ocsf.NetworkTraffic", (), ocsf.NetworkTraffic),
+    ("ocsf.DnsQuery", (), ocsf.DnsQuery),
+    ("ocsf.DnsAnswer", (), ocsf.DnsAnswer),
+    ("ocsf.Request", (), ocsf.Request),
+    ("ocsf.Response", (), ocsf.Response),
+    ("ocsf.Api", (), ocsf.Api),
+    ("ocsf.ResourceDetails", (), ocsf.ResourceDetails),
+    ("ocsf.Database", (), ocsf.Database),
+    ("ocsf.Table", (), ocsf.Table),
+    ("ocsf.QueryInfo", (), ocsf.QueryInfo),
     ("ocsf.BaseEvent", (), ocsf.BaseEvent),
     ("ocsf.FileActivity", (), ocsf.FileActivity),
     ("ocsf.ProcessActivity", (), ocsf.ProcessActivity),
@@ -64,6 +85,11 @@ MIRRORS: list[tuple[str, tuple[str, ...], type[BaseModel]]] = [
     ("ocsf.NetworkActivity", (), ocsf.NetworkActivity),
     ("ocsf.SmbActivity", (), ocsf.SmbActivity),
     ("ocsf.WindowsServiceActivity", (), ocsf.WindowsServiceActivity),
+    ("ocsf.HttpActivity", (), ocsf.HttpActivity),
+    ("ocsf.DnsActivity", (), ocsf.DnsActivity),
+    ("ocsf.ApiActivity", (), ocsf.ApiActivity),
+    ("ocsf.DatastoreActivity", (), ocsf.DatastoreActivity),
+    ("ocsf.FileHostingActivity", (), ocsf.FileHostingActivity),
     ("ocsf.DetectionFinding", (), ocsf.DetectionFinding),
     ("ocsf.DetectionFinding", ("finding_info",), ocsf.DetectionFindingInfo),
     ("ocsf.IncidentFinding", (), ocsf.IncidentFinding),
@@ -261,7 +287,8 @@ def _differences(
     def_name, path, mirror = entry
     defs = _defs(schema)
     props, required, closed = _object(_locate(defs, def_name, path), defs)
-    fields = mirror.model_fields
+    # Keyed by JSON name: a field whose OCSF name is a Python keyword (``class``) has an alias.
+    fields = {info.alias or name: info for name, info in mirror.model_fields.items()}
     problems: list[str] = []
     if set(fields) != set(props):
         problems.append(f"properties: model {sorted(fields)} != schema {sorted(props)}")
@@ -323,6 +350,32 @@ def _entry(def_name: str, path: tuple[str, ...] = ()) -> tuple[str, tuple[str, .
         ),
         ("ocsf.IncidentFinding.metadata", lambda d: d["IncidentId"].update(pattern="^inc--.*$")),
         ("ocsf.Metadata", lambda d: d["ocsf.Metadata"]["properties"].pop("event_code")),
+        # Plan 0006 step A: the source-normalisation classes and objects.
+        ("ocsf.BaseEvent", lambda d: d["ocsf.BaseEvent"]["properties"].pop("status_code")),
+        (
+            "ocsf.Url",
+            lambda d: d["ocsf.Url"]["properties"]["category_ids"]["items"]["enum"].append(2),
+        ),
+        ("ocsf.DnsQuery", lambda d: d["ocsf.DnsQuery"]["properties"].pop("class")),
+        ("ocsf.DnsAnswer", lambda d: d["ocsf.DnsAnswer"]["required"].clear()),
+        (
+            "ocsf.DnsActivity",
+            lambda d: d["ocsf.DnsActivity"]["allOf"][1]["properties"]["activity_id"]["enum"].append(
+                3
+            ),
+        ),
+        (
+            "ocsf.ApiActivity",
+            lambda d: d["ocsf.ApiActivity"]["allOf"][1]["required"].remove("src_endpoint"),
+        ),
+        (
+            "ocsf.Authentication",
+            lambda d: d["ocsf.Authentication"]["allOf"][1]["properties"]["status_id"]["enum"].pop(),
+        ),
+        (
+            "ocsf.HttpActivity.metadata",
+            lambda d: d["ocsf.HttpActivity"]["allOf"][1]["properties"].pop("metadata"),
+        ),
     ],
     ids=lambda v: v if isinstance(v, str) else "",
 )

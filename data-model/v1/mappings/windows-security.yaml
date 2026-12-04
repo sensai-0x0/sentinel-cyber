@@ -1,0 +1,178 @@
+# Windows Security auditing (and System 7045), Winlogbeat shape -> OCSF 1.10.0.
+# Format: data-model/v1/README.md ("Mapping format"). Event content is hostile data.
+#
+# Rust: crates/sentinel-normalise/src/windows_security.rs implements 4624, 5140 and 7045 today
+# (`rust: existing`). 4625 and 4634 are new. Every `delta:` is a change step C makes to the
+# existing code; the reference scenario's golden output does not change.
+format: sentinel-mapping/v1
+source: windows-security
+input_schema: ../sources/windows-security.schema.json
+ocsf_version: 1.10.0
+
+product: {name: Windows Security Auditing, vendor_name: Microsoft}
+profiles: [host, datetime]
+time: {from: "@timestamp", transform: rfc3339_utc}
+event_code: {from: winlog.event_id, transform: int_text}
+
+discriminator:
+  from: winlog.event_id
+  transform: int
+  before_dispatch:
+    - data must be a JSON object
+    - winlog must be a JSON object
+    - winlog.event_id (int)
+    - winlog.event_data must be present and a JSON object
+  kinds: {4624: logon, 4625: logon_failure, 4634: logoff, 5140: share_access, 7045: service_installed}
+  otherwise: Unsupported
+
+common:
+  - {from: winlog.computer_name, to: device.hostname, transform: copy, required: true}
+  - {const: 0, to: device.type_id}
+  - {const: Unknown, to: device.type}
+  - {const: {name: Windows, type_id: 100, type: Windows}, to: device.os}
+  - {from: winlog.channel, to: unmapped, required: true, note: "kept as unmapped[winlog.channel]"}
+  - {from: winlog.record_id, to: unmapped, required: true, note: "kept as unmapped[winlog.record_id]"}
+
+entities_common:
+  - {entity: host, observable: device.hostname, type_id: 1, key: lower(winlog.computer_name)}
+
+kinds:
+  logon:
+    rust: existing (Security4624)
+    class: {uid: 3002, name: Authentication, category_uid: 3, category_name: Identity & Access Management}
+    activity: {id: 1, name: Logon}
+    type_uid: 300201
+    status: {id: 1, name: Success}
+    fields: &logon_fields
+      - {from: winlog.event_data.TargetUserName, to: user.name, transform: copy, required: true}
+      - {from: winlog.event_data.TargetDomainName, to: user.domain, transform: copy, required: true}
+      - {from: winlog.event_data.TargetUserSid, to: user.uid, transform: truthy}
+      - {from: winlog.event_data.IpAddress, to: src_endpoint.ip, transform: ip_or_dash, required: true}
+      - {from: winlog.event_data.IpPort, to: src_endpoint.port, transform: port_or_dash, note: "delta: optional (existing code requires it; the simulator omits it)"}
+      - {from: winlog.event_data.WorkstationName, to: src_endpoint.hostname, transform: copy, required: true, note: "a NetBIOS name: never a host entity"}
+      - {from: winlog.computer_name, to: dst_endpoint.hostname, transform: copy}
+      - {from: winlog.event_data.LogonType, to: logon_type_id, transform: lookup:logon_type, required: true}
+      - {from: winlog.event_data.LogonType, to: logon_type, transform: lookup:logon_type, required: true}
+      - {from: winlog.event_data.LogonType, to: is_remote, transform: lookup:logon_is_remote, required: true}
+      - {from: winlog.event_data.AuthenticationPackageName, to: auth_protocol_id, transform: lookup:auth_protocol, required: true}
+      - {from: winlog.event_data.AuthenticationPackageName, to: auth_protocol, transform: lookup:auth_protocol, required: true}
+    entities: &logon_entities
+      - {entity: user, observable: user, type_id: 4, key: "lower(TargetDomainName + '\\' + TargetUserName)"}
+      - {entity: ip, observable: src_endpoint.ip, type_id: 2, key: winlog.event_data.IpAddress, when: valid IP}
+    unmapped: default        # e.g. TargetLogonId, LogonProcessName, LmPackageName, KeyLength
+
+  logon_failure:
+    rust: new
+    class: {uid: 3002, name: Authentication, category_uid: 3, category_name: Identity & Access Management}
+    activity: {id: 1, name: Logon}
+    type_uid: 300201
+    status: {id: 2, name: Failure}
+    fields: *logon_fields            # the same fields as `logon`, plus extra_fields
+    extra_fields:
+      - {from: winlog.event_data.Status, to: status_code, transform: copy, required: true}
+      - {from: winlog.event_data.SubStatus, to: status_detail, transform: truthy}
+    entities: *logon_entities
+    unmapped: default        # e.g. FailureReason, SubjectUserName, LogonProcessName
+
+  logoff:
+    rust: new
+    class: {uid: 3002, name: Authentication, category_uid: 3, category_name: Identity & Access Management}
+    activity: {id: 2, name: Logoff}
+    type_uid: 300202
+    status: {id: 1, name: Success}
+    fields:
+      - {from: winlog.event_data.TargetUserName, to: user.name, transform: copy, required: true}
+      - {from: winlog.event_data.TargetDomainName, to: user.domain, transform: copy, required: true}
+      - {from: winlog.event_data.TargetUserSid, to: user.uid, transform: truthy}
+      - {from: winlog.computer_name, to: dst_endpoint.hostname, transform: copy}
+      - {from: winlog.event_data.LogonType, to: logon_type_id, transform: lookup:logon_type, required: true}
+      - {from: winlog.event_data.LogonType, to: logon_type, transform: lookup:logon_type, required: true}
+      - {from: winlog.event_data.LogonType, to: is_remote, transform: lookup:logon_is_remote, required: true}
+    entities:
+      - {entity: user, observable: user, type_id: 4, key: "lower(TargetDomainName + '\\' + TargetUserName)"}
+    unmapped: default        # e.g. TargetLogonId
+
+  share_access:
+    rust: existing (Security5140)
+    class: {uid: 4006, name: SMB Activity, category_uid: 4, category_name: Network Activity}
+    activity: {id: 99, name: Share Access}
+    note: >-
+      OCSF 1.10.0 SMB activities are file operations; a share connect is none of them, so it is
+      Other (99) with activity_name "Share Access" and type_name "SMB Activity: Other" (plan 0002).
+    type_uid: 400699
+    status: none
+    fields:
+      - {from: winlog.event_data.ShareName, to: share, transform: copy, required: true}
+      - {const: 1, to: share_type_id}
+      - {const: File, to: share_type}
+      - {from: winlog.event_data.SubjectUserName, to: actor.user.name, transform: copy, required: true}
+      - {from: winlog.event_data.SubjectDomainName, to: actor.user.domain, transform: copy, required: true}
+      - {from: winlog.event_data.SubjectUserSid, to: actor.user.uid, transform: truthy}
+      - {from: winlog.event_data.IpAddress, to: src_endpoint.ip, transform: ip, required: true}
+      - {from: winlog.event_data.IpPort, to: src_endpoint.port, transform: port, required: true}
+    entities:
+      - {entity: user, observable: actor.user, type_id: 4, key: "lower(SubjectDomainName + '\\' + SubjectUserName)"}
+      - {entity: ip, observable: src_endpoint.ip, type_id: 2, key: winlog.event_data.IpAddress, when: valid IP}
+    unmapped: default        # e.g. ShareLocalPath, AccessMask, ObjectType, SubjectLogonId
+
+  service_installed:
+    rust: existing (Security7045)
+    class: {uid: 201004, name: Windows Service Activity, category_uid: 1, category_name: System Activity}
+    activity: {id: 1, name: Create}
+    type_uid: 20100401
+    status: none
+    note: >-
+      OCSF marks `actor` required for this class; 7045 names no actor, and the existing code
+      sets none. Open question for step A (see the README).
+    fields:
+      - {from: winlog.event_data.ServiceName, to: win_service.name, transform: copy, required: true}
+      - {from: winlog.event_data.ImagePath, to: win_service.cmd_line, transform: copy, required: true}
+      - {from: winlog.event_data.ServiceType, to: win_service.service_type_id, transform: lookup:service_type, required: true}
+      - {from: winlog.event_data.StartType, to: win_service.service_start_type_id, transform: lookup:service_start_type, required: true}
+      - {from: winlog.event_data.AccountName, to: win_service.service_start_name, transform: copy, required: true}
+    entities:
+      - {entity: service, observable: win_service.name, type_id: 10, key: "lower(winlog.computer_name) + '|' + lower(ServiceName)"}
+    unmapped: default
+
+lookups:
+  logon_type:                       # Windows LogonType (int transform first) -> OCSF logon_type_id, logon_type
+    2: [2, Interactive]
+    3: [3, Network]
+    4: [4, Batch]
+    5: [5, OS Service]
+    7: [7, Unlock]
+    8: [8, Network Cleartext]
+    9: [9, New Credentials]
+    10: [10, Remote Interactive]
+    11: [11, Cached Interactive]
+    12: [12, Cached Remote Interactive]
+    13: [13, Cached Unlock]
+    otherwise: other                # [99, Other], LogonType kept in unmapped (also for a non-integer)
+  logon_is_remote:
+    3: true
+    8: true
+    10: true
+    12: true
+    otherwise: false
+  auth_protocol:                    # AuthenticationPackageName (exact, case-sensitive)
+    NTLM: [1, NTLM]
+    Kerberos: [2, Kerberos]
+    otherwise: other                # [99, Other], kept in unmapped (e.g. Negotiate, or a non-string)
+  service_type:                     # 7045 ServiceType -> win_service.service_type_id
+    kernel mode driver: 1
+    file system driver: 2
+    user mode service: 3
+    otherwise: other                # 99, kept in unmapped
+  service_start_type:               # 7045 StartType -> win_service.service_start_type_id
+    boot start: 1
+    system start: 2
+    auto start: 3
+    demand start: 4
+    disabled: 5
+    otherwise: other                # 99, kept in unmapped
+
+transforms:
+  ip_or_dash: >-
+    `-` (Windows for "no address"): src_endpoint.ip not set, nothing in unmapped. Otherwise the
+    `ip` transform: a valid IP is set and becomes an entity; anything else is kept in unmapped.
+  port_or_dash: "`-`: not set. Otherwise `port` (Python int() then 0..65535; out of range is Malformed)."

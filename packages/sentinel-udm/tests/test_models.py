@@ -321,6 +321,16 @@ def test_source_type_rejects_other_separators(value: str) -> None:
         parse(raw)
 
 
+def test_source_type_is_at_most_64_bytes() -> None:
+    raw = _example("raw-record.json")
+    raw["sentinelsourcetype"] = "a" * 64
+    parse(raw)
+    for value in ("a" * 65, "a-" * 100_000 + "a"):
+        raw["sentinelsourcetype"] = value
+        with pytest.raises(ValidationError):
+            parse(raw)
+
+
 # -------------------------------------------------- M1: analyst tokens and note bounds
 
 HOSTILE_TOKENS = [

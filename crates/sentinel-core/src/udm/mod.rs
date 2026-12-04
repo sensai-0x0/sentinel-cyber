@@ -39,8 +39,9 @@ pub use analysis::{
     QueryBody,
 };
 pub use bounded::{
-    ActivityId, ActivityIdError, BoundedString, BoundedVec, BoundsError, Labels, LabelsError,
-    ModelId, NonEmpty, NonEmptyString, SafeToken, TokenError,
+    ActivityId, ActivityIdError, BoundedString, BoundedVec, BoundsError, DnsActivityId,
+    DnsActivityIdError, Labels, LabelsError, ModelId, NonEmpty, NonEmptyString, SafeToken,
+    TokenError,
 };
 pub use bundle::{IncidentBundle, TechniqueStep};
 pub use cloudevents::{
@@ -49,8 +50,9 @@ pub use cloudevents::{
 };
 pub use entity::{Criticality, Entity, EntityType};
 pub use events::{
-    Authentication, BaseEvent, FileActivity, NetworkActivity, OcsfEvent, ProcessActivity,
-    SmbActivity, WindowsServiceActivity,
+    ApiActivity, Authentication, BaseEvent, DatastoreActivity, DnsActivity, FileActivity,
+    FileHostingActivity, HttpActivity, NetworkActivity, OcsfEvent, ProcessActivity, SmbActivity,
+    WindowsServiceActivity,
 };
 pub use findings::{DetectionFinding, IncidentFinding};
 pub use id::{

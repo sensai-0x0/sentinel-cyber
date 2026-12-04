@@ -70,11 +70,18 @@ fn example(name: &str) -> (Value, String) {
     (read_json(&path), path.display().to_string())
 }
 
-const EXAMPLES: [(&str, ObjectKind); 15] = [
+const EXAMPLES: [(&str, ObjectKind); 22] = [
     ("analysis-note.json", ObjectKind::AnalysisNote),
     ("detection-finding.json", ObjectKind::DetectionFinding),
     ("entity.json", ObjectKind::Entity),
+    ("event-api-activity.json", ObjectKind::Event),
+    ("event-authentication-entra.json", ObjectKind::Event),
     ("event-authentication.json", ObjectKind::Event),
+    ("event-datastore.json", ObjectKind::Event),
+    ("event-dns.json", ObjectKind::Event),
+    ("event-file-create.json", ObjectKind::Event),
+    ("event-file-hosting.json", ObjectKind::Event),
+    ("event-http.json", ObjectKind::Event),
     ("event-network-open.json", ObjectKind::Event),
     ("event-process-launch.json", ObjectKind::Event),
     ("event-process-open.json", ObjectKind::Event),
@@ -211,6 +218,23 @@ fn sentinel_owned_objects_reject_unknown_fields() {
             other => panic!("{other:?}"),
         };
         assert!(!parsed, "Rust accepts unknown field {name}{pointer}");
+    }
+}
+
+/// The source type is bounded on both sides (security review of plan 0007 P1, H2): 64 bytes
+/// pass, 65 fail, in the schema and in Rust.
+#[test]
+fn source_type_length_is_bounded_in_schema_and_rust() {
+    let raw = validator("RawRecord");
+    for (len, ok) in [(64, true), (65, false), (200_000, false)] {
+        let (mut v, _) = example("raw-record.json");
+        set(&mut v, "/sentinelsourcetype", json!("a".repeat(len)));
+        assert_eq!(raw.is_valid(&v), ok, "schema, {len} bytes");
+        assert_eq!(
+            serde_json::from_value::<RawRecord>(v).is_ok(),
+            ok,
+            "Rust, {len} bytes"
+        );
     }
 }
 
@@ -486,4 +510,306 @@ fn versions_match_schema() {
     let s = schema();
     assert_eq!(s["$defs"]["UdmVersion"]["const"], UDM_VERSION);
     assert_eq!(s["$defs"]["OcsfVersion"]["const"], OCSF_VERSION);
+}
+
+/// The `class_uid` constant of each `ocsf.Event` alternative in the schema.
+fn schema_event_class_uids() -> Vec<u32> {
+    let s = schema();
+    let defs = &s["$defs"];
+    let mut uids: Vec<u32> = defs["ocsf.Event"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|alt| {
+            let name = alt["$ref"].as_str().unwrap().trim_start_matches("#/$defs/");
+            let class = &defs[name]["allOf"][1]["properties"]["class_uid"]["const"];
+            u32::try_from(class.as_u64().unwrap()).unwrap()
+        })
+        .collect();
+    uids.sort_unstable();
+    uids
+}
+
+/// A class the schema knows and Rust does not (or the reverse) fails here, not in production.
+#[test]
+fn event_classes_match_schema() {
+    let mut rust = OcsfEvent::CLASS_UIDS.to_vec();
+    rust.sort_unstable();
+    assert_eq!(schema_event_class_uids(), rust);
+}
+
+#[test]
+fn every_event_class_has_an_example() {
+    let mut seen: Vec<u32> = EXAMPLES
+        .iter()
+        .filter(|(_, kind)| *kind == ObjectKind::Event)
+        .map(|(name, _)| {
+            let (v, origin) = example(name);
+            let e: OcsfEvent =
+                serde_json::from_value(v).unwrap_or_else(|e| panic!("{origin}: {e}"));
+            e.class_uid()
+        })
+        .collect();
+    seen.sort_unstable();
+    seen.dedup();
+    let mut all = OcsfEvent::CLASS_UIDS.to_vec();
+    all.sort_unstable();
+    assert_eq!(seen, all, "every OcsfEvent class needs an example");
+}
+
+/// Which side must refuse a schema-invalid mutation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rejects {
+    Both,
+    SchemaOnly,
+}
+
+/// Schema-invalid edits of the event examples for the source-normalisation classes (plan 0006):
+/// class pins, per-class `activity_id` enums (`type_uid` integrity reads them), `metadata.uid`, and
+/// the required objects and attributes.
+///
+/// [`Rejects::Both`]: Rust refuses it too (types, class pins, `activity_id`, `metadata.uid`, required
+/// attributes). [`Rejects::SchemaOnly`]: an out-of-enum value of an OCSF `*_id` attribute that
+/// integrity does not read. Rust keeps those as integers, as it does for the existing classes
+/// (`logon_type_id`, `share_type_id`), and `sentinel-eval validate` checks them against the schema.
+fn event_class_mutations() -> Vec<(&'static str, Mutation, Rejects)> {
+    let mut all = network_class_mutations();
+    all.extend(application_class_mutations());
+    all.extend(authentication_mutations());
+    all
+}
+
+/// HTTP Activity (4002) and DNS Activity (4003).
+fn network_class_mutations() -> Vec<(&'static str, Mutation, Rejects)> {
+    use Mutation::{Remove, Set};
+    use Rejects::{Both, SchemaOnly};
+    let fnd = "fnd--c22dfd65-f68c-503f-91d4-4e13bdd30c35";
+    vec![
+        // HTTP Activity (4002).
+        ("event-http.json", Set("/category_uid", json!(6)), Both),
+        ("event-http.json", Set("/activity_id", json!(41)), Both),
+        ("event-http.json", Set("/metadata/uid", json!(fnd)), Both),
+        ("event-http.json", Remove("/http_request"), Both),
+        ("event-http.json", Remove("/http_response/code"), Both),
+        (
+            "event-http.json",
+            Set("/http_response/code", json!("200")),
+            Both,
+        ),
+        (
+            "event-http.json",
+            Set("/http_request/url/port", json!(70000)),
+            Both,
+        ),
+        ("event-http.json", Set("/traffic/bytes_in", json!(-1)), Both),
+        ("event-http.json", Set("/action_id", json!(5)), SchemaOnly),
+        (
+            "event-http.json",
+            Set("/disposition_id", json!(28)),
+            SchemaOnly,
+        ),
+        ("event-http.json", Set("/status_id", json!(3)), SchemaOnly),
+        (
+            "event-http.json",
+            Set("/http_request/url/category_ids/0", json!(2)),
+            SchemaOnly,
+        ),
+        // DNS Activity (4003): activity_id is 0, 1, 2, 6 or 99.
+        ("event-dns.json", Set("/class_uid", json!(4004)), Both),
+        ("event-dns.json", Set("/activity_id", json!(3)), Both),
+        ("event-dns.json", Set("/activity_id", json!(5)), Both),
+        ("event-dns.json", Set("/activity_id", json!(7)), Both),
+        ("event-dns.json", Remove("/query"), Both),
+        ("event-dns.json", Remove("/query/hostname"), Both),
+        ("event-dns.json", Remove("/answers/0/rdata"), Both),
+        ("event-dns.json", Set("/rcode_id", json!(12)), SchemaOnly),
+        (
+            "event-dns.json",
+            Set("/query/opcode_id", json!(7)),
+            SchemaOnly,
+        ),
+    ]
+}
+
+/// API (6003), Datastore (6005) and File Hosting (6006) Activity.
+fn application_class_mutations() -> Vec<(&'static str, Mutation, Rejects)> {
+    use Mutation::{Remove, Set};
+    use Rejects::{Both, SchemaOnly};
+    vec![
+        // API Activity (6003).
+        (
+            "event-api-activity.json",
+            Set("/category_uid", json!(3)),
+            Both,
+        ),
+        (
+            "event-api-activity.json",
+            Set("/activity_id", json!(6)),
+            Both,
+        ),
+        ("event-api-activity.json", Remove("/api"), Both),
+        ("event-api-activity.json", Remove("/api/operation"), Both),
+        (
+            "event-api-activity.json",
+            Set("/api/request", json!({})),
+            Both,
+        ),
+        (
+            "event-api-activity.json",
+            Set("/api/request", json!({"uid": 7})),
+            Both,
+        ),
+        (
+            "event-datastore.json",
+            Set("/actor/session", json!({"uid": 7})),
+            Both,
+        ),
+        (
+            "event-datastore.json",
+            Set("/actor/app_name", json!(["psql"])),
+            Both,
+        ),
+        ("event-api-activity.json", Remove("/actor"), Both),
+        ("event-api-activity.json", Remove("/src_endpoint"), Both),
+        (
+            "event-api-activity.json",
+            Set("/resources", json!({"uid": "x"})),
+            Both,
+        ),
+        (
+            "event-api-activity.json",
+            Set("/resources/0/role_id", json!(5)),
+            SchemaOnly,
+        ),
+        // Datastore Activity (6005).
+        ("event-datastore.json", Set("/activity_id", json!(11)), Both),
+        ("event-datastore.json", Remove("/actor"), Both),
+        ("event-datastore.json", Remove("/src_endpoint"), Both),
+        ("event-datastore.json", Remove("/database/type_id"), Both),
+        (
+            "event-datastore.json",
+            Set("/database/type_id", json!(9)),
+            SchemaOnly,
+        ),
+        (
+            "event-datastore.json",
+            Remove("/query_info/query_string"),
+            Both,
+        ),
+        (
+            "event-datastore.json",
+            Set("/type_id", json!(4)),
+            SchemaOnly,
+        ),
+        // File Hosting Activity (6006).
+        (
+            "event-file-hosting.json",
+            Set("/activity_id", json!(18)),
+            Both,
+        ),
+        ("event-file-hosting.json", Remove("/file"), Both),
+        ("event-file-hosting.json", Remove("/file/name"), Both),
+        ("event-file-hosting.json", Remove("/actor"), Both),
+        ("event-file-hosting.json", Remove("/src_endpoint"), Both),
+    ]
+}
+
+/// Authentication (3002): the Entra ID sign-in attributes.
+fn authentication_mutations() -> Vec<(&'static str, Mutation, Rejects)> {
+    use Mutation::{Remove, Set};
+    use Rejects::{Both, SchemaOnly};
+    vec![
+        (
+            "event-authentication-entra.json",
+            Set("/activity_id", json!(8)),
+            Both,
+        ),
+        (
+            "event-authentication-entra.json",
+            Set("/is_mfa", json!("true")),
+            Both,
+        ),
+        (
+            "event-authentication-entra.json",
+            Set("/status_id", json!(3)),
+            SchemaOnly,
+        ),
+        (
+            "event-authentication-entra.json",
+            Set("/status_code", json!(50126)),
+            Both,
+        ),
+        (
+            "event-authentication-entra.json",
+            Set("/service/uid", json!(1)),
+            Both,
+        ),
+        (
+            "event-authentication-entra.json",
+            Set("/session", json!({"uid": "s-1", "is_mfa": 1})),
+            Both,
+        ),
+        (
+            "event-authentication-entra.json",
+            Set("/src_endpoint/location/country", json!(36)),
+            Both,
+        ),
+        ("event-authentication-entra.json", Remove("/user"), Both),
+    ]
+}
+
+#[test]
+fn rust_rejects_schema_invalid_mutations_of_the_new_event_classes() {
+    use Mutation::{Remove, Set};
+    let event = validator("ocsf.Event");
+    let mut problems = Vec::new();
+    for (name, mutation, rejects) in event_class_mutations() {
+        let (mut v, _) = example(name);
+        let label = match mutation {
+            Set(pointer, value) => {
+                let label = format!("{name}: set {pointer} = {value}");
+                set(&mut v, pointer, value);
+                label
+            }
+            Remove(pointer) => {
+                remove(&mut v, pointer);
+                format!("{name}: remove {pointer}")
+            }
+        };
+        if event.is_valid(&v) {
+            problems.push(format!("schema accepts {label}"));
+        }
+        if rejects == Rejects::Both && serde_json::from_value::<OcsfEvent>(v).is_ok() {
+            problems.push(format!("Rust accepts {label}"));
+        }
+    }
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
+/// The other side of the profile: what OCSF allows for the new classes, the schema and Rust
+/// accept too (DNS Traffic is 6; File Hosting runs to Access Check, 17).
+#[test]
+fn new_event_classes_accept_every_ocsf_activity() {
+    let event = validator("ocsf.Event");
+    let cases: [(&str, &[u64]); 6] = [
+        ("event-http.json", &[0, 1, 40, 99]),
+        ("event-dns.json", &[0, 1, 2, 6, 99]),
+        ("event-api-activity.json", &[0, 1, 5, 99]),
+        ("event-datastore.json", &[0, 1, 10, 99]),
+        ("event-file-hosting.json", &[0, 1, 17, 99]),
+        ("event-authentication-entra.json", &[0, 1, 2, 7, 99]),
+    ];
+    for (name, ids) in cases {
+        for &id in ids {
+            let (mut v, _) = example(name);
+            let class = v["class_uid"].as_u64().unwrap();
+            v["activity_id"] = json!(id);
+            v["type_uid"] = json!(class * 100 + id);
+            assert!(event.is_valid(&v), "schema rejects {name} activity {id}");
+            let parsed: OcsfEvent = serde_json::from_value(v.clone())
+                .unwrap_or_else(|e| panic!("Rust rejects {name} activity {id}: {e}"));
+            assert_eq!(u64::from(parsed.activity_id()), id);
+            assert_eq!(serde_json::to_value(&parsed).unwrap(), v);
+        }
+    }
 }

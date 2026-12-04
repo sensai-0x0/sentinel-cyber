@@ -1,0 +1,86 @@
+{
+  "class_uid": 1001,
+  "class_name": "File System Activity",
+  "category_uid": 1,
+  "category_name": "System Activity",
+  "activity_id": 1,
+  "activity_name": "Create",
+  "type_uid": 100101,
+  "type_name": "File System Activity: Create",
+  "time": 1795164199502,
+  "time_dt": "2026-11-20T08:43:19.502Z",
+  "severity_id": 1,
+  "severity": "Informational",
+  "metadata": {
+    "version": "1.10.0",
+    "product": {
+      "name": "Sysmon",
+      "vendor_name": "Microsoft"
+    },
+    "uid": "evt--eeb116d2-bc6e-534e-b8c7-3ee7ff8320c9",
+    "original_event_uid": "log--835e5fbb-893e-5eaf-8e1f-96f8fd0709bf",
+    "log_name": "logs-sysmon-2026.11.20",
+    "log_provider": "sysmon",
+    "labels": [
+      "origin:synthetic"
+    ],
+    "profiles": [
+      "host",
+      "datetime"
+    ],
+    "event_code": "11"
+  },
+  "observables": [
+    {
+      "name": "device.hostname",
+      "type_id": 1,
+      "type": "Hostname",
+      "value": "ws042.corp.example"
+    },
+    {
+      "name": "actor.user",
+      "type_id": 4,
+      "type": "User Name",
+      "value": "corp\\jdoe"
+    }
+  ],
+  "device": {
+    "type_id": 0,
+    "type": "Unknown",
+    "hostname": "ws042.corp.example",
+    "os": {
+      "name": "Windows",
+      "type_id": 100,
+      "type": "Windows"
+    }
+  },
+  "actor": {
+    "user": {
+      "name": "jdoe",
+      "domain": "CORP"
+    },
+    "process": {
+      "pid": 6120,
+      "name": "WINWORD.EXE",
+      "file": {
+        "name": "WINWORD.EXE",
+        "path": "C:\\Program Files\\Microsoft Office\\root\\Office16\\WINWORD.EXE",
+        "type_id": 1,
+        "type": "Regular File"
+      }
+    }
+  },
+  "file": {
+    "name": "quarterly-report.docx",
+    "path": "C:\\Users\\jdoe\\Documents\\quarterly-report.docx",
+    "type_id": 1,
+    "type": "Regular File"
+  },
+  "raw_data": "{\"@timestamp\":\"2026-11-20T08:43:19.502Z\",\"winlog\":{\"channel\":\"Microsoft-Windows-Sysmon/Operational\",\"provider_name\":\"Microsoft-Windows-Sysmon\",\"event_id\":11,\"record_id\":5131,\"computer_name\":\"ws042.corp.example\",\"event_data\":{\"UtcTime\":\"2026-11-20T08:43:19.502Z\",\"ProcessId\":6120,\"Image\":\"C:\\\\Program Files\\\\Microsoft Office\\\\root\\\\Office16\\\\WINWORD.EXE\",\"TargetFilename\":\"C:\\\\Users\\\\jdoe\\\\Documents\\\\quarterly-report.docx\",\"User\":\"CORP\\\\jdoe\"}}}",
+  "unmapped": {
+    "winlog.channel": "Microsoft-Windows-Sysmon/Operational",
+    "winlog.provider_name": "Microsoft-Windows-Sysmon",
+    "winlog.record_id": 5131,
+    "winlog.event_data.UtcTime": "2026-11-20T08:43:19.502Z"
+  }
+}

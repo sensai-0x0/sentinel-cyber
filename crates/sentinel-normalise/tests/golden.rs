@@ -190,6 +190,53 @@ fn unknown_source_types_dead_letter_as_unsupported() {
     );
 }
 
+/// Security review of plan 0007 P1, H2 (5): the source type the transport routed a record as
+/// is checked against `sentinelsourcetype` after the envelope parse and before any normaliser
+/// runs. A mismatch is malformed, and the reason names neither key.
+#[test]
+fn routed_source_type_is_checked_before_dispatch() {
+    let v = record("sysmon", 1);
+    let body = v.to_string();
+    assert!(
+        REGISTRY
+            .normalise_slice_routed(body.as_bytes(), Some("sysmon"))
+            .is_ok()
+    );
+    assert!(
+        REGISTRY
+            .normalise_slice_routed(body.as_bytes(), None)
+            .is_ok()
+    );
+    for routed in ["windows-security", "sysmon-x", ""] {
+        let e = REGISTRY
+            .normalise_slice_routed(body.as_bytes(), Some(routed))
+            .expect_err("mismatch");
+        assert!(matches!(e, NormaliseError::SourceTypeMismatch), "{e}");
+        assert_eq!(e.dead_letter_kind(), DeadLetterKind::Malformed);
+        assert_eq!(
+            e.dead_letter_reason(),
+            "malformed: routing key does not match source type"
+        );
+    }
+    // Checked before dispatch: an unregistered source type routed as itself is unsupported, but
+    // routed as another key it is malformed, without a normaliser ever looking at it.
+    let mut u = record("sysmon", 1);
+    u["sentinelsourcetype"] = json!("aws-cloudtrail");
+    u["type"] = json!("com.github.sensai-0x0.sentinel.raw.aws-cloudtrail.v2");
+    let body = u.to_string();
+    let routed_as_itself = REGISTRY
+        .normalise_slice_routed(body.as_bytes(), Some("aws-cloudtrail"))
+        .unwrap_err();
+    assert_eq!(
+        routed_as_itself.dead_letter_kind(),
+        DeadLetterKind::Unsupported
+    );
+    assert!(matches!(
+        REGISTRY.normalise_slice_routed(body.as_bytes(), Some("sysmon")),
+        Err(NormaliseError::SourceTypeMismatch)
+    ));
+}
+
 #[test]
 fn string_event_ids_are_accepted() {
     // Winlogbeat 8 sends winlog.event_id as a string; the output is identical.
@@ -201,6 +248,30 @@ fn string_event_ids_are_accepted() {
     // raw_data is verbatim, so it differs in exactly that field.
     b["raw_data"] = a["raw_data"].clone();
     assert_eq!(a, b);
+}
+
+/// All data is normalised to UTC: a source timestamp with an offset is converted, not dead-lettered.
+#[test]
+fn source_timestamps_with_an_offset_are_normalised_to_utc() {
+    let utc = normalise(&record("windows-security", 7045).to_string()).unwrap();
+    let mut v = record("windows-security", 7045);
+    let original = v["data"]["@timestamp"].as_str().unwrap().to_owned();
+    assert!(original.ends_with('Z'), "fixture is UTC");
+    // The same instant, written two hours ahead.
+    let shifted = chrono::DateTime::parse_from_rfc3339(&original)
+        .unwrap()
+        .with_timezone(&chrono::FixedOffset::east_opt(2 * 3600).unwrap())
+        .to_rfc3339();
+    v["data"]["@timestamp"] = json!(shifted);
+    let converted = normalise(&v.to_string()).unwrap();
+    assert_eq!(converted["time"], utc["time"]);
+    let time_dt = converted["time_dt"].as_str().unwrap();
+    assert!(time_dt.ends_with('Z'), "time_dt is UTC");
+    assert_eq!(
+        chrono::DateTime::parse_from_rfc3339(time_dt).unwrap(),
+        chrono::DateTime::parse_from_rfc3339(&original).unwrap()
+    );
+    assert!(schema_errors(&converted).is_empty());
 }
 
 #[test]
@@ -256,11 +327,8 @@ fn malformed_records_dead_letter_with_a_field_reason() {
         },
         {
             let mut v = record("windows-security", 7045);
-            v["data"]["@timestamp"] = json!("2026-11-20T09:34:15+01:00");
-            (
-                v,
-                "malformed: field @timestamp: not an RFC 3339 UTC timestamp ending in Z",
-            )
+            v["data"]["@timestamp"] = json!("2026-11-20T09:34:15");
+            (v, "malformed: field @timestamp: timestamp has no time zone")
         },
         {
             let mut v = record("windows-security", 5140);

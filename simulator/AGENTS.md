@@ -27,6 +27,21 @@ times and the malicious indicator from the seed. The dataset in `sentinel_event_
 secrets, including in commits that a later commit deleted them from. The seed never appears in
 `repr()`, dumps or error messages; never pass it on a command line.
 
+## Layout
+One emitter, one config, one entry point.
+
+| Path | What |
+|---|---|
+| `emitter/` | The emitter package: world, clock, generators, schedule, CloudEvents envelope |
+| `emitter/main.py` | Entry point `sentinel-emitter`: benign telemetry to NDJSON or `--broker` (scenarios not built yet) |
+| `emitter/publishers/` | NDJSON and RabbitMQ publishers |
+| `config/` | The only configuration: `generation.yaml`, `organisation.yaml`, `scenarios.yaml` |
+| `tests/` | Seed and schedule secrecy, entry point, generators, envelope schema, ID parity with `udm_ids` |
+
+Data leaving the simulator for anyone but the harness goes through
+`scripts/data/process_dataset.py` first: it drops labels and reports any record that differs from
+the CloudEvents + OCSF base (`reports/data/`).
+
 ## Rules
 `.agents/rules/simulator.md`, `python.md`, `data.md`, `security.md`.
 - One seed (secret, from `SENTINEL_SIM_SEED`) drives the world, generators and scheduler. All time

@@ -1,0 +1,28 @@
+{
+  "data": {
+    "@timestamp": "2026-12-01T09:07:00.000Z",
+    "winlog": {
+      "channel": "Linux-Sysmon/Operational",
+      "computer_name": "au-sim-lin-426.corp.example",
+      "event_data": {
+        "Image": "/usr/bin/restic",
+        "ProcessId": 30440,
+        "User": "service_0001",
+        "UtcTime": "2026-12-01T09:07:00.000Z"
+      },
+      "event_id": 5,
+      "provider_name": "Linux-Sysmon",
+      "record_id": "5cff7daa-4d9d-5d44-aff9-f504656b2f14"
+    }
+  },
+  "datacontenttype": "application/json",
+  "id": "log--6021c74c-06e0-5ece-b74b-7bcdc384af67",
+  "sentinelorigin": "synthetic",
+  "sentinelsourcetype": "sysmon",
+  "source": "/sentinel/simulator/data-model-v1-vectors/sysmon",
+  "specversion": "1.0",
+  "subject": "au-sim-lin-426.corp.example",
+  "time": "2026-12-01T09:07:00.000Z",
+  "traceparent": "00-3f43dfe161ff5fdaa7ff4e192584d49d-4c399c5931765c17-01",
+  "type": "com.github.sensai-0x0.sentinel.raw.sysmon.v2"
+}

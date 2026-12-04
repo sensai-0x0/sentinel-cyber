@@ -1,0 +1,26 @@
+[project]
+name = "sentinel-log"
+version = "0.1.0"
+description = "Sentinel's Python logger: a logging handler that writes through the shared Rust log normaliser"
+requires-python = ">=3.13"
+dependencies = []
+
+[build-system]
+# maturin builds the Rust crate in this directory (feature `python`) into sentinel_log._native.
+# Pinned exactly: build requirements are not in uv.lock, so a range would let any future release
+# run as the build backend on every sync. Bump deliberately (supply chain, rules/security.md).
+requires = ["maturin==1.16.0"]
+build-backend = "maturin"
+
+[tool.maturin]
+features = ["python"]
+python-source = "python"
+module-name = "sentinel_log._native"
+
+[tool.uv]
+# Rebuild the extension when the Rust code changes, not only when this file does.
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "Cargo.toml" },
+    { file = "src/**/*.rs" },
+]

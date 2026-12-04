@@ -1,0 +1,48 @@
+{
+  "data": {
+    "event": {
+      "exec": {
+        "args": [
+          "/usr/bin/git",
+          "clone",
+          "https://dev.corp.example/repo.git"
+        ],
+        "target": {
+          "executable": {
+            "path": "/usr/bin/git"
+          }
+        }
+      },
+      "exit": {
+        "stat": 0
+      }
+    },
+    "event_type": 9,
+    "global_seq_num": "202b9e02-0ea2-5ce3-9b1f-cc867c3d6ca0",
+    "host": {
+      "hostname": "au-sim-mac-402.corp.example",
+      "user": "user_0091"
+    },
+    "process": {
+      "audit_token": {
+        "euid": 501,
+        "pid": 23576
+      },
+      "executable": {
+        "path": "/usr/bin/git"
+      },
+      "signing_id": "git"
+    },
+    "time": "2026-12-01T09:00:00.000Z"
+  },
+  "datacontenttype": "application/json",
+  "id": "log--f3fcf103-7f41-5035-aed7-7a35f2857a86",
+  "sentinelorigin": "synthetic",
+  "sentinelsourcetype": "macos-eslogger",
+  "source": "/sentinel/simulator/data-model-v1-vectors/macos-eslogger",
+  "specversion": "1.0",
+  "subject": "au-sim-mac-402.corp.example",
+  "time": "2026-12-01T09:00:00.000Z",
+  "traceparent": "00-b3de7fa4f09e58e6833a7a0fadbbf43a-b488ee3de00252bb-01",
+  "type": "com.github.sensai-0x0.sentinel.raw.macos-eslogger.v2"
+}

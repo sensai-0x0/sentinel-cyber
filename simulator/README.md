@@ -44,3 +44,6 @@ The broker path has an opt-in integration test. Point it at a live broker and ru
 ```bash
 SENTINEL_EMITTER_AMQP_URL="amqp://user:pass@host:5672/%2f" uv run pytest -q -m integration
 ```
+
+Before passing any dataset on, run `scripts/data/process_dataset.py` (repository root) to drop
+label material and get a schema-inconsistency report.

@@ -26,20 +26,27 @@ if [[ "$scope" == all || "$scope" == rust ]]; then
 fi
 
 if [[ "$scope" == all || "$scope" == python ]]; then
-  # uv workspace at the root (members: sentinel-udm, sentinel-cti, sentinel-analysis).
+  # uv workspace at the root (members: sentinel-udm, sentinel-cti, sentinel-analysis, sentinel-obs,
+  # sentinel-log; sentinel-log is built from Rust by maturin during the sync).
   run "uv sync"      uv sync --quiet --all-packages --locked
   # Lint the workspace members only. simulator/ is a separate project (own pyproject.toml and ruff
   # config) imported ahead of its refactor; it joins these gates when it joins the workspace.
-  members=(packages/sentinel-udm threat-intel/connector analysis/agents)
-  run "ruff check"   uv run --quiet ruff check "${members[@]}"
-  run "ruff format"  uv run --quiet ruff format --check "${members[@]}"
+  members=(packages/sentinel-udm threat-intel/connector analysis/agents observability)
+  py_dirs=("${members[@]}" shared/log-normalizer/python)
+  run "ruff check"   uv run --quiet ruff check "${py_dirs[@]}"
+  run "ruff format"  uv run --quiet ruff format --check "${py_dirs[@]}"
   # mypy one member at a time: each member has tests/conftest.py, and module names would clash.
   for m in "${members[@]}"; do
     run "mypy ${m##*/}" uv run --quiet mypy --strict "$m/src" "$m/tests"
   done
+  # sentinel-log keeps its Python beside the Rust crate (python/), so its paths differ.
+  run "mypy log"     uv run --quiet mypy --strict shared/log-normalizer/python/sentinel_log shared/log-normalizer/python/tests
   run "pytest udm"      uv run --quiet --package sentinel-udm      pytest -q packages/sentinel-udm
   run "pytest cti"      uv run --quiet --package sentinel-cti      pytest -q -m "not integration" threat-intel/connector
   run "pytest analysis" uv run --quiet --package sentinel-analysis pytest -q analysis/agents
+  run "pytest obs"      uv run --quiet --package sentinel-obs      pytest -q observability
+  # The shared log normaliser through its Python binding: the same vectors the Rust tests run.
+  run "pytest log"      uv run --quiet --package sentinel-log      pytest -q shared/log-normalizer/python
   # simulator/ is its own uv project (own lockfile, ruff and mypy config), so its gates run from
   # that directory rather than through the root workspace.
   sim() { (cd simulator && uv run --quiet --locked "$@"); }
@@ -74,6 +81,26 @@ if [[ "$scope" == all || "$scope" == data ]]; then
     [[ "$before" == "$after" ]] || { diff <(echo "$before") <(echo "$after"); return 1; }
   }
   run "synthetic repro"  repro
+  # Dataset processing (redact labels, UTC, CloudEvents + OCSF base): its own tests, and the
+  # committed reference scenario passes through it with nothing rejected.
+  dataset() {
+    local tmp rc
+    tmp=$(mktemp -d)
+    uv run --quiet ruff check scripts/data \
+      && uv run --quiet ruff format --check scripts/data \
+      && uv run --quiet mypy --strict scripts/data/process_dataset.py \
+      && uv run --quiet pytest -q -p no:cacheprovider scripts/data/tests \
+      && uv run --quiet python scripts/data/process_dataset.py "$scn" --out "$tmp/out" --report-dir "$tmp" >/dev/null
+    rc=$?
+    rm -rf "${tmp:?}"
+    return $rc
+  }
+  run "dataset tools"    dataset
+  # data-model/v1 (plan 0006): every vector matches its source contract, and every mapping path,
+  # enum and caption exists in the pinned OCSF 1.10.0.
+  run "data-model vectors"  python3 -I scripts/data_model/check_vectors.py
+  run "data-model mappings" uv run --quiet --isolated --no-project --with "pyyaml==6.0.3" \
+    -- python -I scripts/data_model/check_mappings.py
 fi
 
 if ((${#failed[@]})); then

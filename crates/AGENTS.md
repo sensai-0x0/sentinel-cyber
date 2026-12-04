@@ -19,6 +19,7 @@ deterministic, fast and exhaustively tested; the agents reason on its output.
 | `sentinel-ingest` | OpenSearch reader |
 | `sentinel-bus` | RabbitMQ topology and publishing (`lapin`) |
 | `sentinel-eval` | Harness: `validate` data, `score` predictions against ground truth |
+| `sentinel-fingerprint` | Stage S0. Today: the `KnownThreat` enum (`schemas/threats/known-threats.v1.json`) with one stub matcher per threat over normalised OCSF events; the JSON fingerprint engine replaces the stubs in plan 0007 P2 |
 
 ## Rules
 Read `.agents/rules/rust.md`, `performance.md` (hot path, ADR 0008), `security.md`, and `wire-contract.md` + `data.md` when touching model

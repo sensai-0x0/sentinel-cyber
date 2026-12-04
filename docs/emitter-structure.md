@@ -7,6 +7,11 @@ onto the Docker network, where RabbitMQ delivers the events to the Rust normalis
 
 ## Directory structure (as specified)
 
+> **Target layout, not the current code.** The code lives in `simulator/emitter/` (not `app/`):
+> `config.py`, `world/`, `generators/`, `clock/`, `schedule.py`, `envelope.py`, `ids.py`, `rng.py` and
+> `main.py` (commands `check` and `emit`; `emit` is not built). The `scenarios/`, `ground_truth/` and
+> `publishers/` parts below are not built yet. `simulator/README.md` describes what exists.
+
 ```
 simulator/
 ├── app/

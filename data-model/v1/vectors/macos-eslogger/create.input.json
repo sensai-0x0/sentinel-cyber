@@ -1,0 +1,40 @@
+{
+  "data": {
+    "event": {
+      "create": {
+        "destination": {
+          "existing_file": {
+            "path": "/Users/user_0091/Documents/design-notes.md"
+          }
+        }
+      }
+    },
+    "event_type": 13,
+    "global_seq_num": "753abaf6-440c-5fb2-a6fa-cd99b9774984",
+    "host": {
+      "hostname": "au-sim-mac-402.corp.example",
+      "user": "user_0091"
+    },
+    "process": {
+      "audit_token": {
+        "euid": 501,
+        "pid": 23576
+      },
+      "executable": {
+        "path": "/usr/bin/git"
+      },
+      "signing_id": "git"
+    },
+    "time": "2026-12-01T09:01:00.000Z"
+  },
+  "datacontenttype": "application/json",
+  "id": "log--63b78e99-ae53-504a-8d96-2b498d20bc38",
+  "sentinelorigin": "synthetic",
+  "sentinelsourcetype": "macos-eslogger",
+  "source": "/sentinel/simulator/data-model-v1-vectors/macos-eslogger",
+  "specversion": "1.0",
+  "subject": "au-sim-mac-402.corp.example",
+  "time": "2026-12-01T09:01:00.000Z",
+  "traceparent": "00-04f03e39669056bb8a78b2e49243ba71-e0ab225cc5a4547b-01",
+  "type": "com.github.sensai-0x0.sentinel.raw.macos-eslogger.v2"
+}

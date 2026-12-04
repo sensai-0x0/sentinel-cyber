@@ -28,6 +28,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "1.10.0"
 SCHEMA = ROOT / "schemas/udm/v2/udm.schema.json"
+THREATS = ROOT / "schemas/threats/known-threats.v1.json"
 EXTENSIONS = ["windows"]  # the OCSF extensions the canonical model uses (ADR 0006)
 DEFAULT_PATHS = [ROOT / "schemas/udm/v2/examples", ROOT / "siem/incoming/synthetic"]
 
@@ -40,6 +41,11 @@ CLASS_DEFS = {
     "ocsf.NetworkActivity": "network_activity",
     "ocsf.SmbActivity": "smb_activity",
     "ocsf.WindowsServiceActivity": "windows_service_activity",
+    "ocsf.HttpActivity": "http_activity",
+    "ocsf.DnsActivity": "dns_activity",
+    "ocsf.ApiActivity": "api_activity",
+    "ocsf.DatastoreActivity": "datastore_activity",
+    "ocsf.FileHostingActivity": "file_hosting",
     "ocsf.DetectionFinding": "detection_finding",
     "ocsf.IncidentFinding": "incident_finding",
 }
@@ -65,6 +71,22 @@ OBJECT_DEFS = {
     "ocsf.FindingInfo": "finding_info",
     "ocsf.Osint": "osint",
     "ocsf.WinService": "win_service",
+    "ocsf.Session": "session",
+    "ocsf.Location": "location",
+    "ocsf.Service": "service",
+    "ocsf.Url": "url",
+    "ocsf.HttpRequest": "http_request",
+    "ocsf.HttpResponse": "http_response",
+    "ocsf.NetworkTraffic": "network_traffic",
+    "ocsf.DnsQuery": "dns_query",
+    "ocsf.DnsAnswer": "dns_answer",
+    "ocsf.Request": "request",
+    "ocsf.Response": "response",
+    "ocsf.Api": "api",
+    "ocsf.ResourceDetails": "resource_details",
+    "ocsf.Database": "database",
+    "ocsf.Table": "table",
+    "ocsf.QueryInfo": "query_info",
 }
 
 
@@ -208,7 +230,7 @@ def check_schema(ocsf: Ocsf, schema: dict[str, Any]) -> list[str]:
                     problems.append(f"schema {def_name}.{prop}: not an attribute of OCSF {target}")
                     continue
                 allowed = None if prop in GENERATED else _enum(attrs[prop])
-                listed = spec.get("enum")
+                listed = spec.get("enum", spec.get("items", {}).get("enum"))  # or *_ids items
                 if allowed is not None and isinstance(listed, list):
                     extra = sorted(set(listed) - allowed)
                     if extra:
@@ -263,8 +285,10 @@ def check_value(
             or (k == "type_id" and where.endswith("]") and ".observables[" in where)
             else _enum(a)
         )
-        if allowed is not None and isinstance(v, int) and v not in allowed:
-            problems.append(f"{path}: {v} not in OCSF enum {sorted(allowed)}")
+        values = v if isinstance(v, list) else [v]  # *_ids attributes are arrays of enum values
+        for x in values if allowed is not None else []:
+            if isinstance(x, int) and x not in allowed:
+                problems.append(f"{path}: {x} not in OCSF enum {sorted(allowed)}")
         t = a.get("type", "")
         if t in ocsf.raw_objects and t != "object":
             items = v if isinstance(v, list) else [v]
@@ -272,6 +296,25 @@ def check_value(
                 if isinstance(item, dict):
                     sub = f"{path}[{i}]" if isinstance(v, list) else path
                     problems += check_value(ocsf, ocsf.obj(t), item, sub, obs_ids)
+    return problems
+
+
+def check_threats(ocsf: Ocsf, by_uid: dict[int, str], catalogue: dict[str, Any]) -> list[str]:
+    """Every known threat names an OCSF class that exists and activities that class defines."""
+    problems: list[str] = []
+    if catalogue.get("ocsf_version") != VERSION:
+        problems.append(f"threats: ocsf_version {catalogue.get('ocsf_version')} != {VERSION}")
+    for threat in catalogue.get("threats", []):
+        where = f"threats {threat.get('id')}"
+        uid = threat.get("ocsf", {}).get("class_uid")
+        name = by_uid.get(uid) if isinstance(uid, int) else None
+        if name is None:
+            problems.append(f"{where}: class_uid {uid} is not an OCSF {VERSION} class")
+            continue
+        allowed = _enum(ocsf._attrs("event", name).get("activity_id", {})) or set()
+        for activity in threat["ocsf"].get("activity_ids", []):
+            if activity not in allowed:
+                problems.append(f"{where}: activity_id {activity} not defined for {name}")
     return problems
 
 
@@ -356,6 +399,7 @@ def main() -> int:
     ocsf = Ocsf(a.ocsf)
     problems = check_schema(ocsf, _read(SCHEMA))
     by_uid, obs_ids = ocsf.class_by_uid(), ocsf.observable_type_ids()
+    problems += check_threats(ocsf, by_uid, _read(THREATS))
     checked = 0
     for f in iter_files(a.paths or DEFAULT_PATHS):
         for where, obj in load(f):
@@ -365,7 +409,8 @@ def main() -> int:
     for p in problems:
         print(p)
     print(
-        f"{'DRIFT' if problems else 'OK'}: {len(problems)} problem(s); schema + {checked} OCSF object(s) "
+        f"{'DRIFT' if problems else 'OK'}: {len(problems)} problem(s); schema, threat catalogue + "
+        f"{checked} OCSF object(s) "
         f"checked against OCSF {VERSION}"
     )
     return 1 if problems else 0

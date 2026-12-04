@@ -1,0 +1,154 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sentinel-cyber/data-model/v1/sources/macos-eslogger.schema.json",
+  "title": "macos-eslogger: macOS Endpoint Security message, eslogger JSON",
+  "description": "Input contract for the CloudEvent `data` of `sentinelsourcetype` `macos-eslogger`: one Endpoint Security message as `eslogger` writes it (`time`, `event_type`, `event`, `process`, ...). Record kinds are told apart by the single key of `event`: `exec`, `create` and `exit` are mapped (mappings/macos-eslogger.yaml); any other key is Unsupported, decided before any other field is read. `event` with no key or more than one key is Malformed. The numeric `event_type` is not the discriminator: it is kept as metadata.event_code. Unknown fields are allowed everywhere and go to `unmapped`. Simulator notes: `event_type` is 9 for exec and 13 for create, but 32 for exit, which does not look like ES_EVENT_TYPE_NOTIFY_EXIT in the Endpoint Security headers (to be verified against the SDK; the key of `event` decides the kind, so the number does not matter here). `global_seq_num` is a UUID string where eslogger writes an unsigned integer. `host` (hostname and user) is added by the collector; eslogger itself does not write it. The exec target carries only `executable.path`, and `process` only `audit_token.pid`, `audit_token.euid`, `executable.path` and `signing_id`. `create` uses `destination.existing_file` only.",
+  "type": "object",
+  "required": ["event"],
+  "properties": {
+    "event": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 1,
+      "description": "Exactly one key, naming the event: the discriminator."
+    }
+  },
+  "additionalProperties": true,
+  "allOf": [
+    {
+      "if": {"$ref": "#/$defs/is_exec"},
+      "then": {
+        "allOf": [{"$ref": "#/$defs/record"}, {"properties": {"event": {"properties": {"exec": {"$ref": "#/$defs/exec"}}}}}]
+      }
+    },
+    {
+      "if": {"$ref": "#/$defs/is_create"},
+      "then": {
+        "allOf": [{"$ref": "#/$defs/record"}, {"properties": {"event": {"properties": {"create": {"$ref": "#/$defs/create"}}}}}]
+      }
+    },
+    {
+      "if": {"$ref": "#/$defs/is_exit"},
+      "then": {
+        "allOf": [{"$ref": "#/$defs/record"}, {"properties": {"event": {"properties": {"exit": {"$ref": "#/$defs/exit"}}}}}]
+      }
+    }
+  ],
+  "$defs": {
+    "is_exec": {"type": "object", "required": ["event"], "properties": {"event": {"type": "object", "required": ["exec"]}}},
+    "is_create": {"type": "object", "required": ["event"], "properties": {"event": {"type": "object", "required": ["create"]}}},
+    "is_exit": {"type": "object", "required": ["event"], "properties": {"event": {"type": "object", "required": ["exit"]}}},
+    "timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,9})?Z$",
+      "description": "RFC 3339 UTC with a Z suffix and at most 9 fraction digits (eslogger writes nanoseconds)."
+    },
+    "path": {"type": "string", "description": "An absolute POSIX path."},
+    "file": {
+      "type": "object",
+      "required": ["path"],
+      "properties": {"path": {"$ref": "#/$defs/path"}},
+      "additionalProperties": true
+    },
+    "record": {
+      "description": "What every mapped message needs. Read only after the key of `event` selected a mapped kind.",
+      "type": "object",
+      "required": ["time", "process", "host"],
+      "properties": {
+        "time": {"$ref": "#/$defs/timestamp"},
+        "event_type": {"type": "integer", "minimum": 0, "description": "Endpoint Security es_event_type_t: metadata.event_code."},
+        "global_seq_num": {"type": ["integer", "string"], "description": "Kept in unmapped."},
+        "seq_num": {"type": ["integer", "string"]},
+        "version": {"type": "integer"},
+        "process": {
+          "type": "object",
+          "required": ["audit_token", "executable"],
+          "properties": {
+            "audit_token": {
+              "type": "object",
+              "required": ["pid"],
+              "properties": {
+                "pid": {"type": "integer", "minimum": 0},
+                "euid": {"type": ["integer", "null"], "minimum": 0},
+                "ruid": {"type": ["integer", "null"], "minimum": 0}
+              },
+              "additionalProperties": true
+            },
+            "executable": {"$ref": "#/$defs/file"},
+            "signing_id": {"type": ["string", "null"]},
+            "team_id": {"type": ["string", "null"]},
+            "ppid": {"type": ["integer", "null"]}
+          },
+          "additionalProperties": true
+        },
+        "host": {
+          "type": "object",
+          "required": ["hostname"],
+          "description": "Added by the collector, not by eslogger.",
+          "properties": {
+            "hostname": {"type": "string", "description": "FQDN of the Mac: device.hostname."},
+            "user": {"type": ["string", "null"], "description": "Short name of the logged-in user: actor.user.name."}
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "exec": {
+      "description": "ES_EVENT_TYPE_NOTIFY_EXEC: `process` is the process before exec; `target` is the new image.",
+      "type": "object",
+      "required": ["target", "args"],
+      "properties": {
+        "target": {
+          "type": "object",
+          "required": ["executable"],
+          "properties": {
+            "executable": {"$ref": "#/$defs/file"},
+            "audit_token": {"type": "object", "properties": {"pid": {"type": "integer", "minimum": 0}}, "additionalProperties": true}
+          },
+          "additionalProperties": true
+        },
+        "args": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "argv, including argv[0]: process.cmd_line is the args joined by single spaces."
+        }
+      },
+      "additionalProperties": true
+    },
+    "create": {
+      "description": "ES_EVENT_TYPE_NOTIFY_CREATE: a file was created. `destination` holds `existing_file` or `new_path` (`dir.path` and `filename`).",
+      "type": "object",
+      "required": ["destination"],
+      "properties": {
+        "destination_type": {"type": "integer"},
+        "destination": {
+          "type": "object",
+          "anyOf": [
+            {"required": ["existing_file"], "properties": {"existing_file": {"$ref": "#/$defs/file"}}},
+            {
+              "required": ["new_path"],
+              "properties": {
+                "new_path": {
+                  "type": "object",
+                  "required": ["dir", "filename"],
+                  "properties": {"dir": {"$ref": "#/$defs/file"}, "filename": {"type": "string"}},
+                  "additionalProperties": true
+                }
+              }
+            }
+          ],
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "exit": {
+      "description": "ES_EVENT_TYPE_NOTIFY_EXIT: the process exited. `stat` is a wait(2) status.",
+      "type": "object",
+      "required": ["stat"],
+      "properties": {"stat": {"type": "integer"}},
+      "additionalProperties": true
+    }
+  }
+}
