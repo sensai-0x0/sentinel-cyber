@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from sentinel_obs import SCHEMA_VERSION, ObservabilityError, Store
+from sentinel_obs import SCHEMA_VERSION, ObservabilityError, PrincipalKind, Store
 
 Bare = Callable[[Path], sqlite3.Connection]
 
@@ -241,3 +241,42 @@ def test_many_stores_opening_new_files_at_once_all_succeed(tmp_path: Path) -> No
 def test_the_schema_file_sets_the_version_the_code_expects() -> None:
     schema = files("sentinel_obs").joinpath("schema.sql").read_text(encoding="utf-8")
     assert f"PRAGMA user_version = {SCHEMA_VERSION};" in schema
+
+
+# --- re-review L-1: rows that break the rules ----------------------------------------------------
+def _plant_bad_event(raw: sqlite3.Connection, subject_id: str) -> None:
+    """What a writer that drops a trigger and ignores CHECKs can leave behind."""
+    (trigger,) = raw.execute("SELECT sql FROM sqlite_schema WHERE name = 'event_insert'").fetchone()
+    raw.execute("DROP TRIGGER event_insert")
+    raw.execute("PRAGMA ignore_check_constraints = ON")
+    raw.execute(
+        "INSERT INTO event (event_uuid, org_uuid, actor_uuid, type, subject_type, subject_id, at) "
+        "SELECT '1b1b1b1b-1b1b-4b1b-8b1b-1b1b1b1b1b1b', org_uuid, principal_uuid, "
+        "'service.seen', 'service', ?, 0 FROM principal WHERE kind = 'service' LIMIT 1",
+        (subject_id,),
+    )
+    raw.execute("PRAGMA ignore_check_constraints = OFF")
+    raw.execute(trigger)
+
+
+def test_a_file_whose_rows_break_a_check_is_refused(db_path: Path, bare: Bare) -> None:
+    with Store.open(db_path) as store:
+        org = store.org("corp")
+        store.user(org, "sentineld", kind=PrincipalKind.SERVICE)
+    _plant_bad_event(bare(db_path), "/etc/passwd")
+    with pytest.raises(ObservabilityError, match="integrity check") as error:
+        Store.open(db_path)
+    assert "/etc/passwd" not in str(error.value)
+
+
+def test_events_skips_and_counts_a_row_it_cannot_read(
+    db_path: Path, bare: Bare, caplog: pytest.LogCaptureFixture
+) -> None:
+    with Store.open(db_path) as store:
+        org = store.org("corp")
+        svc = store.user(org, "sentineld", kind=PrincipalKind.SERVICE)
+        good = store.record("service.started", org=org, actor=svc, at=1)
+        _plant_bad_event(bare(db_path), "/etc/passwd")  # written by another process after open
+        assert [row.event_uuid for row in store.events(org)] == [good]
+        assert store.unreadable_events == 1
+    assert "/etc/passwd" not in caplog.text

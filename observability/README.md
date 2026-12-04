@@ -107,6 +107,14 @@ with Store.open("observability/data/sentinel.sqlite3") as store:
   the tables `sqlite_stat1` to `sqlite_stat4` that `ANALYZE` writes are ignored; any other object,
   whatever its name, is compared. A forged, stale or foreign file, or an unknown version, is
   refused.
+- An existing file must pass `PRAGMA quick_check`, which re-checks every row against the CHECK,
+  NOT NULL and type rules; a file that fails is refused. **Rules that only triggers enforce are
+  not re-checked on open**: immutability, final transactions, rising versions, organisation
+  boundaries and the members of `detail`. A writer that drops a trigger, writes, and recreates it
+  can leave rows that break them.
+- `events()` skips a row it cannot read (one another writer left after this store opened),
+  instead of failing the whole read, logs the number skipped (never a value), and adds it to
+  `Store.unreadable_events`.
 
 ## Status
 Built: the schema (version 2) and the Python writer and reader, with tests. Not built: a Rust

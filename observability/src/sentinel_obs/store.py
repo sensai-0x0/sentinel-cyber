@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import errno
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -44,6 +45,8 @@ MAX_INT = 2**53 - 1
 # UUIDv5 namespace for every identifier this store derives. Fixed forever: changing it renames
 # every principal, transaction and event.
 NAMESPACE = uuid.UUID("01504bfc-1fd4-4569-8b8a-332f46dfc87e")
+
+_log = logging.getLogger(__name__)
 
 # An identity (an org, user or service name) or a transaction key: a short token, no spaces. Not
 # content: it names who acted or what work it was. Stored for principals; hashed for keys.
@@ -358,12 +361,33 @@ class _PrivateFile:
             self._dir_fd = -1
 
 
+def _event_row(r: tuple[object, ...]) -> EventRow:
+    event_uuid, event_type, actor_uuid, txn_uuid, subject_type, subject_id, at, detail = r
+    if not isinstance(detail, str) or type(at) is not int:
+        raise ObservabilityError("unreadable event row")
+    values = json.loads(detail)
+    if not isinstance(values, dict):
+        raise ObservabilityError("unreadable event row")
+    return EventRow(
+        event_uuid=str(event_uuid),
+        type=str(event_type),
+        actor_uuid=str(actor_uuid),
+        txn_uuid=None if txn_uuid is None else str(txn_uuid),
+        subject=None
+        if subject_type is None
+        else Subject(SubjectType(str(subject_type)), str(subject_id)),
+        at=at,
+        detail=values,
+    )
+
+
 class Store:
     """One connection to the store. Not thread-safe: give each thread or process its own."""
 
     def __init__(self, connection: sqlite3.Connection, *, now_ms: Callable[[], int]) -> None:
         self._db = connection
         self._now = now_ms
+        self._unreadable_events = 0
 
     # --- lifecycle -------------------------------------------------------------------------
     @classmethod
@@ -445,6 +469,14 @@ class Store:
                 raise ObservabilityError(
                     "the store schema does not match schema.sql; refusing a forged or stale file"
                 )
+            if version != 0:
+                # An existing file: its rows must still meet every CHECK, NOT NULL and type. The
+                # rules only triggers enforce (immutability, detail members) are not re-checked.
+                (verdict,) = self._db.execute("PRAGMA quick_check(1)").fetchone()
+                if verdict != "ok":
+                    raise ObservabilityError(
+                        "the store file fails its integrity check; refusing it"
+                    )
 
     @contextmanager
     def _atomic(self) -> Iterator[None]:
@@ -689,19 +721,23 @@ class Store:
         if txn is not None:
             sql += " AND txn_uuid = ?"
             params.append(txn)
-        rows = self._db.execute(f"{sql} ORDER BY at, event_uuid", params).fetchall()
-        return [
-            EventRow(
-                event_uuid=r[0],
-                type=r[1],
-                actor_uuid=r[2],
-                txn_uuid=r[3],
-                subject=Subject(SubjectType(r[4]), r[5]) if r[4] is not None else None,
-                at=r[6],
-                detail=json.loads(r[7]),
-            )
-            for r in rows
-        ]
+        events: list[EventRow] = []
+        skipped = 0
+        for r in self._db.execute(f"{sql} ORDER BY at, event_uuid", params):
+            try:
+                events.append(_event_row(r))
+            except (ValueError, TypeError):  # ObservabilityError and JSONDecodeError included
+                skipped += 1  # written by a writer that broke the rules after this store opened
+        if skipped:
+            self._unreadable_events += skipped
+            _log.warning("skipped unreadable event rows", extra={"skipped": skipped})
+        return events
+
+    @property
+    def unreadable_events(self) -> int:
+        """How many event rows `events()` has skipped since this store opened, because they do not
+        meet the forms the store writes (only a writer that broke the rules can leave one)."""
+        return self._unreadable_events
 
     def txn_status(self, org: str, txn: str) -> TxnStatus | None:
         """The status of a transaction of `org`; None if `org` has no such transaction."""
