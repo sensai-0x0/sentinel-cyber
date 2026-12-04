@@ -733,3 +733,63 @@ def test_distinct_findings_are_capped_with_an_overflow_row(monkeypatch: pytest.M
     text = pd.render(report, now=NOW, out_dir=None, strict=False)
     assert "`findings-overflow`" in text and "| 7 |" in text
     assert "redactions-overflow" in text
+
+
+# --- L2: the scenario catalogue fails closed ---------------------------------------------------
+def test_missing_catalogue_fails_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pd, "SCENARIO_CATALOGUE", tmp_path / "missing.yaml")
+    data = _write(tmp_path / "in" / "data.ndjson", [RAW])
+    reports = tmp_path / "reports"
+    assert pd.main([str(data), "--report-dir", str(reports)], now=NOW) == 2
+    assert not reports.exists()
+
+
+def test_missing_catalogue_is_allowed_only_explicitly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pd, "SCENARIO_CATALOGUE", tmp_path / "missing.yaml")
+    data = _write(tmp_path / "in" / "data.ndjson", [RAW])
+    argv = [str(data), "--report-dir", str(tmp_path / "reports"), "--allow-missing-catalogue"]
+    assert pd.main(argv, now=NOW) == 0
+    assert "| Scenario names checked | no (catalogue not read) |" in _report_of(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "scenarios: [unclosed\n",
+        "other: 1\n",
+        "scenarios:\n  - { days: [0, 6] }\n",
+        "scenarios:\n  - { name: Not A Name }\n",
+    ],
+)
+@pytest.mark.parametrize("parser", ["yaml", "strict"])
+def test_unreadable_catalogue_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str, parser: str
+) -> None:
+    if parser == "strict":
+        monkeypatch.setattr(pd, "_yaml", None)
+    catalogue = tmp_path / "scenarios.yaml"
+    catalogue.write_text(text, encoding="utf-8")
+    data = _write(tmp_path / "in" / "data.ndjson", [RAW])
+    argv = [str(data), "--report-dir", str(tmp_path / "r"), "--scenario-catalogue", str(catalogue)]
+    assert pd.main(argv, now=NOW) == 2
+
+
+@pytest.mark.parametrize("parser", ["yaml", "strict"])
+def test_catalogue_names_are_read_in_any_yaml_form(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, parser: str
+) -> None:
+    if parser == "strict":
+        monkeypatch.setattr(pd, "_yaml", None)
+    catalogue = tmp_path / "scenarios.yaml"
+    catalogue.write_text(
+        "# public catalogue\n"
+        "scenarios:\n"
+        '  - { name: "t09-quoted-name", days: [0, 6] }\n'
+        "  - name: t10-block-style  # a comment\n"
+        "    days: [0, 6]\n",
+        encoding="utf-8",
+    )
+    assert pd.catalogue_names(catalogue) == ("t09-quoted-name", "t10-block-style")
+    assert len(pd.catalogue_names(pd.SCENARIO_CATALOGUE)) == 9

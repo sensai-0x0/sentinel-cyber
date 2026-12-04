@@ -43,6 +43,7 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import importlib
 import json
 import os
 import re
@@ -57,6 +58,11 @@ from pathlib import Path
 from typing import Any
 
 from jsonschema import Draft202012Validator
+
+try:  # PyYAML is optional: without it the catalogue is read by a strict line parser.
+    _yaml: Any = importlib.import_module("yaml")
+except ImportError:  # pragma: no cover - depends on the environment
+    _yaml = None
 
 # `format` is an annotation unless a checker asserts it: without one `2026-02-30T00:00:00Z` passes
 # the Timestamp pattern. `date-time` is checked through rfc3339-validator (a jsonschema extra).
@@ -227,6 +233,12 @@ UTC_Z = re.compile(
 )
 DATETIME_LIKE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}", re.ASCII)
 SAFE_SEGMENT = re.compile(r"^[A-Za-z0-9_@$.-]{1,64}$", re.ASCII)
+CATALOGUE_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{3,}$", re.ASCII)
+CATALOGUE_ITEM = re.compile(
+    r"^\s*-\s*(?:\{\s*)?name:\s*(?P<quote>[\"']?)(?P<name>[a-z0-9][a-z0-9-]{3,})(?P=quote)"
+    r"\s*(?:[,}].*)?$",
+    re.ASCII,
+)
 SAFE_NAME = re.compile(r"^[A-Za-z0-9_@+=,.-]{1,128}$", re.ASCII)  # one part of an input name
 # Nesting deeper than this is not telemetry; it is rejected before any recursive walk.
 MAX_DEPTH = 128
@@ -234,6 +246,10 @@ MAX_DEPTH = 128
 
 class UsageError(Exception):
     """Bad arguments or an input this tool must not read."""
+
+
+class CatalogueError(Exception):
+    """The scenario catalogue cannot be used; the message says why and never quotes it."""
 
 
 class RecordError(Exception):
@@ -288,6 +304,7 @@ class Report:
     schemas_missing: Counter[str] = field(default_factory=Counter)  # names: never printed
     # Beyond MAX_FINDINGS distinct rows, occurrences are counted here (one overflow row each).
     findings_overflow: int = 0
+    catalogue_names: int | None = None  # scenario names checked, or None: catalogue not read
     redactions_overflow: int = 0
 
     def add(self, finding: Finding, where: str) -> None:
@@ -443,11 +460,62 @@ def contract_keys(source_dir: Path) -> frozenset[str]:
     return frozenset(canon(key) for key in keys)
 
 
-def catalogue_names(path: Path = SCENARIO_CATALOGUE) -> tuple[str, ...]:
-    """Scenario names from the public catalogue. A name inside telemetry is a label leak."""
-    if not path.is_file():
-        return ()
-    return tuple(re.findall(r"name:\s*([a-z0-9][a-z0-9-]{3,})", path.read_text(encoding="utf-8")))
+def catalogue_names(path: Path) -> tuple[str, ...]:
+    """Scenario names from the public catalogue. A name inside telemetry is a label leak.
+
+    Raises CatalogueError if the catalogue cannot be read, does not parse, or lists no valid
+    name: without the names, label values would pass unseen (fail closed, L2). Parsed with
+    `yaml.safe_load` when PyYAML is installed, else with a strict line parser that refuses any
+    `scenarios` entry it cannot read.
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        raise CatalogueError("cannot be read") from None
+    names = _catalogue_yaml(text) if _yaml is not None else _catalogue_strict(text)
+    if not names:
+        raise CatalogueError("lists no scenario names")
+    return names
+
+
+def _catalogue_yaml(text: str) -> tuple[str, ...]:
+    try:
+        document = _yaml.safe_load(text)
+    except _yaml.YAMLError:
+        raise CatalogueError("is not valid YAML") from None
+    items = document.get("scenarios") if isinstance(document, dict) else None
+    if not isinstance(items, list):
+        raise CatalogueError("has no `scenarios` list")
+    names: list[str] = []
+    for item in items:
+        name = item.get("name") if isinstance(item, dict) else None
+        if not isinstance(name, str) or not CATALOGUE_NAME.match(name):
+            raise CatalogueError("has a scenario without a valid name")
+        names.append(name)
+    return tuple(names)
+
+
+def _catalogue_strict(text: str) -> tuple[str, ...]:
+    """The catalogue's own shape only: a top-level `scenarios:` list of `- { name: ... }` or
+    `- name: ...` items. Any list item it cannot read is an error, never a skip."""
+    names: list[str] = []
+    seen = in_list = False
+    for line in text.splitlines():
+        content = line.split("#", 1)[0].rstrip()
+        if not content:
+            continue
+        if not content[0].isspace() and not content.startswith("-"):
+            in_list = content == "scenarios:"
+            seen = seen or in_list
+            continue
+        if in_list and content.lstrip().startswith("-"):
+            match = CATALOGUE_ITEM.match(content)
+            if match is None:
+                raise CatalogueError("has a scenario entry the strict parser cannot read")
+            names.append(match["name"])
+    if not seen:
+        raise CatalogueError("has no `scenarios` list")
+    return tuple(names)
 
 
 def to_utc(text: str) -> tuple[str | None, str]:
@@ -1103,6 +1171,12 @@ def render(report: Report, *, now: datetime, out_dir: Path | None, strict: bool)
         f"| Ground-truth documents dropped | {report.dropped_ground_truth} |",
         f"| Label redactions | {report.redaction_count - report.dropped_ground_truth} |",
         f"| Data checked strictly | {'yes' if strict else 'no'} |",
+        "| Scenario names checked | "
+        + (
+            "no (catalogue not read) |"
+            if report.catalogue_names is None
+            else f"yes ({report.catalogue_names}) |"
+        ),
         "",
         "Records by kind: "
         + (", ".join(f"{k} {n}" for k, n in sorted(report.by_kind.items())) or "none"),
@@ -1188,13 +1262,35 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
     parser.add_argument("--report-dir", type=Path, default=DEFAULT_REPORT_DIR)
     parser.add_argument("--source-schemas", type=Path, default=SOURCE_SCHEMAS)
     parser.add_argument(
+        "--scenario-catalogue",
+        type=Path,
+        default=SCENARIO_CATALOGUE,
+        help="public scenario catalogue whose names are label values",
+    )
+    parser.add_argument(
+        "--allow-missing-catalogue",
+        action="store_true",
+        help="run without scenario names if the catalogue cannot be read (default: exit 2)",
+    )
+    parser.add_argument(
         "--strict", action="store_true", help="reject records whose data breaks the source contract"
     )
     args = parser.parse_args(argv)
     now = now or datetime.now(UTC)
+    try:
+        names: tuple[str, ...] | None = catalogue_names(args.scenario_catalogue)
+    except CatalogueError as error:
+        if not args.allow_missing_catalogue:
+            sys.stderr.write(
+                f"error: the scenario catalogue {error}; scenario names could not be checked "
+                "(pass --allow-missing-catalogue to run without them)\n"
+            )
+            return 2
+        sys.stderr.write(f"warning: the scenario catalogue {error}; names are not checked\n")
+        names = None
     canonical = json.loads(CANONICAL.read_text(encoding="utf-8"))
     redactor = Redactor(
-        catalogue_names(),
+        names or (),
         contract_keys(args.source_schemas),
         known_keys(canonical, args.source_schemas),
     )
@@ -1215,6 +1311,7 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
         redactor=redactor,
         strict=args.strict,
     )
+    report.catalogue_names = None if names is None else len(names)
     args.report_dir.mkdir(parents=True, exist_ok=True)
     report_path = (
         args.report_dir / f"schema-inconsistency-{now.astimezone(UTC):%Y-%m-%dT%H%M%SZ}.md"
