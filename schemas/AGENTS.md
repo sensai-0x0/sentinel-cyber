@@ -16,7 +16,8 @@ envelopes, ATT&CK v20.1, JSON Schema 2020-12.
 
 ## Other catalogues here
 - `log/v1/log-record.schema.json`: the one log line every service writes (`shared/log-normalizer`).
-- `threats/known-threats.v1.json`: the known-threat catalogue. The Rust enum
+- `threats/known-threats.v1.json`: the known-threat catalogue, shaped by `known-threats.v1.schema.json`
+  (closed; no stub may set a Critical floor). `scripts/check_ocsf_profile.py` checks its OCSF ids. The Rust enum
   `sentinel_fingerprint::KnownThreat` and the Python enum `sentinel_udm.threats.KnownThreat` are
   tested against it entry by entry; change all three together. Check every ATT&CK id with
   `/attack-lookup` and every OCSF class and activity against the pinned OCSF 1.10.0.

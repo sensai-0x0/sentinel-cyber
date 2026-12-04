@@ -112,6 +112,9 @@ fn the_enum_equals_the_catalogue_in_order() {
 
 #[test]
 fn the_rust_normaliser_flag_matches_the_registry() {
+    // `Registry::supports` is keyed by a numeric Windows event id. A source whose code is a word
+    // (`GET`, `New-InboxRule`, `COPY`, `create`) therefore reads as unsupported. When a normaliser
+    // for such a source lands, this test fails on purpose: extend it to that source's key then.
     let registry = Registry::with_defaults();
     for threat in KnownThreat::ALL {
         let info = threat.info();

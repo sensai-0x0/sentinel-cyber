@@ -14,7 +14,9 @@
 use sentinel_core::udm::ocsf::Process;
 use sentinel_core::udm::{Authentication, EventId, HttpActivity, OcsfEvent, ProcessActivity};
 
-use crate::text::{basename, contains_ci, ends_with_ci, eq_ci};
+use crate::text::{
+    basename, contains_ci, contains_folded, ends_with_ci, eq_ci, fold_path, fold_words,
+};
 
 /// A known threat Sentinel has a detection (today, a stub) for.
 ///
@@ -40,13 +42,13 @@ pub enum KnownThreat {
     ToolDownload,
     /// T1567.002: upload to file sharing or personal storage (proxy).
     UploadToFileSharing,
-    /// T1114.003: mailbox inbox rule created or changed (M365).
+    /// T1114.003, T1564.008: mailbox inbox rule created or changed (M365).
     InboxRuleChange,
     /// T1098.003: Azure role assignment written (Azure Activity).
     CloudRoleAssignment,
     /// T1059.004: `PostgreSQL` `COPY … PROGRAM` (pgAudit).
     DatabaseCopyProgram,
-    /// T1543.001: launch agent plist created (macOS Endpoint Security).
+    /// T1543.001: launch agent plist written (macOS Endpoint Security).
     MacosLaunchAgent,
 }
 
@@ -189,7 +191,7 @@ impl KnownThreat {
                 activity_ids: &[1],
                 sources: &[s!("sysmon", "1")],
                 rust_normaliser: true,
-                stub: "The image is powershell.exe or pwsh.exe and a switch (after -, /, or a Unicode dash) is a prefix of EncodedCommand, or is ec.",
+                stub: "The image is powershell.exe or pwsh.exe and a switch (after -, /, or a Unicode dash, with any surrounding double quotes removed) is a prefix of EncodedCommand, or is ec.",
             },
             Self::SuspiciousServiceInstall => &ThreatInfo {
                 id: "fp-pers-suspicious-service-install",
@@ -204,7 +206,7 @@ impl KnownThreat {
                 activity_ids: &[1],
                 sources: &[s!("windows-security", "7045")],
                 rust_normaliser: true,
-                stub: "The service image path runs a shell or script host, or lives in a user-writable or admin-share path.",
+                stub: "The service program (the first token, quoted or not) is a shell or script host (cmd, %COMSPEC%, powershell, pwsh, mshta, rundll32, regsvr32, wscript, cscript), or the image is on a UNC or administrative share, or in a temp, AppData or Users\\Public path.",
             },
             Self::AdminShareAccess => &ThreatInfo {
                 id: "fp-lat-admin-share-access",
@@ -248,7 +250,7 @@ impl KnownThreat {
                 activity_ids: &[3],
                 sources: &[s!("web-proxy", "GET")],
                 rust_normaliser: false,
-                stub: "A GET whose URL path ends in an executable or script extension (.exe, .dll, .ps1, .hta, .vbs, .js, .bat, .cmd, .scr, .msi, .lnk).",
+                stub: "A GET whose URL file name, percent-decoded and without trailing slashes or ;params, ends in an executable or script extension (.exe, .dll, .ps1, .hta, .vbs, .bat, .cmd, .scr, .msi, .lnk).",
             },
             Self::UploadToFileSharing => &ThreatInfo {
                 id: "fp-exfil-upload-to-file-sharing",
@@ -259,12 +261,12 @@ impl KnownThreat {
                 activity_ids: &[6, 7],
                 sources: &[s!("web-proxy", "POST"), s!("web-proxy", "PUT")],
                 rust_normaliser: false,
-                stub: "A POST or PUT to a URL the proxy categorises as file sharing, online storage or personal storage.",
+                stub: "A POST or PUT to a URL the proxy categorises as file sharing, file storage, file hosting, online storage, personal storage or cloud storage, with -, _ and / read as spaces.",
             },
             Self::InboxRuleChange => &ThreatInfo {
                 id: "fp-coll-inbox-rule-change",
                 title: "Mailbox inbox rule created or changed",
-                attack: &[a!("T1114.003", "TA0009")],
+                attack: &[a!("T1114.003", "TA0009"), a!("T1564.008", "TA0005")],
                 severity_floor: SeverityFloor::Medium,
                 class_uid: 6003,
                 activity_ids: &[],
@@ -274,13 +276,13 @@ impl KnownThreat {
                     s!("m365-audit", "UpdateInboxRules"),
                 ],
                 rust_normaliser: false,
-                stub: "The operation is New-InboxRule, Set-InboxRule or UpdateInboxRules.",
+                stub: "The operation is New-InboxRule, Set-InboxRule or UpdateInboxRules. Forwarding (T1114.003) and hiding (T1564.008) rules are not told apart yet; Set-Mailbox forwarding and transport rules are not matched.",
             },
             Self::CloudRoleAssignment => &ThreatInfo {
                 id: "fp-priv-cloud-role-assignment",
                 title: "Azure role assignment written",
                 attack: &[a!("T1098.003", "TA0003"), a!("T1098.003", "TA0004")],
-                severity_floor: SeverityFloor::High,
+                severity_floor: SeverityFloor::Medium,
                 class_uid: 6003,
                 activity_ids: &[],
                 sources: &[s!(
@@ -288,7 +290,7 @@ impl KnownThreat {
                     "Microsoft.Authorization/roleAssignments/write",
                 )],
                 rust_normaliser: false,
-                stub: "The operation is Microsoft.Authorization/roleAssignments/write (any case).",
+                stub: "The operation is Microsoft.Authorization/roleAssignments/write (any case). Azure Activity logs a Start and a Success event per operation, so one write can match twice; the role is not checked yet.",
             },
             Self::DatabaseCopyProgram => &ThreatInfo {
                 id: "fp-exec-database-copy-program",
@@ -299,18 +301,18 @@ impl KnownThreat {
                 activity_ids: &[],
                 sources: &[s!("pgaudit", "COPY")],
                 rust_normaliser: false,
-                stub: "The statement is a COPY with TO PROGRAM or FROM PROGRAM (any case and spacing).",
+                stub: "A COPY statement with TO PROGRAM or FROM PROGRAM anywhere in the logged text (any case and spacing; comments, quoted text and statement separators handled).",
             },
             Self::MacosLaunchAgent => &ThreatInfo {
                 id: "fp-pers-macos-launch-agent",
-                title: "Launch agent property list created",
+                title: "Launch agent property list written",
                 attack: &[a!("T1543.001", "TA0003"), a!("T1543.001", "TA0004")],
                 severity_floor: SeverityFloor::Medium,
                 class_uid: 1001,
-                activity_ids: &[1],
+                activity_ids: &[1, 3, 5],
                 sources: &[s!("macos-eslogger", "create")],
                 rust_normaliser: false,
-                stub: "A file created under a Library/LaunchAgents directory with a .plist name.",
+                stub: "A .plist file created, updated or renamed into a Library/LaunchAgents directory (any separators). For a rename, the profile carries one file, so this matches when that file is the destination.",
             },
         }
     }
@@ -373,8 +375,7 @@ impl KnownThreat {
                 .then_some("COPY ... PROGRAM statement"),
             (Self::MacosLaunchAgent, OcsfEvent::File(e)) => {
                 let path = e.file.path.as_deref().unwrap_or(e.file.name.as_str());
-                (contains_ci(path, "/Library/LaunchAgents/") && ends_with_ci(path, ".plist"))
-                    .then_some("plist created in a LaunchAgents directory")
+                is_launch_agent_plist(path).then_some("plist written in a LaunchAgents directory")
             }
             _ => None,
         }?;
@@ -444,8 +445,9 @@ fn dns_long_label(hostname: &str) -> Option<&'static str> {
 }
 
 fn tool_download(e: &HttpActivity) -> Option<&'static str> {
-    const EXTENSIONS: [&str; 11] = [
-        ".exe", ".dll", ".ps1", ".hta", ".vbs", ".js", ".bat", ".cmd", ".scr", ".msi", ".lnk",
+    // `.js` is left out on purpose: every page load fetches scripts (detection audit M4).
+    const EXTENSIONS: [&[u8]; 10] = [
+        b".exe", b".dll", b".ps1", b".hta", b".vbs", b".bat", b".cmd", b".scr", b".msi", b".lnk",
     ];
     let url = e.http_request.url.as_ref()?;
     let path = url.path.as_deref().or_else(|| {
@@ -453,15 +455,71 @@ fn tool_download(e: &HttpActivity) -> Option<&'static str> {
             .as_deref()
             .map(|u| u.split(['?', '#']).next().unwrap_or(u))
     })?;
+    let (tail, len) = decoded_file_tail(path);
+    let tail = tail.get(..len).unwrap_or_default();
     EXTENSIONS
         .iter()
-        .any(|ext| ends_with_ci(path, ext))
+        .any(|ext| {
+            tail.len() >= ext.len()
+                && tail
+                    .get(tail.len() - ext.len()..)
+                    .is_some_and(|t| t.eq_ignore_ascii_case(ext))
+        })
         .then_some("GET of an executable or script file")
 }
 
+/// The last bytes of a URL path's file name, percent-decoded, after dropping trailing `/` and any
+/// `;params` of the last segment, so `/a.exe/`, `/a.ex%65` and `/a.exe;jsessionid=1` all end in
+/// `.exe`. Fixed buffer, no allocation; only the last `TAIL` decoded bytes are kept.
+fn decoded_file_tail(path: &str) -> ([u8; TAIL], usize) {
+    let path = path.trim_end_matches('/');
+    let segment_start = path.rfind('/').map_or(0, |i| i + 1);
+    let segment = path.get(segment_start..).unwrap_or_default();
+    let segment = segment.split(';').next().unwrap_or(segment);
+    let mut out = [0_u8; TAIL];
+    let mut len = 0;
+    let bytes = segment.as_bytes();
+    let mut i = 0;
+    while let Some(&b) = bytes.get(i) {
+        let decoded = match (b, bytes.get(i + 1), bytes.get(i + 2)) {
+            (b'%', Some(&h), Some(&l)) if h.is_ascii_hexdigit() && l.is_ascii_hexdigit() => {
+                i += 3;
+                hex(h) * 16 + hex(l)
+            }
+            _ => {
+                i += 1;
+                b
+            }
+        };
+        if len == TAIL {
+            out.copy_within(1.., 0);
+            len -= 1;
+        }
+        if let Some(slot) = out.get_mut(len) {
+            *slot = decoded;
+            len += 1;
+        }
+    }
+    (out, len)
+}
+
+const TAIL: usize = 16;
+
+fn hex(b: u8) -> u8 {
+    match b {
+        b'0'..=b'9' => b - b'0',
+        b'a'..=b'f' => b - b'a' + 10,
+        _ => b.to_ascii_lowercase().wrapping_sub(b'a').wrapping_add(10),
+    }
+}
+
 fn upload_to_file_sharing(e: &HttpActivity) -> Option<&'static str> {
-    const CATEGORIES: [&str; 4] = [
+    // Compared with `fold_words`, so `online-storage-and-backup` (PAN-OS), `File Storage/Sharing`
+    // (Blue Coat) and `FILE_HOST` (Zscaler) all match.
+    const CATEGORIES: [&str; 6] = [
         "file shar",
+        "file stor",
+        "file host",
         "online storage",
         "personal storage",
         "cloud storage",
@@ -469,15 +527,35 @@ fn upload_to_file_sharing(e: &HttpActivity) -> Option<&'static str> {
     let categories = e.http_request.url.as_ref()?.categories.as_deref()?;
     categories
         .iter()
-        .any(|c| CATEGORIES.iter().any(|want| contains_ci(c, want)))
+        .any(|c| {
+            CATEGORIES
+                .iter()
+                .any(|want| contains_folded(c, want, fold_words))
+        })
         .then_some("upload to a file-sharing or storage category")
 }
 
+/// A plist in a `Library/LaunchAgents` directory, whatever the separators (`Library//LaunchAgents`).
+fn is_launch_agent_plist(path: &str) -> bool {
+    let mut previous = "";
+    let mut in_agents = false;
+    let mut last = "";
+    for part in path.split(['/', '\\']).filter(|p| !p.is_empty()) {
+        in_agents = in_agents || (eq_ci(previous, "Library") && eq_ci(part, "LaunchAgents"));
+        previous = part;
+        last = part;
+    }
+    in_agents && !eq_ci(last, "LaunchAgents") && ends_with_ci(last, ".plist")
+}
+
 /// PowerShell accepts any unambiguous prefix of `-EncodedCommand` (down to `-e`) and the alias
-/// `-ec`, introduced by `-`, `/` or a Unicode dash (en, em, horizontal bar).
+/// `-ec`, introduced by `-`, `/` or a Unicode dash (en, em, horizontal bar). Windows argument
+/// parsing removes double quotes, so `"-enc"` counts too. Caret escapes are not handled because
+/// cmd.exe removes them before the process starts, so the process event never carries them.
 fn has_encoded_command_switch(cmd_line: &str) -> bool {
     const FULL: &str = "encodedcommand";
     cmd_line.split_whitespace().any(|token| {
+        let token = token.trim_matches('"');
         let Some(first) = token.chars().next() else {
             return false;
         };
@@ -497,11 +575,14 @@ fn has_encoded_command_switch(cmd_line: &str) -> bool {
 }
 
 /// Why a service image path is suspicious, if it is.
+///
+/// The program is the first token (quoted or not); its file name, with any `.exe` and any
+/// attached `/switch` removed, is compared with shells and script hosts, so `cmd/c`,
+/// `C:\Windows\system32\cmd /Q /c` and `%COMSPEC%` all count but `svcmd.exe` and
+/// `...\pwshagent\agent.exe` do not. Paths are compared with `/` read as `\`.
 fn suspicious_service_image(image: &str) -> Option<&'static str> {
-    const HOSTS: [&str; 10] = [
-        "cmd.exe",
-        "cmd /c",
-        "%comspec%",
+    const HOSTS: [&str; 8] = [
+        "cmd",
         "powershell",
         "pwsh",
         "mshta",
@@ -510,20 +591,53 @@ fn suspicious_service_image(image: &str) -> Option<&'static str> {
         "wscript",
         "cscript",
     ];
-    const PLACES: [&str; 5] = [
-        "\\temp\\",
-        "\\appdata\\",
-        "\\users\\public\\",
-        "admin$",
-        "\\\\127.0.0.1\\",
-    ];
-    if HOSTS.iter().any(|h| contains_ci(image, h)) {
+    const PLACES: [&str; 3] = ["\\temp\\", "\\appdata\\", "\\users\\public\\"];
+    let program = first_token(image);
+    let name = program.rsplit('\\').next().unwrap_or(program);
+    let name = name.split('/').next().unwrap_or(name);
+    let stem = if ends_with_ci(name, ".exe") {
+        name.get(..name.len() - 4).unwrap_or(name)
+    } else {
+        name
+    };
+    if eq_ci(program, "%comspec%") || HOSTS.iter().any(|h| eq_ci(stem, h)) {
         Some("service image runs a shell or script host")
-    } else if PLACES.iter().any(|p| contains_ci(image, p)) {
-        Some("service image in a user-writable or admin-share path")
+    } else if is_unc(program) || has_admin_share(image) {
+        Some("service image on a remote or administrative share")
+    } else if PLACES.iter().any(|p| contains_folded(image, p, fold_path)) {
+        Some("service image in a user-writable path")
     } else {
         None
     }
+}
+
+/// The first token of a command line: up to the closing quote if it starts with one, else up to
+/// the first whitespace.
+fn first_token(cmd: &str) -> &str {
+    let cmd = cmd.trim_start();
+    if let Some(rest) = cmd.strip_prefix('"') {
+        rest.split('"').next().unwrap_or(rest)
+    } else {
+        cmd.split_whitespace().next().unwrap_or(cmd)
+    }
+}
+
+/// A UNC path (`\\host\...`), but not the local device namespaces `\\?\` and `\\.\`.
+fn is_unc(path: &str) -> bool {
+    let b = path.as_bytes();
+    matches!(b.first(), Some(b'\\' | b'/'))
+        && matches!(b.get(1), Some(b'\\' | b'/'))
+        && !matches!(b.get(2), Some(b'?' | b'.'))
+}
+
+/// `ADMIN$` or a drive share (`C$\`) anywhere in the text.
+fn has_admin_share(text: &str) -> bool {
+    contains_ci(text, "admin$")
+        || text.as_bytes().windows(3).any(|w| {
+            w.first().is_some_and(u8::is_ascii_alphabetic)
+                && w.get(1) == Some(&b'$')
+                && matches!(w.get(2), Some(b'\\' | b'/'))
+        })
 }
 
 /// `ADMIN$` or a one-letter drive share, after any `\\server\` prefix.
@@ -536,20 +650,65 @@ fn is_admin_share(share: &str) -> bool {
             && bytes.get(1) == Some(&b'$'))
 }
 
-/// A `COPY` statement with `TO PROGRAM` or `FROM PROGRAM`, in any case and spacing.
+/// A `COPY ... TO PROGRAM` or `COPY ... FROM PROGRAM` statement anywhere in the text, in any case
+/// and spacing. Words are runs of letters, digits and `_`; everything else separates them, so
+/// `COPY(SELECT 1)` and `PROGRAM'id'` split correctly. `/* */` and `--` comments and quoted
+/// strings and identifiers are skipped, and `;` starts a new statement (pgAudit logs the whole
+/// multi-statement string).
 fn is_copy_program(query: &str) -> bool {
-    let mut words = query.split_ascii_whitespace();
-    if !words.next().is_some_and(|w| eq_ci(w, "copy")) {
-        return false;
-    }
-    let mut previous = "";
-    for word in words {
-        if eq_ci(word, "program") && (eq_ci(previous, "to") || eq_ci(previous, "from")) {
-            return true;
+    let b = query.as_bytes();
+    let mut i = 0;
+    let mut in_copy = false;
+    let mut previous: &[u8] = b"";
+    while let Some(&c) = b.get(i) {
+        match c {
+            b'-' if b.get(i + 1) == Some(&b'-') => {
+                i = find_from(b, i + 2, b"\n").map_or(b.len(), |j| j + 1);
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                i = find_from(b, i + 2, b"*/").map_or(b.len(), |j| j + 2);
+            }
+            b'\'' | b'"' => {
+                i = find_from(b, i + 1, &[c]).map_or(b.len(), |j| j + 1);
+                previous = b"";
+            }
+            b';' => {
+                in_copy = false;
+                previous = b"";
+                i += 1;
+            }
+            c if c.is_ascii_alphanumeric() || c == b'_' => {
+                let start = i;
+                while b
+                    .get(i)
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+                {
+                    i += 1;
+                }
+                let word = b.get(start..i).unwrap_or_default();
+                if word.eq_ignore_ascii_case(b"copy") {
+                    in_copy = true;
+                } else if in_copy
+                    && word.eq_ignore_ascii_case(b"program")
+                    && (previous.eq_ignore_ascii_case(b"to")
+                        || previous.eq_ignore_ascii_case(b"from"))
+                {
+                    return true;
+                }
+                previous = word;
+            }
+            _ => i += 1,
         }
-        previous = word;
     }
     false
+}
+
+/// The index of the first `needle` in `hay` at or after `from`.
+fn find_from(hay: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
+    hay.get(from..)?
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .map(|p| p + from)
 }
 
 #[cfg(test)]
@@ -564,6 +723,7 @@ mod tests {
             "pwsh /EncodedCommand SQBFAFgA",
             "powershell \u{2013}ec SQBFAFgA",
             "powershell -EncodedCommand:SQBFAFgA",
+            "powershell.exe \"-enc\" SQBFAFgA",
         ] {
             assert!(has_encoded_command_switch(cmd), "{cmd}");
         }
@@ -591,6 +751,110 @@ mod tests {
         assert!(is_copy_program("copy (select 1)\n  from\tprogram 'curl x'"));
         assert!(!is_copy_program("COPY t TO '/tmp/out.csv'"));
         assert!(!is_copy_program("SELECT 'copy to program'"));
+        // Detection audit M1: punctuation, comments and multi-statement text.
+        for q in [
+            "COPY(SELECT 1) TO PROGRAM 'id'",
+            "COPY t FROM PROGRAM'id'",
+            "/* x */ COPY t FROM PROGRAM 'id'",
+            "COPY t FROM /**/ PROGRAM 'id'",
+            "SELECT 1; COPY t FROM PROGRAM 'id'",
+            "copy t from -- note\n program 'id'",
+        ] {
+            assert!(is_copy_program(q), "{q}");
+        }
+        for q in [
+            "COPY t TO '/tmp/program'",
+            "SELECT 1 /* COPY t TO PROGRAM 'id' */",
+            "COPY t TO STDOUT; SELECT 'from program'",
+            "SELECT copy FROM t; SELECT 1 FROM program",
+            "COPY t FROM \"program\"",
+            "",
+            "'unterminated COPY t TO PROGRAM",
+        ] {
+            assert!(!is_copy_program(q), "{q}");
+        }
+    }
+
+    #[test]
+    fn service_images() {
+        // Detection audit M2: these evaded the substring version.
+        for image in [
+            "C:\\Windows\\system32\\cmd /Q /c whoami",
+            "cmd/c whoami",
+            "\"C:\\Windows\\System32\\cmd.exe\" /c echo",
+            "%COMSPEC% /Q /c echo",
+            "\\\\localhost\\c$\\x.exe",
+            "\\\\DC01.corp.example\\C$\\Windows\\x.exe",
+            "C:/Windows/Temp/x.exe",
+            "C:\\Users\\Public\\svc.exe",
+            "rundll32.exe C:\\x.dll,Start",
+        ] {
+            assert!(suspicious_service_image(image).is_some(), "{image}");
+        }
+        // Known false positives of the substring version, and ordinary services.
+        for image in [
+            "C:\\Program Files\\Acme\\pwshagent\\agent.exe",
+            "C:\\Program Files\\Vendor\\svcmd.exe",
+            "\"C:\\Program Files\\Backup\\backup-client.exe\" --service",
+            "C:\\Windows\\System32\\svchost.exe -k netsvcs",
+            "\\\\?\\C:\\Windows\\System32\\drivers\\x.sys",
+            "",
+        ] {
+            assert!(suspicious_service_image(image).is_none(), "{image}");
+        }
+    }
+
+    #[test]
+    fn launch_agent_paths() {
+        assert!(is_launch_agent_plist(
+            "/Users/j/Library/LaunchAgents/com.x.plist"
+        ));
+        assert!(is_launch_agent_plist(
+            "/Users/j/Library//LaunchAgents/com.x.PLIST"
+        ));
+        assert!(is_launch_agent_plist("/Library/LaunchAgents/com.x.plist"));
+        assert!(!is_launch_agent_plist(
+            "/Users/j/Library/Preferences/com.x.plist"
+        ));
+        assert!(!is_launch_agent_plist("/Users/j/Library/LaunchAgents"));
+        assert!(!is_launch_agent_plist("/Users/j/LaunchAgents/com.x.plist"));
+        assert!(!is_launch_agent_plist(
+            "/Users/j/Library/LaunchAgents/readme.txt"
+        ));
+    }
+
+    #[test]
+    fn url_file_tails() {
+        let ends_exe = |p: &str| {
+            let (tail, len) = decoded_file_tail(p);
+            tail.get(..len)
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+                .ends_with(b".exe")
+        };
+        // Detection audit L3.
+        for p in [
+            "/a.exe",
+            "/a.exe/",
+            "/a.ex%65",
+            "/dl/a.exe;jsessionid=1",
+            "/x/A.EXE//",
+        ] {
+            assert!(ends_exe(p), "{p}");
+        }
+        for p in [
+            "/a.exe/readme",
+            "/download",
+            "/a;b.exe/c",
+            "/",
+            "",
+            "/%",
+            "/a.ex%6",
+        ] {
+            assert!(!ends_exe(p), "{p}");
+        }
+        // A long name keeps only its tail.
+        assert!(ends_exe(&format!("/{}.exe", "a".repeat(5000))));
     }
 
     #[test]

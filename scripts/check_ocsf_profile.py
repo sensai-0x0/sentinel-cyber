@@ -28,6 +28,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "1.10.0"
 SCHEMA = ROOT / "schemas/udm/v2/udm.schema.json"
+THREATS = ROOT / "schemas/threats/known-threats.v1.json"
 EXTENSIONS = ["windows"]  # the OCSF extensions the canonical model uses (ADR 0006)
 DEFAULT_PATHS = [ROOT / "schemas/udm/v2/examples", ROOT / "siem/incoming/synthetic"]
 
@@ -298,6 +299,25 @@ def check_value(
     return problems
 
 
+def check_threats(ocsf: Ocsf, by_uid: dict[int, str], catalogue: dict[str, Any]) -> list[str]:
+    """Every known threat names an OCSF class that exists and activities that class defines."""
+    problems: list[str] = []
+    if catalogue.get("ocsf_version") != VERSION:
+        problems.append(f"threats: ocsf_version {catalogue.get('ocsf_version')} != {VERSION}")
+    for threat in catalogue.get("threats", []):
+        where = f"threats {threat.get('id')}"
+        uid = threat.get("ocsf", {}).get("class_uid")
+        name = by_uid.get(uid) if isinstance(uid, int) else None
+        if name is None:
+            problems.append(f"{where}: class_uid {uid} is not an OCSF {VERSION} class")
+            continue
+        allowed = _enum(ocsf._attrs("event", name).get("activity_id", {})) or set()
+        for activity in threat["ocsf"].get("activity_ids", []):
+            if activity not in allowed:
+                problems.append(f"{where}: activity_id {activity} not defined for {name}")
+    return problems
+
+
 def check_event(
     ocsf: Ocsf,
     by_uid: dict[int, str],
@@ -379,6 +399,7 @@ def main() -> int:
     ocsf = Ocsf(a.ocsf)
     problems = check_schema(ocsf, _read(SCHEMA))
     by_uid, obs_ids = ocsf.class_by_uid(), ocsf.observable_type_ids()
+    problems += check_threats(ocsf, by_uid, _read(THREATS))
     checked = 0
     for f in iter_files(a.paths or DEFAULT_PATHS):
         for where, obj in load(f):
@@ -388,7 +409,8 @@ def main() -> int:
     for p in problems:
         print(p)
     print(
-        f"{'DRIFT' if problems else 'OK'}: {len(problems)} problem(s); schema + {checked} OCSF object(s) "
+        f"{'DRIFT' if problems else 'OK'}: {len(problems)} problem(s); schema, threat catalogue + "
+        f"{checked} OCSF object(s) "
         f"checked against OCSF {VERSION}"
     )
     return 1 if problems else 0

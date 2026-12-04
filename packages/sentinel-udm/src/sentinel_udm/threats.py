@@ -141,8 +141,9 @@ CATALOGUE: MappingProxyType[KnownThreat, ThreatInfo] = MappingProxyType(
             sources=(_s("sysmon", "1"),),
             rust_normaliser=True,
             stub=(
-                "The image is powershell.exe or pwsh.exe and a switch (after -, /, or a Unicode"
-                " dash) is a prefix of EncodedCommand, or is ec."
+                "The image is powershell.exe or pwsh.exe and a switch (after -, /, or a Unicode "
+                "dash, with any surrounding double quotes removed) is a prefix of EncodedCommand,"
+                " or is ec."
             ),
         ),
         _T.SUSPICIOUS_SERVICE_INSTALL: ThreatInfo(
@@ -158,8 +159,10 @@ CATALOGUE: MappingProxyType[KnownThreat, ThreatInfo] = MappingProxyType(
             sources=(_s("windows-security", "7045"),),
             rust_normaliser=True,
             stub=(
-                "The service image path runs a shell or script host, or lives in a user-writable"
-                " or admin-share path."
+                "The service program (the first token, quoted or not) is a shell or script host "
+                "(cmd, %COMSPEC%, powershell, pwsh, mshta, rundll32, regsvr32, wscript, cscript),"
+                " or the image is on a UNC or administrative share, or in a temp, AppData or "
+                "Users\\Public path."
             ),
         ),
         _T.ADMIN_SHARE_ACCESS: ThreatInfo(
@@ -204,8 +207,9 @@ CATALOGUE: MappingProxyType[KnownThreat, ThreatInfo] = MappingProxyType(
             sources=(_s("web-proxy", "GET"),),
             rust_normaliser=False,
             stub=(
-                "A GET whose URL path ends in an executable or script extension (.exe, .dll, .ps1,"
-                " .hta, .vbs, .js, .bat, .cmd, .scr, .msi, .lnk)."
+                "A GET whose URL file name, percent-decoded and without trailing slashes or "
+                ";params, ends in an executable or script extension (.exe, .dll, .ps1, .hta, "
+                ".vbs, .bat, .cmd, .scr, .msi, .lnk)."
             ),
         ),
         _T.UPLOAD_TO_FILE_SHARING: ThreatInfo(
@@ -217,13 +221,14 @@ CATALOGUE: MappingProxyType[KnownThreat, ThreatInfo] = MappingProxyType(
             sources=(_s("web-proxy", "POST"), _s("web-proxy", "PUT")),
             rust_normaliser=False,
             stub=(
-                "A POST or PUT to a URL the proxy categorises as file sharing, online storage or"
-                " personal storage."
+                "A POST or PUT to a URL the proxy categorises as file sharing, file storage, file"
+                " hosting, online storage, personal storage or cloud storage, with -, _ and / "
+                "read as spaces."
             ),
         ),
         _T.INBOX_RULE_CHANGE: ThreatInfo(
             title="Mailbox inbox rule created or changed",
-            attack=(_a("T1114.003", "TA0009"),),
+            attack=(_a("T1114.003", "TA0009"), _a("T1564.008", "TA0005")),
             severity_floor=_F.MEDIUM,
             class_uid=6003,
             activity_ids=(),
@@ -233,17 +238,25 @@ CATALOGUE: MappingProxyType[KnownThreat, ThreatInfo] = MappingProxyType(
                 _s("m365-audit", "UpdateInboxRules"),
             ),
             rust_normaliser=False,
-            stub="The operation is New-InboxRule, Set-InboxRule or UpdateInboxRules.",
+            stub=(
+                "The operation is New-InboxRule, Set-InboxRule or UpdateInboxRules. Forwarding "
+                "(T1114.003) and hiding (T1564.008) rules are not told apart yet; Set-Mailbox "
+                "forwarding and transport rules are not matched."
+            ),
         ),
         _T.CLOUD_ROLE_ASSIGNMENT: ThreatInfo(
             title="Azure role assignment written",
             attack=(_a("T1098.003", "TA0003"), _a("T1098.003", "TA0004")),
-            severity_floor=_F.HIGH,
+            severity_floor=_F.MEDIUM,
             class_uid=6003,
             activity_ids=(),
             sources=(_s("azure-activity", "Microsoft.Authorization/roleAssignments/write"),),
             rust_normaliser=False,
-            stub="The operation is Microsoft.Authorization/roleAssignments/write (any case).",
+            stub=(
+                "The operation is Microsoft.Authorization/roleAssignments/write (any case). Azure"
+                " Activity logs a Start and a Success event per operation, so one write can match"
+                " twice; the role is not checked yet."
+            ),
         ),
         _T.DATABASE_COPY_PROGRAM: ThreatInfo(
             title="Database ran a shell command through COPY ... PROGRAM",
@@ -254,18 +267,23 @@ CATALOGUE: MappingProxyType[KnownThreat, ThreatInfo] = MappingProxyType(
             sources=(_s("pgaudit", "COPY"),),
             rust_normaliser=False,
             stub=(
-                "The statement is a COPY with TO PROGRAM or FROM PROGRAM (any case and spacing)."
+                "A COPY statement with TO PROGRAM or FROM PROGRAM anywhere in the logged text "
+                "(any case and spacing; comments, quoted text and statement separators handled)."
             ),
         ),
         _T.MACOS_LAUNCH_AGENT: ThreatInfo(
-            title="Launch agent property list created",
+            title="Launch agent property list written",
             attack=(_a("T1543.001", "TA0003"), _a("T1543.001", "TA0004")),
             severity_floor=_F.MEDIUM,
             class_uid=1001,
-            activity_ids=(1,),
+            activity_ids=(1, 3, 5),
             sources=(_s("macos-eslogger", "create"),),
             rust_normaliser=False,
-            stub="A file created under a Library/LaunchAgents directory with a .plist name.",
+            stub=(
+                "A .plist file created, updated or renamed into a Library/LaunchAgents directory "
+                "(any separators). For a rename, the profile carries one file, so this matches "
+                "when that file is the destination."
+            ),
         ),
     }
 )
