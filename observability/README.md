@@ -89,8 +89,11 @@ with Store.open("observability/data/sentinel.sqlite3") as store:
 - `commit(org, txn)`, `abort(org, txn, reason_code)` and `txn_status(org, txn)` act only inside
   `org`: a transaction UUID can be derived from (org, kind, key), so another org's transaction is
   "no such transaction".
-- `transaction()` raises before running its body if that key's transaction is already closed. If
-  the body raises anything, including `KeyboardInterrupt`, `SystemExit` or `CancelledError`, the
+- `transaction()` runs its body only in a transaction it has just created. Before the body runs,
+  it raises if that key's transaction is already closed. If it is still open (a run that died
+  without aborting, or another caller using the same key now), it aborts it as `stale.open` and
+  raises, so the retry does not continue the dead run's partial events. Retry such work under a
+  new key. If the body raises anything, including `KeyboardInterrupt`, `SystemExit` or `CancelledError`, the
   transaction is aborted (`exception.<type>`) and that exception propagates, even when the abort
   cannot be recorded (a note is added). A retry never resumes half-done work.
 - `at`, versions and the clock's value must be exact `int`s (not `bool`, not `float`). Times are

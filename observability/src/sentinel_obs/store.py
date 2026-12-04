@@ -580,12 +580,25 @@ class Store:
         """Open a transaction. `key` names the work (e.g. the epoch number); the same org, kind
         and key always give the same transaction UUID, so a retried begin (same actor, trace id
         and parent) is a no-op. Reusing the key for different work is refused."""
+        return self._begin(kind, org=org, actor=actor, key=key, trace_id=trace_id, parent=parent)[0]
+
+    def _begin(
+        self,
+        kind: TxnKind,
+        *,
+        org: str,
+        actor: str,
+        key: str,
+        trace_id: str | None,
+        parent: str | None,
+    ) -> tuple[str, bool]:
+        """`begin`, and whether this call created the transaction (False: it already existed)."""
         _check(_NAME, key, "transaction key")
         if trace_id is not None:
             _check(_TRACE, trace_id, "trace id")
         txn_uuid = derive_uuid("txn", org, kind, key)
         with self._atomic():
-            self._write(
+            created = self._write(
                 "INSERT INTO txn (txn_uuid, org_uuid, actor_uuid, parent_txn_uuid, kind, "
                 "trace_id, started_at) VALUES (?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT (txn_uuid) DO NOTHING",
@@ -598,7 +611,7 @@ class Store:
             ).fetchone()
         if stored != (org, actor, parent, kind.value, trace_id):
             raise ObservabilityError("the transaction key is already used by different work")
-        return txn_uuid
+        return txn_uuid, created == 1
 
     def commit(self, org: str, txn: str) -> None:
         """Commit `org`'s transaction. Committing it again is a no-op."""
@@ -639,12 +652,22 @@ class Store:
     ) -> Iterator[str]:
         """`with store.transaction(...) as txn:` commits on success, aborts on any exception,
         including KeyboardInterrupt, SystemExit and CancelledError (reason code
-        `exception.<type>`), and re-raises it, so a retry never resumes half-done work. A key
-        whose transaction is already closed is refused before the body runs. If the abort itself
-        fails (the body closed the transaction), the body's exception still propagates, with a
-        note."""
-        txn = self.begin(kind, org=org, actor=actor, key=key, trace_id=trace_id, parent=parent)
-        if self.txn_status(org, txn) is not TxnStatus.OPEN:
+        `exception.<type>`), and re-raises it, so a retry never resumes half-done work. The body
+        runs only in a transaction this call created: a key whose transaction is already closed
+        is refused, and one still open (left by a run that died without aborting, or begun by
+        another caller) is aborted as `stale.open` and refused, both before the body runs. If the
+        abort itself fails (the body closed the transaction), the body's exception still
+        propagates, with a note."""
+        txn, created = self._begin(
+            kind, org=org, actor=actor, key=key, trace_id=trace_id, parent=parent
+        )
+        if not created:
+            if self.txn_status(org, txn) is TxnStatus.OPEN:
+                with suppress(ObservabilityError):  # closed meanwhile: refused all the same
+                    self.abort(org, txn, "stale.open")
+                raise ObservabilityError(
+                    "the transaction was left open by an earlier run; it is now aborted"
+                )
             raise ObservabilityError("transaction is already closed")
         try:
             yield txn
