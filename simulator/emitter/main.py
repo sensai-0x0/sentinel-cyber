@@ -33,6 +33,13 @@ LOG = logging.getLogger("emitter")
 
 DEFAULT_CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
 STDOUT = Path("-")
+# Each simulated day owns a fixed block of document ids. A slice then reproduces the ids of the
+# full run, and a re-delivery can never upsert one day's record over another's.
+DAY_SEQUENCE_STRIDE = 1_000_000
+
+
+class EmitterError(RuntimeError):
+    """The configured run cannot be emitted as specified."""
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -134,9 +141,14 @@ def emit(
     """Generate and publish the run. Returns (unique records, deliveries)."""
     records = 0
     deliveries = 0
-    sequence = 0
     for offset, window_start, window_end in day_windows(simulator, start_day, days):
         emissions = generate_day(simulator, world, window_start, window_end)
+        if len(emissions) >= DAY_SEQUENCE_STRIDE:
+            raise EmitterError(
+                f"day {offset} emitted {len(emissions)} records, more than the "
+                f"{DAY_SEQUENCE_STRIDE}-record id block; enlarge the stride or shorten the run"
+            )
+        sequence = offset * DAY_SEQUENCE_STRIDE
         for emission in emissions:
             event = envelope.build(
                 simulation_id=simulator.generation.simulation_id,
@@ -208,6 +220,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     clock = SimulationClock(simulator.generation.start, speed=args.speed)
     try:
         records, deliveries = emit(simulator, world, publisher, clock, args.start_day, days)
+    except EmitterError as error:
+        LOG.error("%s", error)  # noqa: TRY400 - a configuration limit, not a stack trace
+        return 2
     except PublisherError as error:
         LOG.error("%s", error)  # noqa: TRY400 - no traceback: the retry history is in the message
         return 1

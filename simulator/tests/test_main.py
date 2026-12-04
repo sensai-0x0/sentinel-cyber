@@ -41,10 +41,12 @@ def _raw_record_validator() -> jsonschema.Draft202012Validator:
     return jsonschema.Draft202012Validator(schema)
 
 
-def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> list[dict[str, Any]]:
+def _run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, *args: str
+) -> list[dict[str, Any]]:
     monkeypatch.setenv(config.SEED_ENV, str(SEED))
     output = tmp_path / name
-    assert main(["--config-dir", str(CONFIG_DIR), "--output", str(output), "--days", "1"]) == 0
+    assert main(["--config-dir", str(CONFIG_DIR), "--output", str(output), *args]) == 0
     return [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
 
 
@@ -68,8 +70,8 @@ def test_generate_day_is_deterministic_sorted_and_in_window() -> None:
 def test_main_writes_canonical_raw_records_deterministically(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    first = _run(tmp_path, monkeypatch, "first.ndjson")
-    second = _run(tmp_path, monkeypatch, "second.ndjson")
+    first = _run(tmp_path, monkeypatch, "first.ndjson", "--days", "1")
+    second = _run(tmp_path, monkeypatch, "second.ndjson", "--days", "1")
     assert first == second
     assert len(first) > 100
 
@@ -89,6 +91,20 @@ def test_main_writes_canonical_raw_records_deterministically(
         assert envelope.routing_key(event) == f"raw.{event['sentinelsourcetype']}"
         moment = datetime.fromisoformat(event["time"].replace("Z", "+00:00"))
         assert moment < datetime(2026, 12, 2, tzinfo=UTC)
+
+
+def test_a_day_slice_reproduces_the_full_run_ids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    full = _run(tmp_path, monkeypatch, "full.ndjson", "--days", "2")
+    sliced = _run(tmp_path, monkeypatch, "slice.ndjson", "--start-day", "1", "--days", "1")
+    second_day = "2026-12-02T00:00:00"
+    assert {event["id"] for event in sliced} == {
+        event["id"] for event in full if event["time"] >= second_day
+    }
+    assert {event["id"] for event in sliced}.isdisjoint(
+        {event["id"] for event in full if event["time"] < second_day}
+    )
 
 
 def test_day_windows_stay_inside_the_run() -> None:
