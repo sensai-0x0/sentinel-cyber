@@ -29,7 +29,11 @@ pub struct RawEventType(String);
 
 /// Not a raw-record CloudEvents `type`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("raw record type must be com.github.sensai-0x0.sentinel.raw.<[a-z0-9-]+>.v2")]
+#[error(
+    "raw record type must be com.github.sensai-0x0.sentinel.raw.<source type>.v2, the source \
+     type matching ^[a-z0-9]+(-[a-z0-9]+)*$ and at most {} bytes",
+    SourceType::MAX_LEN
+)]
 pub struct RawEventTypeError;
 
 impl RawEventType {
@@ -50,16 +54,28 @@ impl RawEventType {
         &self.0
     }
 
-    fn is_valid(s: &str) -> bool {
+    /// The source type segment: `sysmon` in `…raw.sysmon.v2`.
+    #[must_use]
+    pub fn source_type(&self) -> &str {
+        Self::segment(&self.0).unwrap_or_default()
+    }
+
+    /// Whether this type names `source_type`: a raw record's `type` segment must equal its
+    /// `sentinelsourcetype` (contract review F5; JSON Schema cannot compare the two).
+    #[must_use]
+    pub fn names(&self, source_type: &SourceType) -> bool {
+        self.source_type() == source_type.as_str()
+    }
+
+    fn segment(s: &str) -> Option<&str> {
         s.strip_prefix(CE_TYPE_PREFIX)
             .and_then(|r| r.strip_prefix(".raw."))
             .and_then(|r| r.strip_suffix(".v2"))
-            .is_some_and(|name| {
-                !name.is_empty()
-                    && name
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            })
+    }
+
+    /// The segment has [`SourceType`]'s form and bound (contract review F5).
+    fn is_valid(s: &str) -> bool {
+        Self::segment(s).is_some_and(SourceType::is_valid)
     }
 }
 
@@ -90,9 +106,10 @@ impl fmt::Debug for RawEventType {
 /// A source-native log record as emitted (simulator → `sentinel.raw`) or read (OpenSearch).
 ///
 /// `subject` is `<index>/<document id>`; `data` is the original record (an object for JSON
-/// sources, a string otherwise). `data` is attacker-controlled.
+/// sources, a string otherwise). `data` is attacker-controlled. Parsing refuses a record whose
+/// `type` does not name its `sentinelsourcetype` ([`RawEventType::names`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "RawRecordFields")]
 pub struct RawRecord {
     pub specversion: SpecVersion,
     pub id: LogId,
@@ -109,6 +126,56 @@ pub struct RawRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub traceparent: Option<TraceParent>,
     pub data: ObjectOrString,
+}
+
+/// The `type` of a raw record does not name its `sentinelsourcetype`. Neither is echoed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("RawRecord type does not name its sentinelsourcetype")]
+pub struct RawRecordTypeMismatch;
+
+/// [`RawRecord`] as parsed, before the check JSON Schema cannot make.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRecordFields {
+    specversion: SpecVersion,
+    id: LogId,
+    source: String,
+    #[serde(rename = "type")]
+    event_type: RawEventType,
+    time: Timestamp,
+    subject: String,
+    datacontenttype: DataContentType,
+    #[serde(default)]
+    dataschema: Option<String>,
+    sentinelorigin: Origin,
+    sentinelsourcetype: SourceType,
+    #[serde(default)]
+    traceparent: Option<TraceParent>,
+    data: ObjectOrString,
+}
+
+impl TryFrom<RawRecordFields> for RawRecord {
+    type Error = RawRecordTypeMismatch;
+
+    fn try_from(f: RawRecordFields) -> Result<Self, Self::Error> {
+        if !f.event_type.names(&f.sentinelsourcetype) {
+            return Err(RawRecordTypeMismatch);
+        }
+        Ok(Self {
+            specversion: f.specversion,
+            id: f.id,
+            source: f.source,
+            event_type: f.event_type,
+            time: f.time,
+            subject: f.subject,
+            datacontenttype: f.datacontenttype,
+            dataschema: f.dataschema,
+            sentinelorigin: f.sentinelorigin,
+            sentinelsourcetype: f.sentinelsourcetype,
+            traceparent: f.traceparent,
+            data: f.data,
+        })
+    }
 }
 
 impl RawRecord {

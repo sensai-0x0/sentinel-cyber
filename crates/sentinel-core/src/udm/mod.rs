@@ -46,7 +46,7 @@ pub use bounded::{
 pub use bundle::{IncidentBundle, TechniqueStep};
 pub use cloudevents::{
     CE_TYPE_PREFIX, DataContentType, IncidentMessage, IncidentMessageType, RawEventType,
-    RawEventTypeError, RawRecord,
+    RawEventTypeError, RawRecord, RawRecordTypeMismatch,
 };
 pub use entity::{Criticality, Entity, EntityType};
 pub use events::{
