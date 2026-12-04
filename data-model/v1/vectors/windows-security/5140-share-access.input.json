@@ -27,7 +27,7 @@
   "sentinelsourcetype": "windows-security",
   "source": "/sentinel/simulator/data-model-v1-vectors/windows-security",
   "specversion": "1.0",
-  "subject": "au-sim-win-189.corp.example",
+  "subject": "logs-windows-security-2026.12.01/data-model-v1-vectors-000000000005",
   "time": "2026-12-01T09:05:00.000Z",
   "traceparent": "00-dc46b88ce80a52b19e14ea3ce562782e-030102664dd75040-01",
   "type": "com.github.sensai-0x0.sentinel.raw.windows-security.v2"

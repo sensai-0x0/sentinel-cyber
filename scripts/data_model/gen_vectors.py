@@ -795,7 +795,6 @@ def wrap(source: str, sequence: int, emission: Emission, data: dict[str, Any]) -
         sequence=sequence,
         source_type=source,
         time=emission.time,
-        subject=emission.subject,
         data=data,
     )
     if event["sentinelsourcetype"] != source:  # envelope.build() sets it from source_type

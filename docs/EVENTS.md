@@ -33,6 +33,25 @@ Template:
 
 ---
 
+### 0012 · 2026-12-04 06:59Z · The release ships, and main grows a lock
+`docs/record-release-and-protection` @ `c2c6dd1` → [hourly record](progress/2026-12-04.md#s-0012-the-release-ships-and-main-grows-a-lock)
+
+> Branch protection is the only security control whose failure mode is "you, specifically, are
+> no longer allowed to do the thing you were about to regret".
+
+**Intent.** Record the toolchain pin, the first green `verify`, the PR #5 release and the branch
+protection that now enforces the PR-only rule for `main` on the server.
+
+### 0011 · 2026-12-04 05:59Z · Step C stops guessing what the source meant (numbered 0008 on its branch; renumbered at merge)
+`docs/plan-0006-step-c` @ `8c603d4` → [hourly record](progress/2026-12-04.md#s-0011-step-c-stops-guessing-what-the-source-meant)
+
+> OCSF has no observable type for a domain, only for a host name, so `dc01.corp.example` is a
+> host when it logs on and a domain when someone asks DNS about it. Identity is contextual, even
+> for strings.
+
+**Intent.** Settle plan 0006 step C's open design questions (M1, 7045 actor, empty endpoints,
+observable types, subjects, optional fields, case, who writes expected OCSF). Turn them into a
+work breakdown that agents can build without guessing.
 ### 0010 · 2026-12-04 06:07Z · The pipeline learns to write its own obituaries (numbered 0008 on its branch; renumbered at merge)
 `feat/pipeline-p6a` @ `8c603d4` → [hourly record](progress/2026-12-04.md#s-0010-the-pipeline-learns-to-write-its-own-obituaries)
 

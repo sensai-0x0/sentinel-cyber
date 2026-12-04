@@ -22,7 +22,7 @@
   "sentinelsourcetype": "web-proxy",
   "source": "/sentinel/simulator/data-model-v1-vectors/web-proxy",
   "specversion": "1.0",
-  "subject": "au-sim-mac-402.corp.example",
+  "subject": "logs-web-proxy-2026.12.01/data-model-v1-vectors-000000000002",
   "time": "2026-12-01T09:01:00.000Z",
   "traceparent": "00-d354a0dd74de547b95e80f9a3d3f16c0-518fe91d0d6e53a8-01",
   "type": "com.github.sensai-0x0.sentinel.raw.web-proxy.v2"

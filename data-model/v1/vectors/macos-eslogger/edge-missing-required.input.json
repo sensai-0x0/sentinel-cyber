@@ -34,7 +34,7 @@
   "sentinelsourcetype": "macos-eslogger",
   "source": "/sentinel/simulator/data-model-v1-vectors/macos-eslogger",
   "specversion": "1.0",
-  "subject": "au-sim-mac-402.corp.example",
+  "subject": "logs-macos-eslogger-2026.12.01/data-model-v1-vectors-000000000004",
   "time": "2026-12-01T09:00:00.000Z",
   "traceparent": "00-e69a1f1a4ccd597793311a82261fb8df-e3273b83c40a5865-01",
   "type": "com.github.sensai-0x0.sentinel.raw.macos-eslogger.v2"

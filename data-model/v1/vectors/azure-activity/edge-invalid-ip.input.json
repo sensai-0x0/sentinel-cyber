@@ -31,7 +31,7 @@
   "sentinelsourcetype": "azure-activity",
   "source": "/sentinel/simulator/data-model-v1-vectors/azure-activity",
   "specversion": "1.0",
-  "subject": "user_0291@corp.example",
+  "subject": "logs-azure-activity-2026.12.01/data-model-v1-vectors-000000000012",
   "time": "2026-12-01T09:01:00.000Z",
   "traceparent": "00-4d4f407af4485505b594ab27236ba9fe-e115a14f0c0b587b-01",
   "type": "com.github.sensai-0x0.sentinel.raw.azure-activity.v2"
