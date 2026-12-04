@@ -47,6 +47,8 @@ pub mod flag {
     pub const INPUT_INVALID: &str = "sentinel.log.input_invalid";
     /// The normaliser itself panicked on this record; the line is a content-free stand-in.
     pub const PANICKED: &str = "sentinel.log.panicked";
+    /// Panics the hook's rate limit suppressed since the previous line (`crate::panic`).
+    pub const SUPPRESSED_PANICS: &str = "sentinel.log.suppressed_panics";
 }
 
 /// One log event before normalisation, from either language. Python sends it as JSON.

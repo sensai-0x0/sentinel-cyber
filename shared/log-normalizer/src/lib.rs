@@ -38,7 +38,7 @@ pub use normalise::{
     REDACTED, RawLog, SECRET_SCAN_SLACK, STRUCTURED, flag, normalise, normalise_json,
     normalise_json_line,
 };
-pub use panic::{PANICS_PER_SECOND, install_panic_hook};
+pub use panic::{PANICS_PER_SECOND, install_panic_hook, suppressed_panics};
 pub use record::{LOG_VERSION, LogRecord, Resource, ResourceError, Severity};
 
 /// The environment variable holding the filter, in `tracing` `Targets` syntax:

@@ -17,7 +17,10 @@ use tracing_subscriber::Layer;
 use tracing_subscriber::layer::Context;
 use tracing_subscriber::registry::LookupSpan;
 
-use crate::normalise::{MAX_BODY_CHARS, MAX_VALUE_CHARS, RawLog, SECRET_SCAN_SLACK, normalise};
+use crate::normalise::{
+    MAX_BODY_CHARS, MAX_VALUE_CHARS, RawLog, SECRET_SCAN_SLACK, flag, normalise,
+};
+use crate::panic::take_pending_suppressed;
 use crate::record::Resource;
 
 /// Where finished lines go. Each call is one complete line without its newline.
@@ -140,8 +143,15 @@ where
             dropped_attributes: 0,
             truncated: false,
         };
-        self.sink
-            .write_line(&normalise(raw, &self.resource, observed).to_json_line());
+        let mut record = normalise(raw, &self.resource, observed);
+        // Panics the hook suppressed since the last line ride on this one (crate::panic).
+        let suppressed = take_pending_suppressed();
+        if suppressed > 0 {
+            record
+                .attributes
+                .insert(flag::SUPPRESSED_PANICS.to_owned(), Value::from(suppressed));
+        }
+        self.sink.write_line(&record.to_json_line());
     }
 }
 
