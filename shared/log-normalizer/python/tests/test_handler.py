@@ -40,6 +40,12 @@ def logged() -> Iterator[tuple[logging.Logger, io.StringIO]]:
     logger.propagate = True
 
 
+def only_sentinel(logger: logging.Logger) -> None:
+    """Detach pytest's capture handler (added per test), which raises on bad records itself."""
+    for other in [h for h in logger.handlers if not isinstance(h, SentinelHandler)]:
+        logger.removeHandler(other)
+
+
 def lines(stream: io.StringIO) -> list[dict[str, Any]]:
     out = []
     for line in stream.getvalue().splitlines():
@@ -139,3 +145,57 @@ def test_configure_is_idempotent_and_reads_the_level(monkeypatch: pytest.MonkeyP
 def test_invalid_service_name_is_refused() -> None:
     with pytest.raises(ValueError, match="service name"):
         SentinelHandler("Not Valid", "0.1.0")
+
+
+# --- H1: the handler never raises at the call site -----------------------------------------
+
+
+class Boom:
+    """An object whose text conversion fails."""
+
+    def __str__(self) -> str:
+        raise RuntimeError("CONTENT-MARKER")
+
+    __repr__ = __str__
+
+
+def test_mapping_format_mismatch_does_not_raise(
+    logged: tuple[logging.Logger, io.StringIO],
+) -> None:
+    logger, stream = logged
+    only_sentinel(logger)
+    logger.info("%(user)s", {"usr": 1})  # KeyError inside getMessage
+    [record] = lines(stream)
+    assert record["body"] == "%(user)s"
+
+
+def test_argument_whose_str_raises_does_not_raise(
+    logged: tuple[logging.Logger, io.StringIO],
+) -> None:
+    logger, stream = logged
+    only_sentinel(logger)
+    logger.info("got %s", Boom())
+    logger.info(Boom())
+    records = lines(stream)
+    assert len(records) == 2
+    assert "CONTENT-MARKER" not in stream.getvalue()
+
+
+class FailingNormaliser:
+    """Stands in for the Rust binding failing in a way nobody foresaw."""
+
+    def line(self, raw_json: str, observed_unix_nano: int) -> str:
+        del raw_json, observed_unix_nano
+        raise RuntimeError("CONTENT-MARKER")
+
+
+def test_normaliser_failure_writes_the_fallback_line(
+    logged: tuple[logging.Logger, io.StringIO], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    logger, stream = logged
+    [handler] = [h for h in logger.handlers if isinstance(h, SentinelHandler)]
+    monkeypatch.setattr(handler, "_normaliser", FailingNormaliser())
+    logger.critical("incident dropped")
+    [line] = stream.getvalue().splitlines()
+    assert "CONTENT-MARKER" not in line
+    assert json.loads(line)["severity_text"] in {"ERROR", "FATAL"}

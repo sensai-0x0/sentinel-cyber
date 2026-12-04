@@ -55,7 +55,9 @@ def _value(value: object) -> object:
 def _message(record: logging.LogRecord) -> str:
     try:
         return record.getMessage()
-    except (TypeError, ValueError):  # the format string and its arguments do not match
+    # Any failure: arguments that do not match the format (TypeError, ValueError, KeyError) or an
+    # argument whose __str__ raises. A log call must never raise at its call site.
+    except Exception:  # noqa: BLE001
         return str(record.msg) if isinstance(record.msg, str) else "<unformattable message>"
 
 
@@ -102,7 +104,10 @@ class SentinelHandler(logging.Handler):
     def emit(self, record: logging.LogRecord) -> None:
         try:
             line = self.format(record)
-        except (TypeError, ValueError, RecursionError):
+        # Anything at all: a logger is infallible by contract, and the record that failed may be
+        # hostile. The fallback line carries nothing from the record. (A Rust panic cannot reach
+        # here: the binding turns it into an ERROR line.)
+        except Exception:  # noqa: BLE001
             line = _FALLBACK
         try:
             self._stream.write(line + "\n")

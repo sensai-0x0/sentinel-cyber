@@ -40,6 +40,8 @@ pub mod flag {
     pub const LEVEL_INVALID: &str = "sentinel.log.level_invalid";
     pub const TRACE_INVALID: &str = "sentinel.log.trace_invalid";
     pub const INPUT_INVALID: &str = "sentinel.log.input_invalid";
+    /// The normaliser itself panicked on this record; the line is a content-free stand-in.
+    pub const PANICKED: &str = "sentinel.log.panicked";
 }
 
 /// One log event before normalisation, from either language. Python sends it as JSON.
@@ -138,6 +140,38 @@ pub fn normalise_json(input: &str, resource: &Resource, observed: DateTime<Utc>)
         return record;
     };
     normalise(raw, resource, observed)
+}
+
+/// [`normalise_json`] as one JSON line, for callers across a language boundary (the Python
+/// binding). A panic inside the normaliser is caught here and becomes a content-free ERROR line
+/// flagged `sentinel.log.panicked`, so it never unwinds into the caller. What the panic hook prints
+/// is a separate matter: the binding installs the content-free hook ([`crate::install_panic_hook`]).
+#[must_use]
+pub fn normalise_json_line(input: &str, resource: &Resource, observed: DateTime<Utc>) -> String {
+    guarded(resource, observed, || {
+        normalise_json(input, resource, observed).to_json_line()
+    })
+}
+
+fn guarded(resource: &Resource, observed: DateTime<Utc>, f: impl FnOnce() -> String) -> String {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| {
+        // Built by hand, not through `normalise`, so whatever panicked cannot panic again here.
+        let observed = format_time(clamp_year(observed).unwrap_or(DateTime::UNIX_EPOCH));
+        LogRecord {
+            log_version: LOG_VERSION,
+            timestamp: observed.clone(),
+            observed_timestamp: observed,
+            severity_number: Severity::Error.number(),
+            severity_text: Severity::Error.text(),
+            body: "log record could not be normalised (input withheld)".to_owned(),
+            scope: "sentinel_log".to_owned(),
+            resource: resource.clone(),
+            trace_id: None,
+            span_id: None,
+            attributes: BTreeMap::from([(flag::PANICKED.to_owned(), Value::Bool(true))]),
+        }
+        .to_json_line()
+    })
 }
 
 // Independent yes/no facts about one record, each written as its own attribute.
@@ -437,6 +471,21 @@ mod tests {
         assert!(!looks_secret(
             "incident--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c"
         ));
+    }
+
+    #[test]
+    fn a_panic_while_normalising_becomes_a_content_free_error_line() {
+        let resource = Resource::new("sentinel-test", "0.0.0").unwrap();
+        let observed = DateTime::from_timestamp_nanos(1_796_342_400_000_000_000);
+        let line = guarded(&resource, observed, || panic!("CONTENT-MARKER"));
+        assert!(!line.contains("CONTENT-MARKER"), "{line}");
+        let record: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(record["severity_text"], "ERROR");
+        assert_eq!(record["timestamp"], "2026-12-04T00:00:00.000000Z");
+        assert_eq!(record["attributes"][flag::PANICKED], true);
+        // The ordinary path is unchanged.
+        let ok = normalise_json_line(r#"{"message":"m"}"#, &resource, observed);
+        assert!(ok.contains(r#""body":"m""#), "{ok}");
     }
 
     #[test]

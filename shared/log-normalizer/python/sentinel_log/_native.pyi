@@ -3,6 +3,12 @@
 from typing import Final, final
 
 LOG_VERSION: Final[int]
+MAX_INPUT_BYTES: Final[int]
+MAX_BODY_CHARS: Final[int]
+MAX_VALUE_CHARS: Final[int]
+MAX_ATTRIBUTES: Final[int]
+MAX_KEY_LEN: Final[int]
+MAX_SCOPE_LEN: Final[int]
 
 @final
 class Normaliser:

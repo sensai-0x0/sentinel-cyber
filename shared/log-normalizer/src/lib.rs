@@ -34,7 +34,7 @@ use tracing_subscriber::util::SubscriberInitExt as _;
 pub use layer::{LineSink, MemorySink, SentinelLayer, Stderr};
 pub use normalise::{
     MAX_ATTRIBUTES, MAX_BODY_CHARS, MAX_INPUT_BYTES, MAX_KEY_LEN, MAX_SCOPE_LEN, MAX_VALUE_CHARS,
-    REDACTED, RawLog, STRUCTURED, flag, normalise, normalise_json,
+    REDACTED, RawLog, STRUCTURED, flag, normalise, normalise_json, normalise_json_line,
 };
 pub use panic::{PANICS_PER_SECOND, install_panic_hook};
 pub use record::{LOG_VERSION, LogRecord, Resource, ResourceError, Severity};
