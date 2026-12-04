@@ -173,11 +173,28 @@ impl DeadLetterReason {
         }
     }
 
-    /// `<kind>: <reason>`, the value of `x-sentinel-dead-letter-reason`.
+    /// `<kind>: <reason>`, the value of `x-sentinel-dead-letter-reason`, at most
+    /// [`MAX_REASON_BYTES`] bytes (cut on a character boundary), so it always fits a header.
     #[must_use]
     pub fn text(&self) -> String {
-        format!("{}: {self}", self.kind())
+        bounded(format!("{}: {self}", self.kind()))
     }
+}
+
+/// The longest reason text, in bytes. Every reason is content-free and far shorter; the bound is
+/// a second line of defence, so a header can never outgrow an AMQP frame.
+pub const MAX_REASON_BYTES: usize = 256;
+
+/// `text` cut to at most [`MAX_REASON_BYTES`] bytes on a character boundary.
+pub(crate) fn bounded(mut text: String) -> String {
+    if text.len() > MAX_REASON_BYTES {
+        let mut end = MAX_REASON_BYTES;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+    }
+    text
 }
 
 /// A record and why it was rejected. The record is kept whole: the dead-letter publish carries
@@ -234,6 +251,47 @@ mod tests {
             reason.text(),
             "oversized: record is 10 bytes, over the 9-byte limit"
         );
+    }
+
+    /// H2 (security review of plan 0007 P1): the reason header is bounded, so it always fits an
+    /// AMQP header frame, and it is cut on a character boundary, so it stays valid UTF-8.
+    #[test]
+    fn reason_text_is_bounded_on_a_char_boundary() {
+        assert_eq!(MAX_REASON_BYTES, 256);
+        let short = "malformed: x".to_owned();
+        assert_eq!(bounded(short.clone()), short);
+        let ascii = bounded("a".repeat(10_000));
+        assert_eq!(ascii.len(), MAX_REASON_BYTES);
+        // Two-byte characters straddle the limit at an odd offset.
+        let text = format!("x{}", "é".repeat(500));
+        let cut = bounded(text.clone());
+        assert!(cut.len() <= MAX_REASON_BYTES && cut.len() >= MAX_REASON_BYTES - 1);
+        assert!(text.starts_with(&cut));
+        let four = bounded("\u{1F600}".repeat(100));
+        assert_eq!(four.len(), 256);
+        assert!(four.chars().all(|c| c == '\u{1F600}'));
+    }
+
+    #[test]
+    fn every_reason_text_is_within_the_bound() {
+        let reasons = [
+            DeadLetterReason::Normalise(NormaliseError::TooLarge {
+                len: usize::MAX,
+                max: usize::MAX,
+            }),
+            DeadLetterReason::Oversized {
+                len: usize::MAX,
+                max: usize::MAX,
+            },
+            DeadLetterReason::Poison {
+                stage: Stage::Worker,
+                delivery_count: u32::MAX,
+            },
+            DeadLetterReason::UnsupportedUdmVersion { expected: "2" },
+        ];
+        for reason in reasons {
+            assert!(reason.text().len() <= MAX_REASON_BYTES, "{reason}");
+        }
     }
 
     #[test]

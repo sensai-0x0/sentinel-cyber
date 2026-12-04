@@ -46,7 +46,7 @@ pub use config::{
     BatchConfig, CommitConfig, ConfigError, MAX_DURATION_MS, PipelineConfig, ReadinessConfig,
     ShutdownConfig,
 };
-pub use dead_letter::{DeadLetter, DeadLetterKind, DeadLetterReason, Stage};
+pub use dead_letter::{DeadLetter, DeadLetterKind, DeadLetterReason, MAX_REASON_BYTES, Stage};
 pub use health::{Health, NotReady};
 pub use memory::{
     Confirmed, ConfirmedDeadLetter, MemorySink, MemorySource, RecordGenerator, Ticker,
