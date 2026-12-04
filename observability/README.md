@@ -89,8 +89,11 @@ with Store.open("observability/data/sentinel.sqlite3") as store:
 - `commit(org, txn)`, `abort(org, txn, reason_code)` and `txn_status(org, txn)` act only inside
   `org`: a transaction UUID can be derived from (org, kind, key), so another org's transaction is
   "no such transaction".
-- `transaction()` raises before running its body if that key's transaction is already closed. If
-  the body raises anything, including `KeyboardInterrupt`, `SystemExit` or `CancelledError`, the
+- `transaction()` runs its body only in a transaction it has just created. Before the body runs,
+  it raises if that key's transaction is already closed. If it is still open (a run that died
+  without aborting, or another caller using the same key now), it aborts it as `stale.open` and
+  raises, so the retry does not continue the dead run's partial events. Retry such work under a
+  new key. If the body raises anything, including `KeyboardInterrupt`, `SystemExit` or `CancelledError`, the
   transaction is aborted (`exception.<type>`) and that exception propagates, even when the abort
   cannot be recorded (a note is added). A retry never resumes half-done work.
 - `at`, versions and the clock's value must be exact `int`s (not `bool`, not `float`). Times are
@@ -108,16 +111,18 @@ with Store.open("observability/data/sentinel.sqlite3") as store:
 - The schema is created, or checked, under one write lock (`BEGIN IMMEDIATE`) that re-reads
   `PRAGMA user_version`, so two processes opening the same new file do not race.
 - `sqlite_schema` must equal `schema.sql` exactly (SQL compared with whitespace normalised). Only
-  the tables `sqlite_stat1` to `sqlite_stat4` that `ANALYZE` writes are ignored; any other object,
-  whatever its name, is compared. A forged, stale or foreign file, or an unknown version, is
+  `sqlite_stat1` and `sqlite_stat4`, with exactly the SQL `ANALYZE` creates them with, are
+  ignored. Any other object is compared, whatever its name, `sqlite_stat2` and `sqlite_stat3`
+  (which current SQLite never writes) included. A forged, stale or foreign file, or an unknown version, is
   refused.
 - An existing file must pass `PRAGMA quick_check`, which re-checks every row against the CHECK,
   NOT NULL and type rules; a file that fails is refused. **Rules that only triggers enforce are
   not re-checked on open**: immutability, final transactions, rising versions, organisation
   boundaries and the members of `detail`. A writer that drops a trigger, writes, and recreates it
   can leave rows that break them.
-- `events()` skips a row it cannot read (one another writer left after this store opened),
-  instead of failing the whole read, logs the number skipped (never a value), and adds it to
+- `events()` re-checks every row with the writer's own code (event type, time range, and `detail`
+  must be exactly the text `record` would have written), so a row that breaks a trigger-only rule
+  is never returned. It skips such a row, or any it cannot read, instead of failing the whole read, logs the number skipped (never a value), and adds it to
   `Store.unreadable_events`.
 
 ## Status

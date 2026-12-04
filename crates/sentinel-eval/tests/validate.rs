@@ -136,7 +136,7 @@ fn observable_without_entity_is_reported_without_its_value() {
     });
     let report = validate(&[dir]);
     let found = lines(&report);
-    assert!(!found.is_empty());
+    assert!(!found.is_empty(), "expected validation errors, got none");
     for line in &found {
         assert!(line.contains("events.ndjson:"), "{line}");
         assert!(
@@ -365,7 +365,7 @@ fn hostile_text_is_escaped_in_output() {
     .unwrap();
     let report = validate(&[root]);
     let found = lines(&report);
-    assert!(!found.is_empty());
+    assert!(!found.is_empty(), "expected validation errors, got none");
     assert!(found.iter().all(|l| !l.contains('\u{1b}')), "{found:#?}");
 }
 

@@ -577,17 +577,17 @@ fn has_encoded_command_switch(cmd_line: &str) -> bool {
 
 /// Why a service image path is suspicious, if it is.
 ///
-/// Every whitespace token (quotes removed) is reduced to a program name: its last path segment
-/// on `\` or `/`, or, when that segment has no `.`, the text before an attached `/switch`
-/// (`cmd/c`). Any token whose name, without `.exe`, is a shell or script host counts, so wrappers
-/// (`conhost.exe --headless powershell`) and 8.3 names count, but `svcmd.exe` and
-/// `...\pwshagent\agent.exe` do not. A shell named as a plain argument also counts (accepted false
+/// Every whitespace token (quotes removed) is reduced to program names: its last path segment
+/// on `\` or `/`, and, when that segment has no `.`, also every `/`-separated piece of the last
+/// `\` segment, so an attached `/switch` (`cmd/c`) and a forward-slash path with no extension
+/// (`C:/Windows/System32/cmd`) both count. Any token with a name that, without `.exe`, is a shell or
+/// script host counts, so wrappers (`conhost.exe --headless powershell`) and 8.3 names
+/// (`POWERS~1`, `POWERS~2`) count, but `svcmd.exe` and `...\pwshagent\agent.exe` do not. A shell named as a plain argument also counts (accepted false
 /// positive). Paths are compared with `/` read as `\`.
 fn suspicious_service_image(image: &str) -> Option<&'static str> {
-    const HOSTS: [&str; 9] = [
+    const HOSTS: [&str; 8] = [
         "cmd",
         "powershell",
-        "powers~1",
         "pwsh",
         "mshta",
         "rundll32",
@@ -608,8 +608,9 @@ fn suspicious_service_image(image: &str) -> Option<&'static str> {
     let program = first_token(image);
     let shell = eq_ci(program, "%comspec%")
         || image.split_whitespace().any(|token| {
-            let stem = program_stem(token.trim_matches('"'));
-            HOSTS.iter().any(|h| eq_ci(stem, h))
+            any_program_stem(token.trim_matches('"'), |stem| {
+                HOSTS.iter().any(|h| eq_ci(stem, h)) || is_powershell_short_name(stem)
+            })
         });
     if shell {
         Some("service image runs a shell or script host")
@@ -622,20 +623,33 @@ fn suspicious_service_image(image: &str) -> Option<&'static str> {
     }
 }
 
-/// A token's program name without `.exe`: see [`suspicious_service_image`].
-fn program_stem(token: &str) -> &str {
-    let last = token.rsplit(['\\', '/']).next().unwrap_or(token);
-    let name = if last.contains('.') || !token.contains('/') {
-        last
-    } else {
-        let windows_last = token.rsplit('\\').next().unwrap_or(token);
-        windows_last.split('/').next().unwrap_or(windows_last)
+/// Whether `pred` holds for any program name of a token, each without `.exe`: see
+/// [`suspicious_service_image`].
+fn any_program_stem(token: &str, pred: impl Fn(&str) -> bool) -> bool {
+    let stem = |name: &str| -> bool {
+        let name = if ends_with_ci(name, ".exe") {
+            name.get(..name.len() - 4).unwrap_or(name)
+        } else {
+            name
+        };
+        pred(name)
     };
-    if ends_with_ci(name, ".exe") {
-        name.get(..name.len() - 4).unwrap_or(name)
-    } else {
-        name
+    let last = token.rsplit(['\\', '/']).next().unwrap_or(token);
+    if stem(last) {
+        return true;
     }
+    if last.contains('.') || !token.contains('/') {
+        return false;
+    }
+    let windows_last = token.rsplit('\\').next().unwrap_or(token);
+    windows_last.split('/').any(stem)
+}
+
+/// The 8.3 short name of `powershell.exe`: `POWERS~` and a digit run (`POWERS~1`, `POWERS~12`).
+fn is_powershell_short_name(stem: &str) -> bool {
+    stem.get(..7).is_some_and(|head| eq_ci(head, "powers~"))
+        && stem.len() > 7
+        && stem.bytes().skip(7).all(|b| b.is_ascii_digit())
 }
 
 /// The first token of a command line: up to the closing quote if it starts with one, else up to

@@ -63,12 +63,16 @@ def build(
     sequence: int,
     source_type: str,
     time: datetime,
-    subject: str,
     data: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """Wrap a native record. Plain dict on the hot path; `CloudEvent` validates it in tests."""
+    """Wrap a native record. Plain dict on the hot path; `CloudEvent` validates it in tests.
+
+    `subject` is `<index>/<document id>` and `id` is `log_id(index, document id)` (ADR 0006),
+    so the pipeline can resolve the record's identity without trusting the payload.
+    """
+    index = index_name(source_type, time)
     document_id = f"{simulation_id}-{sequence:012d}"
-    identifier = log_id(index_name(source_type, time), document_id)
+    identifier = log_id(index, document_id)
     return {
         "specversion": SPEC_VERSION,
         "id": identifier,
@@ -76,7 +80,7 @@ def build(
         "type": f"{TYPE_PREFIX}.{source_type}.{TYPE_VERSION}",
         "time": iso_ms(time),
         "datacontenttype": "application/json",
-        "subject": subject,
+        "subject": f"{index}/{document_id}",
         "sentinelorigin": ORIGIN,
         "sentinelsourcetype": source_type,
         "traceparent": f"00-{trace_id(identifier)}-{span_id(identifier)}-01",

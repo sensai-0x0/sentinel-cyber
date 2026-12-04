@@ -1,0 +1,112 @@
+# Events
+
+Sentinel has traces, logs and dead-letter queues for every event that flows through it. This is
+the one for the people and agents building it.
+
+Every work session starts with an entry here. The entry says what the hour is trying to move and
+pays the mandatory toll: one dry, nerdy aside. The substance lives one hop away in
+`progress/YYYY-MM-DD.md`. The destination lives in [`objectives.md`](objectives.md) and is allowed
+to move — silently is not.
+
+## Rules of the log
+
+- **Newest first.** Add new entries directly under this section. Never rewrite an old entry;
+  a correction is a new entry that points at the old number.
+- **One entry per session**, and at least one per hour of continuous work — the log is a pulse,
+  not a post-mortem. A session that crosses midnight UTC keeps the hour it started in.
+- **The joke is mandatory.** If an hour cannot be described in one dry aside, it has not been
+  understood yet.
+- **Substance over ceremony.** The linked hourly record carries intent, changes, evidence and
+  next steps. This file is the index, not the essay.
+- **Evidence, not vibes.** Status claims point at a path, a command, or a commit.
+
+Template:
+
+```
+### NNNN · YYYY-MM-DD HH:MMZ · Title
+`branch` @ `base-sha` → [hourly record](progress/YYYY-MM-DD.md#s-nnnn-slug)
+
+> one-line nerdy aside
+
+**Intent.** What this session is trying to move, in two sentences at most.
+```
+
+---
+
+### 0006 · 2026-12-04 03:35Z · The emitter gets a front door
+`feat/simulator-entrypoint` @ `0e15db8` → [hourly record](progress/2026-12-04.md#s-0006-the-emitter-gets-a-front-door)
+
+> The console script pointed at a module that did not exist, which is one way to keep a simulator
+> from simulating. The first envelope then omitted `sentinelsourcetype`, so the pipeline would
+> have rejected 108,000 beautifully formed events for the same reason.
+
+**Intent.** Wire the day generators into `emitter/main.py`, make the envelope canonical, and put
+the simulator behind `scripts/verify.sh` so "it runs" is a gate rather than a memory.
+
+---
+
+### 0005 · 2026-12-04 03:32Z · The spec pack goes home
+`chore/untrack-synthetic-enterprise` @ `0e15db8` → [hourly record](progress/2026-12-04.md#s-0005-the-spec-pack-goes-home)
+
+> `git rm --cached`: the polite way to tell a folder it can stay, just not in the photo.
+
+**Intent.** Stop tracking `simulator/sentinel_synthetic_enterprise/` and keep it local only, by
+owner decision, reversing the tracking choice in `44acf6d` for this folder alone.
+
+---
+
+### 0004 · 2026-12-04 03:10Z · The simulator learns to have a day
+`feat/simulator-generators` @ `353c7d4` → [hourly record](progress/2026-12-04.md#s-0004-the-simulator-learns-to-have-a-day)
+
+> The emitter could describe a person's day, but crashed the moment it tried to have one. A cache
+> keyed on a Pydantic model is a very confident way to say "I have never run this".
+
+**Intent.** Fold the last unmerged branch into develop: the human, service and background day
+generators. Fix what stopped them running, prove them with a test, and retire the branch that
+still carried restricted ground truth.
+
+**Finding.** The branch's ground truth is also in the published history of `develop` and `main`.
+Recorded in the hourly record; the history rewrite is left to the owner.
+
+---
+
+### 0003 · 2026-12-04 02:57Z · One develop, no forks in the timeline
+`reconcile/develop-2026-12-04` @ `18bcc78` → [hourly record](progress/2026-12-04.md#s-0003-one-develop-no-forks-in-the-timeline)
+
+> The repository had more alternate timelines than a comic-book reboot. We kept the one where the
+> gates pass and the secrets stay ignored.
+
+**Intent.** Reconcile the local develop line (7 ahead, 30 behind) with origin: keep the Clippy fix
+and the security ignores, drop the superseded parallel workspace, merge the log, remove stale
+worktrees, and push a green develop.
+
+---
+
+### 0002 · 2026-12-04 02:05Z · The map grew faster than the territory
+`docs/hourly-progress-log` @ `18bcc78` → [hourly record](progress/2026-12-04.md#s-0002-the-map-grew-faster-than-the-territory)
+
+> Thirty commits landed while the flight recorder was still doing pre-flight checks. The map says
+> v2 now; the territory has already moved on to ATLAS and a detection cascade.
+
+**Intent.** Rebase the log onto `origin/develop` and record what actually landed: canonical model
+v2, the Rust normaliser, the Python workspace, ATLAS and the cascade plans. Then restate the
+objectives against that reality instead of the v1 world entry 0001 described.
+
+---
+
+### 0001 · 2026-12-03 13:12Z · Cold boot: the repo grows a flight recorder
+`docs/hourly-progress-log` @ `ff25050` → [hourly record](progress/2026-12-03.md#s-0001-cold-boot)
+
+> Two agents walked into the same working tree. The index left first.
+
+**Intent.** Give Sentinel a memory of its own construction: one hour, one entry, one honest
+account of what we were trying to achieve and what actually happened. The code says *how*, the
+ADRs say *why*; this says *where were we, and what does the next hour owe*.
+
+**What it establishes.** `docs/EVENTS.md` is the index and the ritual; `docs/progress/` holds the
+hourly detail; `docs/objectives.md` holds the evolving destination; `AGENTS.md` tells every future
+session to start here. Git remains the source of truth for the diff — this is the commentary track.
+
+**Why now.** The system under construction is aggressively observable. Its builders were not.
+The first entry was written during a concurrent session in the shared checkout, which is either
+irony or a requirements document.

@@ -4,10 +4,10 @@
 //! of `schemas/log/v1/log-record.schema.json` (OpenTelemetry Logs Data Model field names), with
 //! UTC timestamps, OpenTelemetry severities, and attributes that have been checked:
 //!
-//! - unsafe characters (controls, bidi overrides, zero-width, line separators) are replaced, and
-//!   long text is cut, so a log line can never be forged or hide text;
-//! - keys that name a secret or event content, and values that look like a credential, are
-//!   replaced with `[redacted]`;
+//! - unsafe characters (controls, line separators and every invisible format character) are
+//!   replaced, and long text is cut, so a log line can never be forged or hide text;
+//! - keys that name a secret, event content or label material, and values that hold a credential
+//!   anywhere, are replaced with `[redacted]`; a credential in the body is replaced in place;
 //! - nested values are replaced and invalid keys dropped, and every such change is flagged with a
 //!   `sentinel.log.*` attribute so it is visible, never silent.
 //!
@@ -24,6 +24,7 @@ mod panic;
 #[cfg(feature = "python")]
 mod python;
 mod record;
+mod secrets;
 
 use tracing::Level;
 use tracing_subscriber::Layer as _;
@@ -34,9 +35,10 @@ use tracing_subscriber::util::SubscriberInitExt as _;
 pub use layer::{LineSink, MemorySink, SentinelLayer, Stderr};
 pub use normalise::{
     MAX_ATTRIBUTES, MAX_BODY_CHARS, MAX_INPUT_BYTES, MAX_KEY_LEN, MAX_SCOPE_LEN, MAX_VALUE_CHARS,
-    REDACTED, RawLog, STRUCTURED, flag, normalise, normalise_json,
+    REDACTED, RawLog, SECRET_SCAN_SLACK, STRUCTURED, flag, normalise, normalise_json,
+    normalise_json_line,
 };
-pub use panic::{PANICS_PER_SECOND, install_panic_hook};
+pub use panic::{PANICS_PER_SECOND, install_panic_hook, suppressed_panics};
 pub use record::{LOG_VERSION, LogRecord, Resource, ResourceError, Severity};
 
 /// The environment variable holding the filter, in `tracing` `Targets` syntax:

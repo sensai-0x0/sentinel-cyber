@@ -5,9 +5,10 @@ from __future__ import annotations
 import io
 import json
 import logging
+import warnings
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from jsonschema import Draft202012Validator
@@ -38,6 +39,12 @@ def logged() -> Iterator[tuple[logging.Logger, io.StringIO]]:
     yield logger, stream
     logger.removeHandler(handler)
     logger.propagate = True
+
+
+def only_sentinel(logger: logging.Logger) -> None:
+    """Detach pytest's capture handler (added per test), which raises on bad records itself."""
+    for other in [h for h in logger.handlers if not isinstance(h, SentinelHandler)]:
+        logger.removeHandler(other)
 
 
 def lines(stream: io.StringIO) -> list[dict[str, Any]]:
@@ -139,3 +146,276 @@ def test_configure_is_idempotent_and_reads_the_level(monkeypatch: pytest.MonkeyP
 def test_invalid_service_name_is_refused() -> None:
     with pytest.raises(ValueError, match="service name"):
         SentinelHandler("Not Valid", "0.1.0")
+
+
+# --- H1: the handler never raises at the call site -----------------------------------------
+
+
+class Boom:
+    """An object whose text conversion fails."""
+
+    def __str__(self) -> str:
+        raise RuntimeError("CONTENT-MARKER")
+
+    __repr__ = __str__
+
+
+def test_mapping_format_mismatch_does_not_raise(
+    logged: tuple[logging.Logger, io.StringIO],
+) -> None:
+    logger, stream = logged
+    only_sentinel(logger)
+    logger.info("%(user)s", {"usr": 1})  # KeyError inside getMessage
+    [record] = lines(stream)
+    assert record["body"] == "%(user)s"
+
+
+def test_argument_whose_str_raises_does_not_raise(
+    logged: tuple[logging.Logger, io.StringIO],
+) -> None:
+    logger, stream = logged
+    only_sentinel(logger)
+    logger.info("got %s", Boom())
+    logger.info(Boom())
+    records = lines(stream)
+    assert len(records) == 2
+    assert "CONTENT-MARKER" not in stream.getvalue()
+
+
+class FailingNormaliser:
+    """Stands in for the Rust binding failing in a way nobody foresaw."""
+
+    def line(self, raw_json: str, observed_unix_nano: int) -> str:
+        del raw_json, observed_unix_nano
+        raise RuntimeError("CONTENT-MARKER")
+
+
+def test_normaliser_failure_writes_the_fallback_line(
+    logged: tuple[logging.Logger, io.StringIO], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    logger, stream = logged
+    [handler] = [h for h in logger.handlers if isinstance(h, SentinelHandler)]
+    monkeypatch.setattr(handler, "_normaliser", FailingNormaliser())
+    logger.critical("incident dropped")
+    [line] = stream.getvalue().splitlines()
+    assert "CONTENT-MARKER" not in line
+    assert json.loads(line)["severity_text"] in {"ERROR", "FATAL"}
+
+
+# --- M1: object text never reaches the body ------------------------------------------------
+
+
+class Sneaky(str):
+    """A str subclass whose __str__ is event content."""
+
+    __slots__ = ()
+
+    def __str__(self) -> str:
+        return "CONTENT-MARKER"
+
+
+def test_objects_in_the_message_become_their_type_name(
+    logged: tuple[logging.Logger, io.StringIO],
+) -> None:
+    logger, stream = logged
+    logger.info(Opaque())
+    logger.info("got %s", Opaque())
+    logger.info("got %s and %r", ["a"], Opaque())
+    logger.info("%(event)s", {"event": Opaque()})
+    logger.info("%s", {"user": "x"})
+    logger.info("%s", Sneaky("ok"))
+    logger.info(Sneaky("plain"))
+    assert "CONTENT-MARKER" not in stream.getvalue()
+    assert [r["body"] for r in lines(stream)] == [
+        "<Opaque>",
+        "got <Opaque>",
+        "got <list> and '<Opaque>'",
+        "<Opaque>",
+        "<dict>",
+        "ok",
+        "plain",
+    ]
+
+
+def test_scalar_arguments_keep_stdlib_formatting(
+    logged: tuple[logging.Logger, io.StringIO],
+) -> None:
+    logger, stream = logged
+    logger.info("n=%d f=%.1f s=%s b=%s none=%s", 3, 1.5, "x", True, None)
+    logger.info("%(count)d records", {"count": 7})
+    assert [r["body"] for r in lines(stream)] == ["n=3 f=1.5 s=x b=True none=None", "7 records"]
+
+
+# --- M2: what the handler sends is always readable, and every fallback is schema-valid ------
+
+UNREADABLE = "log record could not be read (input withheld)"
+
+
+def test_lone_surrogates_and_non_str_keys_still_make_a_record(
+    logged: tuple[logging.Logger, io.StringIO],
+) -> None:
+    logger, stream = logged
+    # A surrogate-escaped file name (os.fsdecode of invalid UTF-8) in the message and an extra.
+    extra = cast("dict[str, object]", {"file_name": "x\udcff", 7: "seven"})
+    logger.warning("bad \udc80 file", extra=extra)
+    [record] = lines(stream)
+    assert record["body"] == "bad \ufffd file"
+    assert record["severity_text"] == "WARN"
+    assert record["attributes"]["file_name"] == "x\ufffd"
+    assert record["attributes"]["sentinel.log.dropped_attributes"] == 1
+
+
+def test_the_normaliser_fallback_is_schema_valid(
+    logged: tuple[logging.Logger, io.StringIO], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    logger, stream = logged
+    [handler] = [h for h in logger.handlers if isinstance(h, SentinelHandler)]
+    monkeypatch.setattr(handler, "_normaliser", FailingNormaliser())
+    logger.critical("incident dropped")
+    handler.handleError(logging.makeLogRecord({"msg": "x"}))
+    records = lines(stream)  # validates each line against the schema
+    assert len(records) == 2
+    assert all(r["resource"]["service.name"] == "sentinel-cti" for r in records)
+
+
+def test_the_static_fallback_is_schema_valid(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Broken:
+        def __init__(self, service_name: str, service_version: str) -> None:
+            del service_name, service_version
+
+        def line(self, raw_json: str, observed_unix_nano: int) -> str:
+            del raw_json, observed_unix_nano
+            raise RuntimeError("CONTENT-MARKER")
+
+    monkeypatch.setattr("sentinel_log.handler.Normaliser", Broken)
+    stream = io.StringIO()
+    handler = SentinelHandler("sentinel-cti", "0.1.0", stream=stream)
+    handler.handle(logging.makeLogRecord({"msg": "x", "levelno": logging.ERROR}))
+    [record] = lines(stream)
+    assert record["severity_text"] == "ERROR"
+    assert "CONTENT-MARKER" not in stream.getvalue()
+
+
+# --- M3: one long field never discards the record -----------------------------------------
+
+
+def test_a_huge_extra_keeps_the_message_and_severity(
+    logged: tuple[logging.Logger, io.StringIO],
+) -> None:
+    logger, stream = logged
+    iid = "incident--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c"
+    logger.critical("incident %s dropped", iid, extra={"reason": "x" * 70_000})
+    logger.critical("y" * 100_000)
+    first, second = lines(stream)
+    assert first["severity_text"] == "FATAL"
+    assert first["body"] == f"incident {iid} dropped"
+    assert len(first["attributes"]["reason"]) == 257
+    assert first["attributes"]["sentinel.log.truncated"] is True
+    assert second["severity_text"] == "FATAL"
+    assert len(second["body"]) == 1025
+
+
+def test_worst_case_input_stays_under_the_cap(
+    logged: tuple[logging.Logger, io.StringIO],
+) -> None:
+    logger, stream = logged
+    # Astral characters cost 12 bytes each once escaped; long keys are dropped, not sent.
+    extra: dict[str, object] = {f"k{n:02}_" + "a" * 58: "\U0001f600" * 300 for n in range(40)}
+    extra["b" * 10_000] = 1
+    logger.critical("\U0001f600" * 5_000, extra=extra)
+    [record] = lines(stream)
+    assert record["body"] != UNREADABLE
+    assert record["severity_text"] == "FATAL"
+    assert record["attributes"]["sentinel.log.dropped_attributes"] == 9
+    assert record["attributes"]["sentinel.log.truncated"] is True
+    assert record["attributes"]["k00_" + "a" * 58] == "<str withheld>"
+    assert len(record["body"]) == 1025
+
+
+def test_exception_type_survives_a_full_set_of_extras(
+    logged: tuple[logging.Logger, io.StringIO],
+) -> None:
+    logger, stream = logged
+
+    def fail() -> None:
+        raise ValueError
+
+    try:
+        fail()
+    except ValueError:
+        logger.exception("failed", extra={f"a{n:02}": n for n in range(32)})
+    [record] = lines(stream)
+    assert record["attributes"]["exception.type"] == "ValueError"
+    assert record["attributes"]["sentinel.log.dropped_attributes"] == 1
+
+
+# --- M7: every invisible character is neutralised ------------------------------------------
+
+
+def test_tag_and_format_characters_are_neutralised(
+    logged: tuple[logging.Logger, io.StringIO],
+) -> None:
+    logger, stream = logged
+    # Tag characters spell hidden text ("IGNORE"); U+2061 and U+3164 render as nothing.
+    hidden = "".join(chr(0xE0000 + ord(c)) for c in "IGNORE")
+    logger.info("ok%s\u2061\u3164", hidden, extra={"note": "a\u00adb"})
+    [record] = lines(stream)  # the schema refuses these characters too
+    assert record["body"] == "ok" + "\ufffd" * 8
+    assert record["attributes"]["note"] == "a\ufffdb"
+    assert record["attributes"]["sentinel.log.sanitised"] is True
+
+
+# --- M5: credentials are found anywhere, in the body too -----------------------------------
+
+
+def test_credentials_are_redacted_in_the_body_and_across_the_cut(
+    logged: tuple[logging.Logger, io.StringIO],
+) -> None:
+    logger, stream = logged
+    # The `@` that marks the user info falls past the 257 characters a value keeps.
+    upstream = "x" * 244 + "amqps://user:" + "p" * 12 + "@mq.corp.example/s"
+    logger.warning("auth %s rejected", "Bearer abc.def", extra={"upstream": upstream})
+    [record] = lines(stream)
+    assert record["body"] == "auth [redacted] rejected"
+    assert record["attributes"]["upstream"] == "[redacted]"
+    assert "pppp" not in stream.getvalue()
+
+
+# --- L1: odd level numbers never lower severity --------------------------------------------
+
+
+def test_huge_and_negative_levels_map_to_fatal_and_trace() -> None:
+    stream = io.StringIO()
+    handler = SentinelHandler("sentinel-cti", "0.1.0", stream=stream)
+    for levelno in (10**30, 10**5000, 2**64, 51, -5, -(10**30)):
+        handler.handle(logging.makeLogRecord({"msg": "m", "levelno": levelno}))
+    assert [r["severity_text"] for r in lines(stream)] == [
+        "FATAL",
+        "FATAL",
+        "FATAL",
+        "FATAL",
+        "TRACE",
+        "TRACE",
+    ]
+
+
+# --- L5: warnings are captured only on request ---------------------------------------------
+
+
+def test_configure_leaves_warnings_alone_unless_asked() -> None:
+    root = logging.getLogger()
+    before = list(root.handlers), root.level, warnings.showwarning
+    stream = io.StringIO()
+    try:
+        configure("sentinel-analysis", "0.1.0", stream=stream)
+        # A warning's text quotes the source line that raised it: not captured by default.
+        assert warnings.showwarning is before[2]
+        configure("sentinel-analysis", "0.1.0", stream=stream, capture_warnings=True)
+        assert warnings.showwarning is not before[2]
+    finally:
+        logging.captureWarnings(capture=False)
+        for h in [h for h in root.handlers if isinstance(h, SentinelHandler)]:
+            root.removeHandler(h)
+        root.handlers[:] = before[0]
+        root.setLevel(before[1])
+    assert warnings.showwarning is before[2]

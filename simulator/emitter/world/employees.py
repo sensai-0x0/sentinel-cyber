@@ -66,8 +66,12 @@ def build_identities(
             sam = f"user_{number:04d}"
             identities.append(
                 _identity(
-                    sam, role_name, role, organisation.domain,
-                    weighted_choice(rng, organisation.timezones), next(seats).id,
+                    sam,
+                    role_name,
+                    role,
+                    organisation.domain,
+                    weighted_choice(rng, organisation.timezones),
+                    next(seats).id,
                     home_egress(number - 1),
                 )
             )
@@ -78,8 +82,13 @@ def build_identities(
             server = servers[(number - 1) % len(servers)]
             identities.append(
                 _identity(
-                    f"service_{number:04d}", role_name, role, organisation.domain,
-                    "UTC", server.id, server.static_ip or "",
+                    f"service_{number:04d}",
+                    role_name,
+                    role,
+                    organisation.domain,
+                    "UTC",
+                    server.id,
+                    server.static_ip or "",
                 )
             )
     return tuple(identities)

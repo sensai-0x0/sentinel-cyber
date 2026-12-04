@@ -27,7 +27,8 @@ workspace.
 
 | Path | What |
 |---|---|
-| `emitter/main.py` | Entry point `sentinel-emitter` (or `python -m emitter`). Commands `check` and `emit`. |
+| `emitter/main.py` | Entry point `sentinel-emitter` (or `python -m emitter`). Emits benign telemetry as CloudEvents. |
+| `emitter/publishers/` | Where records go: NDJSON (`jsonl`) or RabbitMQ `sentinel.raw` (`rabbitmq`). |
 | `emitter/config.py` | Typed settings from `config/*.yaml` and the environment. Frozen models; unknown keys fail. |
 | `emitter/world/` | The organisation: employees, endpoints, applications, resources. Built from the seed. |
 | `emitter/generators/` | Source-native telemetry: `authentication`, `endpoint`, `network`, `database`, `cloud`, `business`. |
@@ -36,18 +37,19 @@ workspace.
 | `emitter/envelope.py` | Wraps a native record in a CloudEvents `RawRecord`. |
 | `emitter/ids.py`, `emitter/rng.py` | Deterministic IDs; seeded random streams (`derive`). |
 | `config/generation.yaml`, `organisation.yaml`, `scenarios.yaml` | The only configuration. Public. |
-| `tests/` | `test_secret_plan.py` (seed and plan secrecy, determinism, windows) and `test_main.py` (entry point). |
+| `tests/` | Seed and plan secrecy, determinism, the entry point, generators, the envelope schema, ID parity, and an opt-in RabbitMQ test. |
 
-The commands:
+The command (`simulator/README.md` has the full set of flags):
 
 | Command | State | What it does |
 |---|---|---|
-| `sentinel-emitter check` | Built | Loads the config, builds the world, places every scenario, and prints only the world's size and "every enabled scenario fits the run". It never prints a time, the indicator or the seed. |
-| `sentinel-emitter emit` | **Not built** | Prints that it is not built and exits with status 3. Nothing is emitted. The activity model, the scenario generator and the ground-truth writer are still to come. |
+| `sentinel-emitter --days N --output PATH` | Built | Emits N simulated days of benign telemetry as NDJSON (stdout by default). |
+| `sentinel-emitter --broker` | Built | Publishes the same CloudEvents to `sentinel.raw` on RabbitMQ (`SENTINEL_EMITTER_AMQP_URL`). |
+| Scenarios and ground truth | **Not built** | The scenario emitters and the restricted ground-truth writer are still to come. The command says so at startup and never writes labels. |
 
 `docs/emitter-structure.md` describes the layout "as specified" (`app/`, `scenarios/`,
-`ground_truth/`, `publishers/`). The code uses `emitter/`, and the scenario, ground-truth and
-publisher parts do not exist yet. Use `simulator/AGENTS.md` for the current layout.
+`ground_truth/`, `publishers/`). The code uses `emitter/`, and the scenario and ground-truth
+parts do not exist yet. Use `simulator/AGENTS.md` for the current layout.
 
 ### The seed and the schedule
 

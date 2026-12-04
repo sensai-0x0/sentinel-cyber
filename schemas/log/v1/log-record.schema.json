@@ -3,7 +3,7 @@
   "$id": "https://github.com/sensai-0x0/sentinel-cyber/schemas/log/v1/log-record.schema.json",
   "title": "Sentinel log record v1",
   "description": "One line of service log output, written by the shared normaliser (shared/log-normalizer) for every Rust and Python service. Field names follow the OpenTelemetry Logs Data Model (Timestamp, ObservedTimestamp, SeverityNumber, SeverityText, Body, Resource, InstrumentationScope, Attributes, TraceId, SpanId) in snake_case. Logs carry identifiers, counts and codes only: never event content, secrets or labels.",
-  "$comment": "v1 (2026-12-04): first version. Attribute keys under sentinel.log.* are written by the normaliser only.",
+  "$comment": "v1 (2026-12-04): first version. Attribute keys under sentinel.log.* are written by the normaliser only. 2026-12-04 tightening (security review M7, same log_version): SafeText now also refuses every Unicode format character (Cf, tag characters included) and the invisible fillers. Evidence every in-repository producer conforms: the only producer is shared/log-normalizer, which neutralises the same set in the same change (tests/schema.rs, the shared vectors and every schema-validated test line). No consumer outside the repository reads v1: it has not left the feature branch. Rollout: consumers first (none in the repository read log lines), then the producer.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -68,9 +68,10 @@
       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$"
     },
     "SafeText": {
-      "description": "Text with no control, bidirectional, zero-width or line-separator characters.",
+      "description": "Text with no control, bidirectional, zero-width, line-separator or other invisible characters: C0/C1 controls, every Unicode 16 format character (category Cf, tag characters included) and the invisible fillers U+034F, U+115F, U+1160, U+17B4-U+17B5, U+180B-U+180F, U+3164 and U+FFA0. The normaliser replaces each with U+FFFD (tab, CR and LF with a space).",
+      "$comment": "BMP characters are regex escapes; astral ones are JSON surrogate-pair escapes, which JSON parsing turns into the literal characters (Python re and Rust regex spell astral escapes differently). Keep in step with INVISIBLE in shared/log-normalizer/src/normalise.rs; tests/schema.rs checks one character of every range.",
       "type": "string",
-      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u200b-\\u200f\\u2028-\\u202e\\u2066-\\u2069\\ufeff]*$"
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u0600-\\u0605\\u061c\\u06dd\\u070f\\u0890-\\u0891\\u08e2\\u115f-\\u1160\\u17b4-\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ufeff\\uffa0\\ufff9-\\ufffb\ud804\udcbd\ud804\udccd\ud80d\udc30-\ud80d\udc3f\ud82f\udca0-\ud82f\udca3\ud834\udd73-\ud834\udd7a\udb40\udc00-\udb40\udc7f]*$"
     }
   }
 }

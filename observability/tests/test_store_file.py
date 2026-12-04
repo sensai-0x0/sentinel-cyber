@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from sentinel_obs import SCHEMA_VERSION, ObservabilityError, PrincipalKind, Store
+from sentinel_obs import MAX_INT, SCHEMA_VERSION, ObservabilityError, PrincipalKind, Store
 
 Bare = Callable[[Path], sqlite3.Connection]
 
@@ -154,6 +154,47 @@ def test_real_statistics_tables_are_allowed(db_path: Path, bare: Bare) -> None:
         assert store.org("corp") == org
 
 
+# Re-review round 3, Low-4: a table under a statistics name is ignored only if it is exactly what
+# ANALYZE writes. Anything else is a place to hide data.
+@pytest.mark.parametrize(
+    ("name", "sql"),
+    [
+        ("sqlite_stat2", "CREATE TABLE sqlite_stat2(secret_label TEXT, password TEXT)"),
+        ("sqlite_stat3", "CREATE TABLE sqlite_stat3(tbl,idx,neq,nlt,ndlt,sample)"),
+        ("sqlite_stat1", "CREATE TABLE sqlite_stat1(tbl,idx,stat,exfil)"),
+        ("sqlite_stat4", "CREATE TABLE sqlite_stat4(tbl,idx,stat)"),
+    ],
+)
+def test_a_table_disguised_as_statistics_is_refused(
+    db_path: Path, bare: Bare, name: str, sql: str
+) -> None:
+    _create(db_path)
+    raw = bare(db_path)
+    raw.execute("CREATE TABLE planted (a, b, c, d, e, f)")
+    raw.execute("INSERT INTO planted VALUES ('hidden', 'data', 1, 2, 3, 4)")
+    raw.execute("PRAGMA writable_schema = ON")
+    raw.execute(
+        "UPDATE sqlite_schema SET name = ?, tbl_name = ?, sql = ? WHERE name = 'planted'",
+        (name, name, sql),
+    )
+    raw.close()
+    with pytest.raises(ObservabilityError, match="schema does not match"):
+        Store.open(db_path)
+
+
+def test_a_virtual_table_named_like_statistics_is_refused(db_path: Path, bare: Bare) -> None:
+    _create(db_path)
+    raw = bare(db_path)
+    raw.execute("PRAGMA writable_schema = ON")
+    raw.execute(
+        "INSERT INTO sqlite_schema VALUES ('table', 'sqlite_stat1', 'sqlite_stat1', 0, "
+        "'CREATE VIRTUAL TABLE sqlite_stat1 USING nosuchmodule(x)')"
+    )
+    raw.close()
+    with pytest.raises(ObservabilityError):
+        Store.open(db_path)
+
+
 def test_a_foreign_database_is_refused(db_path: Path) -> None:
     db_path.parent.mkdir(mode=0o700)
     with contextlib.closing(sqlite3.connect(db_path)) as other:
@@ -283,3 +324,65 @@ def test_events_skips_and_counts_a_row_it_cannot_read(
         assert [row.event_uuid for row in store.events(org)] == [good]
         assert store.unreadable_events == 1
     assert "/etc/passwd" not in caplog.text
+
+
+def _plant_detail(
+    raw: sqlite3.Connection, number: int, detail: str, at: int = 0, kind: str = "service.seen"
+) -> None:
+    """A row that meets every CHECK (so the file still opens) but breaks the trigger-only rules on
+    `detail` or the clock: what a writer that drops `event_insert` can leave behind."""
+    (trigger,) = raw.execute("SELECT sql FROM sqlite_schema WHERE name = 'event_insert'").fetchone()
+    raw.execute("DROP TRIGGER event_insert")
+    try:
+        raw.execute(
+            "INSERT INTO event (event_uuid, org_uuid, actor_uuid, type, at, detail) "
+            "SELECT ?, org_uuid, principal_uuid, ?, ?, ? "
+            "FROM principal WHERE kind = 'service' LIMIT 1",
+            (f"1d1d1d1d-1d1d-4d1d-8d1d-{number:012d}", kind, at, detail),
+        )
+    finally:
+        raw.execute(trigger)
+
+
+_BAD_DETAILS = [
+    '{"password":"Hunter2 rm -rf /","nested":{"token":"x"},"f":1.5e308,"g":1e999}',
+    '{"nested":{"marking":"x"}}',
+    '{"outcome":1.5}',
+    '{"outcome":"Hunter2"}',
+    '{"outcome":"ok","outcome":"x"}',
+    '{"outcome": "ok"}',
+    '{"records":1,"outcome":"ok"}',
+    '{"records":99999999999999999999999}',
+    '{"records":NaN}',
+]
+
+
+@pytest.mark.parametrize("detail", _BAD_DETAILS)
+def test_events_skips_a_detail_only_triggers_would_refuse(
+    db_path: Path, bare: Bare, caplog: pytest.LogCaptureFixture, detail: str
+) -> None:
+    with Store.open(db_path) as store:
+        org = store.org("corp")
+        svc = store.user(org, "sentineld", kind=PrincipalKind.SERVICE)
+        good = store.record("service.started", org=org, actor=svc, at=1)
+    with contextlib.suppress(sqlite3.Error):  # some are refused by the CHECK: nothing to read
+        _plant_detail(bare(db_path), 1, detail)
+    with Store.open(db_path) as store:
+        assert [row.event_uuid for row in store.events(org)] == [good]
+        planted = bare(db_path).execute("SELECT count(*) FROM event").fetchone()[0] - 1
+        assert store.unreadable_events == planted
+    for secret in ("Hunter2", "token", "password"):
+        assert secret not in caplog.text
+
+
+def test_events_skips_a_row_out_of_form_written_after_open(db_path: Path, bare: Bare) -> None:
+    with Store.open(db_path) as store:
+        org = store.org("corp")
+        store.user(org, "sentineld", kind=PrincipalKind.SERVICE)
+        raw = bare(db_path)
+        raw.execute("PRAGMA ignore_check_constraints = ON")
+        _plant_detail(raw, 2, "{}", at=-5)
+        _plant_detail(raw, 3, "{}", at=MAX_INT + 1)
+        _plant_detail(raw, 4, "{}", kind="Not A Type")
+        assert store.events(org) == []
+        assert store.unreadable_events == 3

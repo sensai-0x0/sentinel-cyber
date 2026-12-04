@@ -71,6 +71,18 @@ uv run --package <member> pytest  # Python, per workspace member
 
 A change is done only when `scripts/verify.sh` passes.
 
+## Working log
+
+Work is observable, including ours. At the start of every work session:
+
+1. Add one entry to `docs/EVENTS.md` (newest first): what this hour moves, plus the mandatory dry
+   nerdy aside.
+2. Open or extend `docs/progress/YYYY-MM-DD.md`: intent, changes, evidence, next.
+3. Update `docs/objectives.md` when the destination or a milestone's state moves.
+
+Never rewrite an old entry; a correction is a new entry. The template is at the top of
+`docs/EVENTS.md`.
+
 ## Invariants
 1. **Never silently drop a Critical.** On internal failure, forward at rule severity and say why.
 2. **Only `high` and `critical` reach OpenCTI**, but incidents carry **all** their members,

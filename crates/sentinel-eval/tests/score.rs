@@ -116,8 +116,16 @@ fn perfect_prediction_passes_every_gate() {
     assert_eq!((c.techniques.covered, c.techniques.expected), (6, 6));
     assert_eq!(c.order_ok, Some(true));
     assert!(c.complete);
-    assert!(report.benign_leakage.is_empty());
-    assert!(report.integrity_violations.is_empty());
+    assert!(
+        report.benign_leakage.is_empty(),
+        "{:?}",
+        report.benign_leakage
+    );
+    assert!(
+        report.integrity_violations.is_empty(),
+        "{:?}",
+        report.integrity_violations
+    );
 }
 
 #[test]
@@ -328,7 +336,11 @@ fn swapped_chain_fails_order_and_integrity() {
     assert!(passed(&report, GATE_BENIGN_LEAKAGE));
     let c = report.expected[0].completeness.as_ref().unwrap();
     assert_eq!(c.order_ok, Some(false));
-    assert!(!report.integrity_violations.is_empty());
+    assert!(
+        !report.integrity_violations.is_empty(),
+        "{:?}",
+        report.integrity_violations
+    );
     assert!(
         report
             .integrity_violations

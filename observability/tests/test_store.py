@@ -193,6 +193,39 @@ def test_an_interrupt_aborts_the_transaction_and_propagates(
         pass  # the retry does not resume it
 
 
+# Re-review round 3, Info-1: a run that died mid-body (no abort: the process was killed) leaves
+# its transaction open. A retry with the same key must not continue it with the dead run's
+# partial events: the stale transaction is aborted as `stale.open` and the retry is refused.
+def test_a_retry_after_a_crash_aborts_the_stale_open_transaction(
+    store: Store, org: str, svc: str
+) -> None:
+    stale = store.begin(TxnKind.INGEST_EPOCH, org=org, actor=svc, key="7")
+    store.record("epoch.half", org=org, actor=svc, txn=stale, at=1)
+    ran = False
+    with (
+        pytest.raises(ObservabilityError, match="left open by an earlier run"),
+        store.transaction(TxnKind.INGEST_EPOCH, org=org, actor=svc, key="7"),
+    ):
+        ran = True
+    assert not ran
+    assert store.txn_status(org, stale) is TxnStatus.ABORTED
+    reason = _raw(store).execute("SELECT reason_code FROM txn WHERE txn_uuid = ?", (stale,))
+    assert reason.fetchone() == ("stale.open",)
+    with (
+        pytest.raises(ObservabilityError, match="already closed"),
+        store.transaction(TxnKind.INGEST_EPOCH, org=org, actor=svc, key="7"),
+    ):
+        pass
+
+
+def test_transaction_on_a_new_key_runs_and_begin_retry_stays_a_no_op(
+    store: Store, org: str, svc: str
+) -> None:
+    with store.transaction(TxnKind.INGEST_EPOCH, org=org, actor=svc, key="8") as txn:
+        assert store.begin(TxnKind.INGEST_EPOCH, org=org, actor=svc, key="8") == txn
+    assert store.txn_status(org, txn) is TxnStatus.COMMITTED
+
+
 def test_the_body_exception_is_not_masked_when_the_abort_fails(
     store: Store, org: str, svc: str
 ) -> None:

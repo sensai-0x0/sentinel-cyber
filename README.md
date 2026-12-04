@@ -157,6 +157,9 @@ plus skills such as `/ship`, `/verify`, `/new-fingerprint`, `/eval-detections`, 
 `/atlas-lookup`. Start with [`AGENTS.md`](AGENTS.md) and [`CLAUDE.md`](CLAUDE.md). Changes reach
 `main` only through a pull request a human merges.
 
+The hour-by-hour record of how this is being built — intent, evidence, dead ends — is in
+[`docs/EVENTS.md`](docs/EVENTS.md).
+
 ## On the importance of a Chief Dabbling Officer
 
 Every serious security team has a CISO, a SOC lead and a stack of runbooks. The best ones also
