@@ -1234,6 +1234,41 @@
       }
     },
     {
+      "id": "name-not-utf8",
+      "description": "A variable name that is not UTF-8 is one type_error on the whole snapshot (Amendment 1).",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name_base64": "U0VOVElORUxf/0xPRw==",
+              "value": "info"
+            },
+            {
+              "name_base64": "/g==",
+              "value": "x"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "type_error",
+            "*",
+            null
+          ]
+        ]
+      }
+    },
+    {
       "id": "value-control-character",
       "description": "A control character in any value is type_error.",
       "input": {
@@ -3319,7 +3354,7 @@
     },
     {
       "id": "secret-file-world-readable-test",
-      "description": "Mode and owner are checked in prod only.",
+      "description": "Test follows prod: a secret file may have no world bits in test either (Amendment 1).",
       "input": {
         "service": "sentinel-cti",
         "snapshot": {
@@ -3328,6 +3363,132 @@
             {
               "name": "SENTINEL_ENV",
               "value": "test"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD_FILE",
+              "value": "/run/secrets/rabbitmq_password"
+            },
+            {
+              "name": "OPENCTI_TOKEN_FILE",
+              "value": "/run/secrets/opencti_token"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/rabbitmq_password": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          },
+          "/run/secrets/opencti_token": {
+            "kind": "regular",
+            "mode": "0644",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          }
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "secret_file_unsafe",
+            "OPENCTI_TOKEN",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "secret-file-foreign-owner-test",
+      "description": "Test follows prod: a secret file is owned by root or the effective uid (Amendment 1).",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD_FILE",
+              "value": "/run/secrets/rabbitmq_password"
+            },
+            {
+              "name": "OPENCTI_TOKEN_FILE",
+              "value": "/run/secrets/opencti_token"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/rabbitmq_password": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          },
+          "/run/secrets/opencti_token": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "other",
+            "size": 33,
+            "content": "valid"
+          }
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "secret_file_unsafe",
+            "OPENCTI_TOKEN",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "secret-file-loose-mode-dev",
+      "description": "Mode and owner are not checked in dev.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
             },
             {
               "name": "OPENCTI_URL",
@@ -5042,6 +5203,61 @@
             "requires_unmet",
             "SENTINEL_STAGE_S2",
             "OPENCTI_DEFAULT_MARKING"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "s2-credential-plain-in-test",
+      "description": "S2 needs the provider credential from a file in test too: a plain value leaves {flag, source: file} unmet (Amendment 1).",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "SENTINEL_STAGE_S2",
+              "value": "shadow"
+            },
+            {
+              "name": "SENTINEL_LLM_EGRESS_ALLOWLIST",
+              "value": "llm.provider.example"
+            },
+            {
+              "name": "SENTINEL_LLM_PROXY_URL",
+              "value": "http://egress-proxy:3128"
+            },
+            {
+              "name": "SENTINEL_LLM_DATA_EGRESS_ACK",
+              "value": "true"
+            },
+            {
+              "name": "SENTINEL_LLM_MODEL",
+              "value": "model-placeholder-2026-01"
+            },
+            {
+              "name": "SENTINEL_LLM_API_KEY",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "OPENCTI_DEFAULT_MARKING",
+              "value": "TLP:AMBER"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "requires_unmet",
+            "SENTINEL_STAGE_S2",
+            "SENTINEL_LLM_API_KEY"
           ]
         ]
       }

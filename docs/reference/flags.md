@@ -57,7 +57,7 @@ Regenerate with `uv run python scripts/config/gen_flags_doc.py`; `scripts/verify
 | `SENTINEL_S1_MODEL_SHA256` | string, check `sha256_hex` | sentineld | no | reserved | S1 | - | - | - |
 | `SENTINEL_SIM_SEED` | string | simulator | yes (`_FILE`) | active |  | - | - | forbidden |
 | `SENTINEL_STAGE_S1` | enum (`off`, `shadow`, `on`) | sentineld | no | reserved | S1 | default `off` | default `off`; requires `SENTINEL_S1_MODEL_PATH` set; `SENTINEL_S1_MODEL_SHA256` set | default `off`; requires `SENTINEL_S1_MODEL_PATH` set; `SENTINEL_S1_MODEL_SHA256` set |
-| `SENTINEL_STAGE_S2` | enum (`off`, `shadow`, `on`) | sentinel-analysis | no | reserved | S2 | default `off` | default `off`; requires `SENTINEL_LLM_EGRESS_ALLOWLIST` set; `SENTINEL_LLM_PROXY_URL` set; `SENTINEL_LLM_DATA_EGRESS_ACK` not `false`; `SENTINEL_LLM_API_KEY` set; `SENTINEL_LLM_MODEL` set; `OPENCTI_DEFAULT_MARKING` not `TLP:RED`; `OPENCTI_DEFAULT_MARKING` given explicitly | default `off`; requires `SENTINEL_LLM_EGRESS_ALLOWLIST` set; `SENTINEL_LLM_PROXY_URL` set; `SENTINEL_LLM_DATA_EGRESS_ACK` not `false`; `SENTINEL_LLM_API_KEY` set; `SENTINEL_LLM_MODEL` set; `OPENCTI_DEFAULT_MARKING` not `TLP:RED`; `OPENCTI_DEFAULT_MARKING` given explicitly |
+| `SENTINEL_STAGE_S2` | enum (`off`, `shadow`, `on`) | sentinel-analysis | no | reserved | S2 | default `off` | default `off`; requires `SENTINEL_LLM_EGRESS_ALLOWLIST` set; `SENTINEL_LLM_PROXY_URL` set; `SENTINEL_LLM_DATA_EGRESS_ACK` not `false`; `SENTINEL_LLM_API_KEY` given as `_FILE`; `SENTINEL_LLM_MODEL` set; `OPENCTI_DEFAULT_MARKING` not `TLP:RED`; `OPENCTI_DEFAULT_MARKING` given explicitly | default `off`; requires `SENTINEL_LLM_EGRESS_ALLOWLIST` set; `SENTINEL_LLM_PROXY_URL` set; `SENTINEL_LLM_DATA_EGRESS_ACK` not `false`; `SENTINEL_LLM_API_KEY` given as `_FILE`; `SENTINEL_LLM_MODEL` set; `OPENCTI_DEFAULT_MARKING` not `TLP:RED`; `OPENCTI_DEFAULT_MARKING` given explicitly |
 | `SENTINEL_STAGE_S3` | enum (`off`, `propose`) | sentinel-analysis | no | reserved | S3 | default `off` | default `off` | default `off` |
 | `SENTINEL_TEST_OPENCTI_HOSTS` | list, check `hostname` | sentinel-cti | no | reserved |  | - | - | forbidden |
 
@@ -87,7 +87,7 @@ Regenerate with `uv run python scripts/config/gen_flags_doc.py`; `scripts/verify
 - `SENTINEL_EMITTER_MAX_RETRIES`: Times the simulator retries an unconfirmed publish.
 - `SENTINEL_ENV`: The one environment switch: exactly dev, test or prod, never trimmed; anything else is invalid_env, and unset or empty behaves as prod with the warning env_defaulted.
 - `SENTINEL_INGEST_TEST_TARGET`: Loopback target that the sentinel-ingest proxy test hands to its child process.
-- `SENTINEL_LLM_API_KEY`: Provisional name of the LLM provider credential; plan 0008 C11 renames it to the analysis bus branch's name.
+- `SENTINEL_LLM_API_KEY`: Provisional name of the LLM provider credential, which S2 other than off needs through its _FILE form in test and prod; plan 0008 C11 renames it to the analysis bus branch's name.
 - `SENTINEL_LLM_DATA_EGRESS_ACK`: The operator's acknowledgement that S2 sends event content to the LLM provider; S2 other than off needs it true in test and prod.
 - `SENTINEL_LLM_EGRESS_ALLOWLIST`: Comma-separated https host names, without wildcards, that S2 may reach through the egress proxy.
 - `SENTINEL_LLM_MODEL`: Provisional name of the pinned LLM model name; plan 0008 C11 renames it to the analysis bus branch's name.
@@ -116,6 +116,10 @@ Present in `test` or `prod`: `ambient_forbidden`; in `dev`: a warning. No except
 
 ## Exemptions
 
-- `legacy-log-init` (`SENTINEL_LOG`, deprecated, removed after the second develop->main release PR after plan 0008 C6 adds init_with and configure_with): The two log initialisers keep reading SENTINEL_LOG themselves so dev use is unchanged; services move to init_with and configure_with, and a test or prod startup test fails if either legacy initialiser is called.
+- `legacy-log-init` (env_access: `SENTINEL_LOG`, deprecated, removed after the second develop->main release PR after plan 0008 C6 adds init_with and configure_with): The two log initialisers keep reading SENTINEL_LOG themselves so dev use is unchanged; services move to init_with and configure_with, and a test or prod startup test fails if either legacy initialiser is called.
   - reader: sentinel_log::init (shared/log-normalizer/src/lib.rs)
   - reader: sentinel_log.configure (shared/log-normalizer/python/sentinel_log/handler.py)
+- `legacy-settings-prefix-connector` (settings_prefix: pydantic `env_prefix`, deprecated, removed after plan 0008 C7, which moves the connector to sentinel_config with every alias in full): OpenCTISettings and RabbitMQSettings still read OPENCTI_* and RABBITMQ_* through env_prefix; the gate derives those names until C7 removes the prefix.
+  - path: `threat-intel/connector/src/sentinel_cti/settings.py`
+- `legacy-settings-prefix-simulator` (settings_prefix: pydantic `env_prefix`, deprecated, removed after plan 0008 C8, which moves the simulator to sentinel_config with every alias in full): BrokerSettings still reads SENTINEL_EMITTER_* through env_prefix; the gate derives those names until C8 removes the prefix.
+  - path: `simulator/emitter/config.py`

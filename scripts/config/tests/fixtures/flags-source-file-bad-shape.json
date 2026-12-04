@@ -1,0 +1,59 @@
+{
+  "schema": "flags",
+  "why": "The fourth requires form is {flag, source: file} and nothing else.",
+  "append_to": "flags",
+  "valid": {
+    "name": "SENTINEL_VECTOR_SWITCH",
+    "type": "bool",
+    "owners": [
+      "sentinel-analysis"
+    ],
+    "secret": false,
+    "env": {
+      "dev": {
+        "default": false
+      },
+      "test": {
+        "default": false
+      },
+      "prod": {
+        "default": false,
+        "requires": [
+          {
+            "flag": "SENTINEL_LLM_API_KEY",
+            "source": "file"
+          }
+        ]
+      }
+    },
+    "status": "active",
+    "description": "Fixture entry."
+  },
+  "invalid": {
+    "name": "SENTINEL_VECTOR_SWITCH",
+    "type": "bool",
+    "owners": [
+      "sentinel-analysis"
+    ],
+    "secret": false,
+    "env": {
+      "dev": {
+        "default": false
+      },
+      "test": {
+        "default": false
+      },
+      "prod": {
+        "default": false,
+        "requires": [
+          {
+            "flag": "SENTINEL_LLM_API_KEY",
+            "source": "env"
+          }
+        ]
+      }
+    },
+    "status": "active",
+    "description": "Fixture entry."
+  }
+}

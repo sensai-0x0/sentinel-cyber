@@ -53,6 +53,8 @@ def _requirement(item: object) -> str:
         if "not_values" in item:
             listed = ", ".join(_value(v) for v in item["not_values"])
             return f"{flag} not {listed}"
+        if item.get("source") == "file":
+            return f"{flag} given as `_FILE`"
         return f"{flag} given explicitly"
     return _code(item)
 
@@ -164,10 +166,12 @@ def render(registry: Mapping[str, Any]) -> str:
         "",
     ]
     for ex in registry.get("exemptions", []):
+        subject = _code(ex["flag"]) if "flag" in ex else "pydantic `env_prefix`"
         lines += [
-            f"- {_code(ex.get('id'))} ({_code(ex.get('flag'))}, {ex.get('status')}, removed after"
-            f" {ex.get('remove_after')}): {ex.get('description')}",
+            f"- {_code(ex.get('id'))} ({ex.get('scope')}: {subject}, {ex.get('status')}, removed"
+            f" after {ex.get('remove_after')}): {ex.get('description')}",
             *(f"  - reader: {r}" for r in ex.get("readers", [])),
+            *(f"  - path: {_code(p)}" for p in ex.get("paths", [])),
         ]
     return "\n".join(lines) + "\n"
 

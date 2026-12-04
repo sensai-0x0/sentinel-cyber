@@ -23,10 +23,15 @@ string: Python string literals (docstrings and f-string text included), Rust str
 and byte strings included), and every name-shaped token of other text files in the trees
 (TOML, YAML, JSON, shell, SQL, Dockerfiles). Comments, identifiers and Markdown are not reads:
 `CONNECTOR_QUEUE` the Python constant is not the variable `CONNECTOR_QUEUE`. Pydantic settings
-read names they never spell, so a class whose `model_config` sets a literal `env_prefix` reads
-the prefix plus each field name in upper case, unless the field names its own `validation_alias`
-or `alias` (whose literals are then the reads). A computed `env_prefix` or Python that does not
-parse is a failure, never a skip.
+read names they never spell, so (ADR 0015 §9, Amendment 1) every field of a settings class
+(a `BaseSettings` subclass, a local subclass of one, or a class configured with
+`SettingsConfigDict`) outside `packages/sentinel-config` must name its variable through a literal
+`validation_alias` (a string, `AliasChoices` of strings, or a module-level name bound once to a
+string). Otherwise the file fails, unless a `settings_prefix` exemption in flags.json lists it;
+then its reads are derived as pydantic makes them (the literal `env_prefix`, own or inherited
+from a local base, plus the field name in upper case), and the exemption fails as stale once the
+file no longer needs it. A computed `env_prefix`, a `model_config` built with `**`, or Python
+that does not parse is a failure, never a skip.
 
 Tests are scanned for item 2 (a test may use registered names, never unregistered ones) and for
 reserved reads, but a read only in a test does not make an entry used, except for the `harness`
@@ -134,8 +139,8 @@ TEXT_NAMES = frozenset({"Dockerfile", "Containerfile", "Makefile"})
 NAME = re.compile(
     r"(?<![A-Za-z0-9_])(?:SENTINEL|OPENCTI|RABBITMQ|OPENSEARCH|CONNECTOR)_[A-Z0-9_]+(?![A-Za-z0-9_])"
 )
-SETTINGS_CONFIG = frozenset({"SettingsConfigDict", "ConfigDict", "dict"})
-ALIAS_KEYWORDS = frozenset({"validation_alias", "alias"})
+# The config library implements the settings source itself (ADR 0015 §9).
+SETTINGS_LIBRARY = "packages/sentinel-config"
 
 
 # --- strict JSON --------------------------------------------------------------------------------
@@ -284,6 +289,8 @@ def _reference_checks(entry: Mapping[str, Any], by_name: Mapping[str, Any]) -> I
                 yield f"{env} requires {target}, which is not registered"
             elif target == entry["name"]:
                 yield f"{env} requires itself"
+            elif isinstance(item, Mapping) and "source" in item and not by_name[target]["secret"]:
+                yield f"{env} requires {target} from a file, but it is not a secret"
             elif isinstance(item, Mapping) and "not_values" in item:
                 other = by_name[target]
                 if other["type"] == "enum" and any(
@@ -316,7 +323,7 @@ def registry_problems(
             found += _enum_checks(entry)
         problems += [f"{label}: {entry['name']}: {p}" for p in found]
     for exemption in registry.get("exemptions", []):
-        if exemption["flag"] not in by_name:
+        if "flag" in exemption and exemption["flag"] not in by_name:
             problems.append(f"{label}: exemption {exemption['id']} names an unregistered flag")
     ambient = registry["ambient"]
     for name in ambient["exact"] + ambient["any_case"]:
@@ -360,7 +367,7 @@ def _environments(vector: Mapping[str, Any]) -> set[str]:
     values = {
         p.get("value", "")
         for p in vector["input"]["snapshot"]["vars"]
-        if p["name"] == "SENTINEL_ENV"
+        if p.get("name") == "SENTINEL_ENV"
     }
     return values or {"<unset>"}
 
@@ -412,66 +419,173 @@ def _python_strings(text: str) -> Iterator[str]:
             yield token.string
 
 
-def _module_alias_names(tree: ast.Module) -> set[str]:
-    """Module-level names bound to a call that sets an alias, e.g. `_F = Field(alias=...)`."""
+def _module_strings(tree: ast.Module) -> dict[str, str]:
+    """Module-level names bound once to a string literal, e.g. `ENV: Final = "SENTINEL_X"`."""
+    out: dict[str, str] = {}
+    seen: set[str] = set()
+    for node in tree.body:
+        targets = node.targets if isinstance(node, ast.Assign) else []
+        if isinstance(node, ast.AnnAssign):
+            targets = [node.target]
+        value = node.value if isinstance(node, ast.Assign | ast.AnnAssign) else None
+        for target in (t for t in targets if isinstance(t, ast.Name)):
+            if target.id in seen:
+                out.pop(target.id, None)  # rebound: no longer one known string
+            seen.add(target.id)
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                out[target.id] = value.value
+    return out
+
+
+def _is_string(node: ast.expr, strings: Mapping[str, str]) -> bool:
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, str)
+    return isinstance(node, ast.Name) and node.id in strings
+
+
+def _literal_alias(value: ast.expr | None, strings: Mapping[str, str]) -> bool:
+    """`Field(validation_alias=X)` or `Field(validation_alias=AliasChoices(X, ...))`, where
+    each X is a string literal or a module-level name bound once to one."""
+    if not isinstance(value, ast.Call):
+        return False
+    for keyword in value.keywords:
+        if keyword.arg != "validation_alias":
+            continue
+        alias = keyword.value
+        if _is_string(alias, strings):
+            return True
+        return (
+            isinstance(alias, ast.Call)
+            and _base_name(alias.func) == "AliasChoices"
+            and bool(alias.args)
+            and not alias.keywords
+            and all(_is_string(a, strings) for a in alias.args)
+        )
+    return False
+
+
+def _module_aliases(tree: ast.Module, strings: Mapping[str, str]) -> set[str]:
+    """Module-level names bound to a field with a literal alias, e.g. `_F = Field(...)`."""
     out: set[str] = set()
     for node in tree.body:
-        if isinstance(node, ast.Assign) and _sets_alias(node.value):
+        if isinstance(node, ast.Assign) and _literal_alias(node.value, strings):
             out |= {t.id for t in node.targets if isinstance(t, ast.Name)}
     return out
 
 
-def _sets_alias(value: ast.expr | None) -> bool:
-    return isinstance(value, ast.Call) and any(k.arg in ALIAS_KEYWORDS for k in value.keywords)
+def _base_name(node: ast.expr) -> str:
+    if isinstance(node, ast.Name):
+        return node.id
+    return node.attr if isinstance(node, ast.Attribute) else ""
 
 
-def _env_prefix(cls: ast.ClassDef) -> str | None:
+def _model_config(cls: ast.ClassDef) -> ast.expr | None:
     for node in cls.body:
-        if not (
-            isinstance(node, ast.Assign | ast.AnnAssign)
-            and any(
-                isinstance(t, ast.Name) and t.id == "model_config"
-                for t in (node.targets if isinstance(node, ast.Assign) else [node.target])
-            )
-            and isinstance(node.value, ast.Call)
-        ):
-            continue
-        for keyword in node.value.keywords:
-            if keyword.arg == "env_prefix":
-                if isinstance(keyword.value, ast.Constant) and isinstance(keyword.value.value, str):
-                    return keyword.value.value
-                raise ScanError(f"line {cls.lineno}: env_prefix is not a string literal")
+        targets = node.targets if isinstance(node, ast.Assign) else []
+        if isinstance(node, ast.AnnAssign):
+            targets = [node.target]
+        if any(isinstance(t, ast.Name) and t.id == "model_config" for t in targets):
+            return node.value if isinstance(node, ast.Assign | ast.AnnAssign) else None
     return None
 
 
-def _pydantic_names(tree: ast.Module) -> Iterator[str]:
-    aliased = _module_alias_names(tree)
-    for cls in (n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)):
-        prefix = _env_prefix(cls)
-        if prefix is None:
-            continue
+def _settings_classes(tree: ast.Module) -> list[ast.ClassDef]:
+    """Classes that are pydantic settings: BaseSettings, a local subclass of one, or a class
+    configured with SettingsConfigDict."""
+    classes = [n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)]
+    found: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for cls in classes:
+            if cls.name in found:
+                continue
+            config = _model_config(cls)
+            if any(_base_name(b) in {"BaseSettings", *found} for b in cls.bases) or (
+                isinstance(config, ast.Call) and _base_name(config.func) == "SettingsConfigDict"
+            ):
+                found.add(cls.name)
+                changed = True
+    return sorted((c for c in classes if c.name in found), key=lambda c: c.lineno)
+
+
+def _own_prefix(cls: ast.ClassDef) -> str | None:
+    config = _model_config(cls)
+    if config is None:
+        return None
+    if not isinstance(config, ast.Call) or any(k.arg is None for k in config.keywords):
+        raise ScanError(
+            f"line {cls.lineno}: model_config of {cls.name} is not a literal SettingsConfigDict"
+            " call, so its env names cannot be known (ADR 0015 §9)"
+        )
+    for keyword in config.keywords:
+        if keyword.arg == "env_prefix":
+            if isinstance(keyword.value, ast.Constant) and isinstance(keyword.value.value, str):
+                return keyword.value.value
+            raise ScanError(f"line {cls.lineno}: env_prefix is not a string literal")
+    return None
+
+
+def _prefix(cls: ast.ClassDef, by_name: Mapping[str, ast.ClassDef]) -> str | None:
+    own = _own_prefix(cls)
+    if own is not None:
+        return own
+    for base in cls.bases:
+        parent = by_name.get(_base_name(base))
+        if parent is not None and parent is not cls:
+            inherited = _prefix(parent, by_name)
+            if inherited is not None:
+                return inherited
+    return None
+
+
+def _settings_reads(tree: ast.Module, exempt: bool) -> tuple[list[str], bool]:
+    """Names a settings class reads without spelling them, and whether it needed an exemption.
+
+    ADR 0015 §9: every field names its variable in full through a literal validation_alias.
+    A field that does not is a failure, unless its file holds a settings_prefix exemption; then
+    the read is derived as pydantic would make it (the prefix, if any, plus the field name).
+    """
+    strings = _module_strings(tree)
+    aliased = _module_aliases(tree, strings)
+    classes = _settings_classes(tree)
+    by_name = {c.name: c for c in classes}
+    reads: list[str] = []
+    needed = False
+    for cls in classes:
+        prefix = _prefix(cls, by_name)
         for node in cls.body:
             if not isinstance(node, ast.AnnAssign) or not isinstance(node.target, ast.Name):
                 continue
             field = node.target.id
             if field == "model_config" or "ClassVar" in ast.unparse(node.annotation):
                 continue
-            if _sets_alias(node.value) or (
+            if _literal_alias(node.value, strings) or (
                 isinstance(node.value, ast.Name) and node.value.id in aliased
             ):
                 continue
-            yield prefix + field.upper()
+            if not exempt:
+                raise ScanError(
+                    f"line {node.lineno}: field {field} of settings class {cls.name} names no"
+                    " literal validation_alias (ADR 0015 §9)"
+                )
+            needed = True
+            reads.append((prefix or "") + field.upper())
+    return reads, needed
 
 
-def _python_reads(text: str) -> Iterator[str]:
+def _python_reads(text: str, settings: str) -> tuple[list[str], bool]:
+    """String-literal names plus settings reads; settings is `check`, `exempt` or `skip`."""
     try:
         tree = ast.parse(text)
         strings = list(_python_strings(text))
     except (SyntaxError, tokenize.TokenError, ValueError) as error:
         raise ScanError(f"does not parse: {error}") from None
-    for string in strings:
-        yield from NAME.findall(string)
-    yield from _pydantic_names(tree)
+    reads = [name for string in strings for name in NAME.findall(string)]
+    if settings == "skip":
+        return reads, False
+    derived, needed = _settings_reads(tree, exempt=settings == "exempt")
+    return reads + derived, needed
 
 
 def _rust_strings(text: str) -> Iterator[str]:  # noqa: PLR0912 - one small lexer
@@ -521,9 +635,7 @@ def _rust_strings(text: str) -> Iterator[str]:  # noqa: PLR0912 - one small lexe
 
 
 def _reads(rel: PurePosixPath, text: str) -> Iterator[str]:
-    if rel.suffix in PYTHON:
-        yield from _python_reads(text)
-    elif rel.suffix in RUST:
+    if rel.suffix in RUST:
         for string in _rust_strings(text):
             yield from NAME.findall(string)
     else:
@@ -534,9 +646,18 @@ def _scanned(rel: PurePosixPath) -> bool:
     return rel.suffix in PYTHON | RUST | TEXT or rel.name in TEXT_NAMES
 
 
-def scan(root: Path, problems: list[str]) -> list[Read]:
-    """Every name-shaped read in the scanned trees, in path order."""
+def _settings_mode(rel: str, exempt: frozenset[str]) -> str:
+    if _under(rel, (SETTINGS_LIBRARY,)):
+        return "skip"
+    return "exempt" if rel in exempt else "check"
+
+
+def scan(
+    root: Path, problems: list[str], exempt: frozenset[str] = frozenset()
+) -> tuple[list[Read], set[str]]:
+    """Every name-shaped read in the scanned trees, in path order, and the exempt paths used."""
     out: list[Read] = []
+    used: set[str] = set()
     for tree in SCANNED_TREES:
         base = root / tree
         if not base.is_dir():
@@ -549,10 +670,28 @@ def scan(root: Path, problems: list[str]) -> list[Read]:
                     continue
                 try:
                     text = (root / rel).read_text(encoding="utf-8")
-                    out += [Read(name, str(rel)) for name in _reads(rel, text)]
+                    if rel.suffix in PYTHON:
+                        names, needed = _python_reads(text, _settings_mode(str(rel), exempt))
+                        if needed:
+                            used.add(str(rel))
+                    else:
+                        names = list(_reads(rel, text))
+                    out += [Read(name, str(rel)) for name in names]
                 except (OSError, UnicodeDecodeError, ScanError) as error:
                     problems.append(f"{rel}: cannot be scanned for flag reads: {error}")
-    return out
+                    used.add(str(rel))  # already a failure; not also a stale exemption
+    return out, used
+
+
+def exemption_problems(registry: Mapping[str, Any], used: set[str]) -> list[str]:
+    """A settings_prefix exemption is time-boxed: it fails once its path no longer needs it."""
+    return [
+        f"{path}: exemption {ex['id']} is stale: the file is gone or no longer reads through"
+        " env_prefix; remove the path from flags.json"
+        for ex in registry.get("exemptions", [])
+        for path in ex.get("paths", [])
+        if path not in used
+    ]
 
 
 def _under(path: str, trees: Sequence[str]) -> bool:
@@ -630,7 +769,12 @@ def check(root: Path) -> list[str]:
         problems += registry_problems(docs.registry)
         if docs.vectors is not None:
             problems += vectors_problems(docs.vectors, docs.registry)
-        problems += read_problems(scan(root, problems), docs.registry)
+        exempt = frozenset(
+            path for ex in docs.registry["exemptions"] for path in ex.get("paths", [])
+        )
+        reads, used = scan(root, problems, exempt)
+        problems += read_problems(reads, docs.registry)
+        problems += exemption_problems(docs.registry, used)
         doc = root / gen_flags_doc.DOC
         current = doc.read_text(encoding="utf-8") if doc.is_file() else None
         if current != gen_flags_doc.render(docs.registry):

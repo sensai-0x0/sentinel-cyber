@@ -57,7 +57,19 @@ def _seed(root: Path) -> None:
             by_owner.setdefault(entry["owners"][0], []).append(entry["name"])
     for owner, names in by_owner.items():
         _write(root, SOURCE[owner], _source_for(owner, names))
+    for exemption in registry["exemptions"]:
+        for rel in exemption.get("paths", []):
+            _write(root, rel, LEGACY_SETTINGS)
     _write(root, "docs/reference/flags.md", gd.render(registry))
+
+
+# A legacy settings class on an exempted path: env_prefix plus field names (ADR 0015 Amendment 1).
+LEGACY_SETTINGS = (
+    "from pydantic_settings import BaseSettings, SettingsConfigDict\n"
+    "class Legacy(BaseSettings):\n"
+    '    model_config = SettingsConfigDict(env_prefix="RABBITMQ_")\n'
+    "    host: str\n"
+)
 
 
 @pytest.fixture
@@ -136,6 +148,7 @@ def test_a_prefix_literal_must_prefix_a_registered_name(tree: Path) -> None:
     assert "SENTINEL_BOGUS_" in problems[0]
 
 
+CONNECTOR_SETTINGS = "threat-intel/connector/src/sentinel_cti/settings.py"
 PYDANTIC = """
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -153,21 +166,19 @@ class Settings(BaseSettings):
 """
 
 
-def test_pydantic_env_prefix_fields_are_reads(tree: Path) -> None:
-    rel = "threat-intel/connector/src/sentinel_cti/s.py"
-    _write(tree, rel, PYDANTIC.format(extra="token: str"))
+def test_an_exempted_env_prefix_class_reads_prefix_plus_field(tree: Path) -> None:
+    _write(tree, CONNECTOR_SETTINGS, PYDANTIC.format(extra="token: str"))
     assert _problems(tree) == []
-    _write(tree, rel, PYDANTIC.format(extra="made_up: str"))
+    _write(tree, CONNECTOR_SETTINGS, PYDANTIC.format(extra="made_up: str"))
     problems = _problems(tree)
     assert len(problems) == 1
     assert "OPENCTI_MADE_UP" in problems[0]
 
 
 def test_a_computed_env_prefix_fails_closed(tree: Path) -> None:
-    rel = "threat-intel/connector/src/sentinel_cti/s.py"
     _write(
         tree,
-        rel,
+        CONNECTOR_SETTINGS,
         "from pydantic_settings import BaseSettings, SettingsConfigDict\n"
         "P = 'OPENCTI_'\n"
         "class S(BaseSettings):\n"
@@ -177,6 +188,80 @@ def test_a_computed_env_prefix_fails_closed(tree: Path) -> None:
     problems = _problems(tree)
     assert len(problems) == 1
     assert "env_prefix" in problems[0]
+
+
+ALIASED_SETTINGS = """
+from pydantic import AliasChoices, Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+HATCH_ENV: Final = "SENTINEL_DEV_INSECURE_TLS"
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(case_sensitive=True)
+
+    url: str = Field(validation_alias="OPENCTI_URL")
+    token: str = Field(validation_alias=AliasChoices("OPENCTI_TOKEN"))
+    hatch: bool = Field(default=False, validation_alias=AliasChoices(HATCH_ENV))
+"""
+
+
+def test_settings_with_literal_aliases_pass_anywhere(tree: Path) -> None:
+    _write(tree, "analysis/agents/src/sentinel_analysis/settings.py", ALIASED_SETTINGS)
+    assert _problems(tree) == []
+
+
+SETTINGS_EVASIONS = {
+    "no-prefix": (
+        "from pydantic_settings import BaseSettings\nclass S(BaseSettings):\n    opencti_url: str\n"
+    ),
+    "inherited-prefix": (
+        "from pydantic_settings import BaseSettings, SettingsConfigDict\n"
+        "class Base(BaseSettings):\n"
+        '    model_config = SettingsConfigDict(env_prefix="OPENCTI_")\n'
+        "class S(Base):\n"
+        "    url: str\n"
+    ),
+    "splatted-config": (
+        "from pydantic_settings import BaseSettings, SettingsConfigDict\n"
+        'K = {"env_prefix": "OPENCTI_"}\n'
+        "class S(BaseSettings):\n"
+        "    model_config = SettingsConfigDict(**K)\n"
+        '    url: str = Field(validation_alias="OPENCTI_URL")\n'
+    ),
+    "computed-alias": (
+        "from pydantic import Field\n"
+        "from pydantic_settings import BaseSettings\n"
+        'N = "OPENCTI_" + "URL"\n'
+        "class S(BaseSettings):\n"
+        "    url: str = Field(validation_alias=N)\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(SETTINGS_EVASIONS))
+def test_settings_that_hide_their_env_names_fail(tree: Path, case: str) -> None:
+    """ADR 0015 §9: every settings field names its variable in full (Amendment 1)."""
+    rel = "analysis/agents/src/sentinel_analysis/settings.py"
+    _write(tree, rel, SETTINGS_EVASIONS[case])
+    problems = _problems(tree)
+    assert len(problems) == 1, problems
+    assert rel in problems[0]
+    assert "validation_alias" in problems[0] or "model_config" in problems[0]
+
+
+def test_the_config_library_may_define_settings_machinery(tree: Path) -> None:
+    rel = "packages/sentinel-config/src/sentinel_config/settings.py"
+    _write(tree, rel, SETTINGS_EVASIONS["no-prefix"].replace("opencti_url", "anything"))
+    assert _problems(tree) == []
+
+
+def test_a_stale_settings_exemption_fails(tree: Path) -> None:
+    (tree / CONNECTOR_SETTINGS).write_text(ALIASED_SETTINGS, encoding="utf-8")
+    problems = _problems(tree)
+    assert len(problems) == 1
+    assert "exemption" in problems[0]
+    assert CONNECTOR_SETTINGS in problems[0]
 
 
 def test_unparseable_python_fails_closed(tree: Path) -> None:
@@ -369,6 +454,21 @@ def _bounds_inverted(data: dict[str, Any]) -> None:
             entry["minimum"], entry["maximum"] = entry["maximum"], entry["minimum"]
 
 
+def _source_file_on_non_secret(data: dict[str, Any]) -> None:
+    for entry in data["flags"]:
+        if entry["name"] == "SENTINEL_STAGE_S1":
+            entry["env"]["prod"]["requires"].append(
+                {"flag": "SENTINEL_S1_MODEL_PATH", "source": "file"}
+            )
+
+
+def _exemption_path_missing(data: dict[str, Any]) -> None:
+    for exemption in data["exemptions"]:
+        if "paths" in exemption:
+            exemption["paths"].append("threat-intel/connector/src/sentinel_cti/gone.py")
+            return
+
+
 def _registered_ambient(data: dict[str, Any]) -> None:
     data["ambient"]["exact"].append("SENTINEL_LOG")
 
@@ -393,6 +493,8 @@ def _schema_violation(data: dict[str, Any]) -> None:
         ("flags.json", _stage_not_off_by_default, "SENTINEL_STAGE_S3"),
         ("flags.json", _bounds_inverted, "RABBITMQ_PORT"),
         ("flags.json", _registered_ambient, "SENTINEL_LOG"),
+        ("flags.json", _source_file_on_non_secret, "SENTINEL_S1_MODEL_PATH"),
+        ("flags.json", _exemption_path_missing, "gone.py"),
         ("flags.json", _schema_violation, "flags.schema.json"),
     ],
     ids=lambda x: x.__name__.strip("_") if callable(x) else None,

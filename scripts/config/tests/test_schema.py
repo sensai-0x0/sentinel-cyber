@@ -146,6 +146,10 @@ REQUIRED_FIXTURES = {
     "flags-float-default",
     "flags-int-default-out-of-range",
     "vectors-non-ascii-file-name",
+    # Amendment 1 (C1/C2 review)
+    "flags-dir-0700-check",
+    "flags-source-file-bad-shape",
+    "vectors-name-and-name-base64",
 }
 
 
@@ -200,7 +204,7 @@ def test_dev_and_test_downgrades_are_pinned_as_warnings() -> None:
 
 def _environments(vector: dict[str, Any]) -> set[str]:
     values = [
-        p["value"] for p in vector["input"]["snapshot"]["vars"] if p["name"] == "SENTINEL_ENV"
+        p["value"] for p in vector["input"]["snapshot"]["vars"] if p.get("name") == "SENTINEL_ENV"
     ]
     return {v for v in values if isinstance(v, str)} or {"<unset>"}
 
@@ -226,5 +230,30 @@ def test_vector_values_are_placeholders() -> None:
     secrets = {f["name"] for f in REGISTRY["flags"] if f["secret"]}
     for vector in VECTORS["vectors"]:
         for pair in vector["input"]["snapshot"]["vars"]:
-            if pair["name"] in secrets and pair.get("value"):
+            if pair.get("name") in secrets and pair.get("value"):
                 assert "placeholder" in pair["value"], (vector["id"], pair["name"])
+
+
+def _vector(vector_id: str) -> dict[str, Any]:
+    found: dict[str, Any] = next(v for v in VECTORS["vectors"] if v["id"] == vector_id)
+    return found
+
+
+def test_amendment_1_is_pinned() -> None:
+    """ADR 0015 Amendment 1: the review fixes each have a vector."""
+    plain = _vector("s2-credential-plain-in-test")
+    assert plain["expected"]["findings"] == [
+        ["error", "requires_unmet", "SENTINEL_STAGE_S2", "SENTINEL_LLM_API_KEY"]
+    ]
+    loose = _vector("secret-file-world-readable-test")
+    assert loose["expected"]["findings"] == [["error", "secret_file_unsafe", "OPENCTI_TOKEN", None]]
+    assert _vector("secret-file-loose-mode-dev")["expected"]["findings"] == []
+    name = _vector("name-not-utf8")
+    assert any("name_base64" in p for p in name["input"]["snapshot"]["vars"])
+    assert name["expected"]["findings"] == [["error", "type_error", "*", None]]
+
+
+def test_the_api_key_must_come_from_a_file_when_s2_runs() -> None:
+    s2 = next(f for f in REGISTRY["flags"] if f["name"] == "SENTINEL_STAGE_S2")
+    for env in ("test", "prod"):
+        assert {"flag": "SENTINEL_LLM_API_KEY", "source": "file"} in s2["env"][env]["requires"]

@@ -67,6 +67,7 @@
   "exemptions": [
     {
       "id": "legacy-log-init",
+      "scope": "env_access",
       "flag": "SENTINEL_LOG",
       "readers": [
         "sentinel_log::init (shared/log-normalizer/src/lib.rs)",
@@ -75,6 +76,26 @@
       "status": "deprecated",
       "remove_after": "the second develop->main release PR after plan 0008 C6 adds init_with and configure_with",
       "description": "The two log initialisers keep reading SENTINEL_LOG themselves so dev use is unchanged; services move to init_with and configure_with, and a test or prod startup test fails if either legacy initialiser is called."
+    },
+    {
+      "id": "legacy-settings-prefix-connector",
+      "scope": "settings_prefix",
+      "paths": [
+        "threat-intel/connector/src/sentinel_cti/settings.py"
+      ],
+      "status": "deprecated",
+      "remove_after": "plan 0008 C7, which moves the connector to sentinel_config with every alias in full",
+      "description": "OpenCTISettings and RabbitMQSettings still read OPENCTI_* and RABBITMQ_* through env_prefix; the gate derives those names until C7 removes the prefix."
+    },
+    {
+      "id": "legacy-settings-prefix-simulator",
+      "scope": "settings_prefix",
+      "paths": [
+        "simulator/emitter/config.py"
+      ],
+      "status": "deprecated",
+      "remove_after": "plan 0008 C8, which moves the simulator to sentinel_config with every alias in full",
+      "description": "BrokerSettings still reads SENTINEL_EMITTER_* through env_prefix; the gate derives those names until C8 removes the prefix."
     }
   ],
   "flags": [
@@ -641,7 +662,7 @@
       },
       "status": "reserved",
       "stage": "S2",
-      "description": "Provisional name of the LLM provider credential; plan 0008 C11 renames it to the analysis bus branch's name."
+      "description": "Provisional name of the LLM provider credential, which S2 other than off needs through its _FILE form in test and prod; plan 0008 C11 renames it to the analysis bus branch's name."
     },
     {
       "name": "SENTINEL_LLM_DATA_EGRESS_ACK",
@@ -856,7 +877,10 @@
                 false
               ]
             },
-            "SENTINEL_LLM_API_KEY",
+            {
+              "flag": "SENTINEL_LLM_API_KEY",
+              "source": "file"
+            },
             "SENTINEL_LLM_MODEL",
             {
               "flag": "OPENCTI_DEFAULT_MARKING",
@@ -881,7 +905,10 @@
                 false
               ]
             },
-            "SENTINEL_LLM_API_KEY",
+            {
+              "flag": "SENTINEL_LLM_API_KEY",
+              "source": "file"
+            },
             "SENTINEL_LLM_MODEL",
             {
               "flag": "OPENCTI_DEFAULT_MARKING",

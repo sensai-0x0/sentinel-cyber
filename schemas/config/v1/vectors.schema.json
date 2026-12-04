@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/sensai-0x0/sentinel/schemas/config/v1/vectors.schema.json",
   "title": "Sentinel flag registry parity vectors v1",
-  "$comment": "Shape of vectors.json, the parity suite crates/sentinel-config and packages/sentinel-config both run (ADR 0015 §6.3, §8, §9). Closed at every level. A vector is one evaluation: input.service evaluated over input.snapshot against the registry (flags.json) plus input.registry_extra, an overlay of extra entries that pins behaviour no real entry exercises yet (deprecation, int and duration bounds). snapshot.vars is the raw environment block as ORDERED pairs, so a duplicate name is expressible; value_base64 carries bytes that are not UTF-8 (Rust builds an OsString from them, Python decodes them with surrogateescape). snapshot.raw_block is an input, not host detection. files is a fake file system for <NAME>_FILE secrets and path flags: kind is what fstat sees after following symlinks except `symlink`, which the opener follows to `target`; resolves_under_restricted says the path resolves under restricted_ground_truth. A path absent from files does not exist. config_files maps a logical file name to the raw text the service loaded; the summary holds its SHA-256. requests names variables the service asks the library for beyond its registry entries: a name that is not registered for that service is `unregistered`. expected.findings are [level, code, name, related] sorted by (level, code, name, related) with a null related first; a finding about the whole snapshot (snapshot_incomplete) has the name `*`. exit is 78 when any finding is an error, else 0. summary is the ADR 0015 §8 object; config_hash is the lowercase hex SHA-256 of json.dumps(summary, sort_keys=True, separators=(',', ':'), ensure_ascii=False) in UTF-8, which equals RFC 8785 here because keys are ASCII and there are no floats. CHANGELOG. 2026-12-04: v1 created (plan 0008 C1).",
+  "$comment": "Shape of vectors.json, the parity suite crates/sentinel-config and packages/sentinel-config both run (ADR 0015 §6.3, §8, §9). Closed at every level. A vector is one evaluation: input.service evaluated over input.snapshot against the registry (flags.json) plus input.registry_extra, an overlay of extra entries that pins behaviour no real entry exercises yet (deprecation, int and duration bounds). registry_extra is a TEST-ONLY input: crates/sentinel-config and packages/sentinel-config expose registry overlays only to tests (a Rust cfg(test) or test-only feature, a private Python API), never to a service, so a deployment always evaluates the embedded registry. snapshot.vars is the raw environment block as ORDERED pairs, so a duplicate name is expressible; value_base64 and name_base64 carry bytes that are not UTF-8 (Rust builds an OsString from them, Python decodes them with surrogateescape). A value that is not UTF-8 is type_error on its flag; a NAME that is not UTF-8 cannot be any registered, prefixed or ambient name, and the snapshot gets one [error, type_error, *, null] however many such names it holds (Amendment 1). snapshot.raw_block is an input, not host detection. files is a fake file system for <NAME>_FILE secrets and path flags: kind is what fstat sees after following symlinks except `symlink`, which the opener follows to `target`; resolves_under_restricted says the path resolves under restricted_ground_truth. A path absent from files does not exist. A secret file's mode and owner are checked in test and prod (Amendment 1); its kind, size and content in every environment. config_files maps a logical file name to the raw text the service loaded; the summary holds its SHA-256. requests names variables the service asks the library for beyond its registry entries: a name that is not registered for that service is `unregistered`. expected.findings are [level, code, name, related] sorted by (level, code, name, related) with a null related first; a finding about the whole snapshot (snapshot_incomplete) has the name `*`. exit is 78 when any finding is an error, else 0. summary is the ADR 0015 §8 object; config_hash is the lowercase hex SHA-256 of json.dumps(summary, sort_keys=True, separators=(',', ':'), ensure_ascii=False) in UTF-8, which equals RFC 8785 here because keys are ASCII and there are no floats. CHANGELOG. 2026-12-04: v1 created (plan 0008 C1). 2026-12-04 (C1/C2 review, ADR 0015 Amendment 1): name_base64; registry_extra declared test-only; the non-UTF-8 name rule; secret-file mode and owner checked in test as well as prod.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -134,45 +134,60 @@
       }
     },
     "Pair": {
-      "oneOf": [
+      "$comment": "Exactly one of name and name_base64, and one of value and value_base64.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[^=\\u0000]+$"
+        },
+        "name_base64": {
+          "$ref": "#/$defs/Base64"
+        },
+        "value": {
+          "type": "string"
+        },
+        "value_base64": {
+          "$ref": "#/$defs/Base64"
+        }
+      },
+      "allOf": [
         {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "name",
-            "value"
-          ],
-          "properties": {
-            "name": {
-              "type": "string",
-              "minLength": 1,
-              "pattern": "^[^=\\u0000]+$"
+          "oneOf": [
+            {
+              "required": [
+                "name"
+              ]
             },
-            "value": {
-              "type": "string"
+            {
+              "required": [
+                "name_base64"
+              ]
             }
-          }
+          ]
         },
         {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "name",
-            "value_base64"
-          ],
-          "properties": {
-            "name": {
-              "type": "string",
-              "minLength": 1,
-              "pattern": "^[^=\\u0000]+$"
+          "oneOf": [
+            {
+              "required": [
+                "value"
+              ]
             },
-            "value_base64": {
-              "type": "string",
-              "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+            {
+              "required": [
+                "value_base64"
+              ]
             }
-          }
+          ]
         }
       ]
+    },
+    "Base64": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
     },
     "FileMeta": {
       "type": "object",
