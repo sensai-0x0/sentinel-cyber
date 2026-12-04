@@ -1,8 +1,9 @@
 # AGENTS.md: siem/ (data side: sources, read configuration, incoming and processed data)
 
-- `config/sources.yaml` routes each source type (from an OpenSearch index or the `raw.<source_type>`
-  routing key) to its Rust normaliser.
-- `config/opensearch.yaml` is the production read path (point-in-time + `search_after`, checkpoints).
+- `config/sources.yaml` documents which Rust normaliser handles each source type (from an
+  OpenSearch index or the `raw.<source_type>` routing key). The Rust registry is the authority.
+- The production read path (point-in-time + `search_after`, checkpoints) is configured in the
+  `opensearch` section of `sentineld`'s JSON configuration (plan 0007 §6.2, phase P9).
 - `incoming/synthetic/` holds committed synthetic data (labelled scenarios, adversarial cases).
   Everything else in `incoming/` and `processed/` is git-ignored.
 - In the running system the simulator emits over the Docker network and RabbitMQ delivers the
