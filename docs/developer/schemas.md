@@ -105,6 +105,9 @@ producer set. It only adds `x-death` and `x-first-death-*`/`x-last-death-*`. So 
 authoritative only when the message has **no `x-death` header and** its AMQP `user_id` property is
 `pipeline`. RabbitMQ validates `user_id` against the connection's user. On any other message they
 are untrusted. Both mirrors implement the rule as `dead_letter_headers_authoritative`.
+The rule holds only while no user on the `sentinel` vhost carries the `impersonator` tag (RabbitMQ
+skips the `user_id` check for it) and the pipeline's broker user is named exactly `pipeline`. Another
+name fails safe, since nothing is then trusted, but it voids the rule.
 
 State today: the topology is declared and tested. No service publishes or consumes yet.
 
