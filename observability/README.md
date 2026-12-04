@@ -117,8 +117,9 @@ with Store.open("observability/data/sentinel.sqlite3") as store:
   not re-checked on open**: immutability, final transactions, rising versions, organisation
   boundaries and the members of `detail`. A writer that drops a trigger, writes, and recreates it
   can leave rows that break them.
-- `events()` skips a row it cannot read (one another writer left after this store opened),
-  instead of failing the whole read, logs the number skipped (never a value), and adds it to
+- `events()` re-checks every row with the writer's own code (event type, time range, and `detail`
+  must be exactly the text `record` would have written), so a row that breaks a trigger-only rule
+  is never returned. It skips such a row, or any it cannot read, instead of failing the whole read, logs the number skipped (never a value), and adds it to
   `Store.unreadable_events`.
 
 ## Status

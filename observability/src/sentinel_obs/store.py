@@ -398,21 +398,26 @@ class _PrivateFile:
 
 
 def _event_row(r: tuple[object, ...]) -> EventRow:
+    """A row back in the forms `record` writes, or ObservabilityError (ValueError). The rules on
+    `detail` live in triggers, which `quick_check` does not re-run, so they are checked here with
+    the writer's own code: the stored text must be exactly what `_detail_json` makes of it."""
     event_uuid, event_type, actor_uuid, txn_uuid, subject_type, subject_id, at, detail = r
-    if not isinstance(detail, str) or type(at) is not int:
+    if not isinstance(detail, str) or not isinstance(event_type, str):
         raise ObservabilityError("unreadable event row")
+    _check(_EVENT_TYPE, event_type, "event type")
+    at_ms = _check_int(at, "at", 0)
     values = json.loads(detail)
-    if not isinstance(values, dict):
+    if not isinstance(values, dict) or _detail_json(values) != detail:
         raise ObservabilityError("unreadable event row")
     return EventRow(
         event_uuid=str(event_uuid),
-        type=str(event_type),
+        type=event_type,
         actor_uuid=str(actor_uuid),
         txn_uuid=None if txn_uuid is None else str(txn_uuid),
         subject=None
         if subject_type is None
         else Subject(SubjectType(str(subject_type)), str(subject_id)),
-        at=at,
+        at=at_ms,
         detail=values,
     )
 
