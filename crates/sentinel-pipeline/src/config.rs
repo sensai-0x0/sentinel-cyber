@@ -22,6 +22,7 @@ pub struct PipelineConfig {
     pub shutdown: ShutdownConfig,
     pub readiness: ReadinessConfig,
     pub watchdog: WatchdogConfig,
+    pub inflight: InflightConfig,
 }
 
 /// Source micro-batches: `max_records` or `max_wait_ms` after the first record.
@@ -111,6 +112,32 @@ impl Default for WatchdogConfig {
     }
 }
 
+/// The byte budget for records in flight (security review of plan 0007 P1, M2).
+///
+/// A segment takes its records' body bytes from the budget when it is dispatched and gives them
+/// back when its epoch commits (or when the run drops it), so the bodies the pipeline holds, and
+/// the outputs and dead letters made from them, stay within `max_bytes` whatever the record count.
+/// It must be at least `ClassifyPolicy::max_record_bytes`, so one record always fits. One batch
+/// larger than the whole budget is still dispatched, alone, so the pipeline cannot deadlock.
+///
+/// Records a source has read but not dispatched are outside this budget: the AMQP source holds
+/// up to `prefetch` unacked deliveries, so its buffer can reach `prefetch × max_record_bytes`
+/// (4096 × 4 MiB = 16 GiB at the defaults). Size the container for `max_bytes` plus that, or
+/// lower `prefetch` until the product fits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct InflightConfig {
+    pub max_bytes: u64,
+}
+
+impl Default for InflightConfig {
+    fn default() -> Self {
+        Self {
+            max_bytes: 256 << 20,
+        }
+    }
+}
+
 /// When `/readyz` fails (plan 0007 §6.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -144,6 +171,13 @@ pub enum ConfigError {
     TooLong { field: &'static str, max_ms: u64 },
     #[error("retry.cap_ms must be at least retry.base_ms")]
     CapBelowBase,
+    #[error(
+        "inflight.max_bytes ({max_bytes}) must be at least max_record_bytes ({max_record_bytes})"
+    )]
+    InflightBelowRecord {
+        max_bytes: u64,
+        max_record_bytes: u64,
+    },
 }
 
 impl PipelineConfig {
@@ -196,6 +230,20 @@ impl PipelineConfig {
         Ok(())
     }
 
+    /// [`PipelineConfig::validate`], and the byte budget must hold one record of
+    /// `max_record_bytes` (the classify policy's limit).
+    pub fn validate_with(&self, max_record_bytes: usize) -> Result<(), ConfigError> {
+        self.validate()?;
+        let max_record_bytes = u64::try_from(max_record_bytes).unwrap_or(u64::MAX);
+        if self.inflight.max_bytes < max_record_bytes {
+            return Err(ConfigError::InflightBelowRecord {
+                max_bytes: self.inflight.max_bytes,
+                max_record_bytes,
+            });
+        }
+        Ok(())
+    }
+
     /// The worker count: `workers`, or available parallelism − 2, at least 1.
     #[must_use]
     pub fn worker_count(&self) -> NonZeroUsize {
@@ -223,6 +271,9 @@ mod tests {
         assert_eq!(c.readiness.max_publish_failing_ms, 30_000);
         assert_eq!((c.retry.base_ms, c.retry.cap_ms), (100, 30_000));
         assert_eq!(c.watchdog.record_budget_ms, 30_000);
+        assert_eq!(c.inflight.max_bytes, 256 << 20);
+        // The default budget holds the default 4 MiB record many times over.
+        c.validate_with(4 << 20).unwrap();
         assert!(c.worker_count().get() >= 1);
         c.validate().unwrap();
     }

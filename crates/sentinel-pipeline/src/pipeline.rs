@@ -10,6 +10,8 @@
 //!   block reaches the source, which stops reading (back-pressure).
 //! - A semaphore of 4W permits is taken when a batch is dispatched and released only when the
 //!   merge hands it on in order, so a slow batch cannot make the merge buffer grow.
+//! - A second semaphore, over body bytes (in KiB), is taken at dispatch and released when the
+//!   batch's epoch commits, so the bytes in flight stay within `inflight.max_bytes`.
 //! - The source task owns the source. It serves the commit controller's commit requests while
 //!   it reads or waits, so a full pipeline never deadlocks against a pending commit.
 //! - Epochs commit strictly in order: dead letters published and confirmed, messages published
@@ -164,6 +166,8 @@ enum Phase {
 /// (plan 0007 §5.3).
 struct Segment {
     records: Vec<InputRecord>,
+    /// The records' body bytes.
+    bytes: u64,
     token: CommitToken,
     /// A suspect, alone: everything dispatched before it is committed before it is dispatched,
     /// and nothing after it is dispatched until it is committed.
@@ -194,6 +198,7 @@ fn segments<S: Source>(
     }
     if cuts.is_empty() {
         out.push_back(Segment {
+            bytes: body_bytes(&batch.records),
             records: batch.records,
             token: batch.commit,
             isolated: false,
@@ -218,8 +223,10 @@ fn segments<S: Source>(
     let mut taken = 0;
     for (k, ((end, isolated), token)) in cuts.iter().zip(tokens).enumerate() {
         let before_suspect = cuts.get(k + 1).is_some_and(|(_, next)| *next);
+        let records: Vec<InputRecord> = records.by_ref().take(end - taken).collect();
         out.push_back(Segment {
-            records: records.by_ref().take(end - taken).collect(),
+            bytes: body_bytes(&records),
+            records,
             token,
             isolated: *isolated,
             close_after: *isolated || before_suspect,
@@ -228,11 +235,49 @@ fn segments<S: Source>(
     }
 }
 
+/// The body bytes of `records`.
+fn body_bytes(records: &[InputRecord]) -> u64 {
+    records.iter().map(|r| r.body.len() as u64).sum()
+}
+
+/// A share of the in-flight byte budget, in KiB permits. Dropping it gives the bytes back.
+struct Bytes {
+    bytes: u64,
+    _permit: OwnedSemaphorePermit,
+}
+
+/// The byte budget as a semaphore of KiB permits (so a `u32` acquire covers a large batch).
+struct ByteBudget {
+    semaphore: Arc<Semaphore>,
+    permits: u32,
+}
+
+impl ByteBudget {
+    fn new(max_bytes: u64) -> Self {
+        let permits = u32::try_from(max_bytes / 1024)
+            .unwrap_or(u32::MAX)
+            .clamp(1, u32::try_from(Semaphore::MAX_PERMITS).unwrap_or(u32::MAX));
+        Self {
+            semaphore: Arc::new(Semaphore::new(permits as usize)),
+            permits,
+        }
+    }
+
+    /// Permits for `bytes`, rounded up, and never more than the whole budget, so one batch
+    /// larger than the budget still goes through, alone.
+    fn permits_for(&self, bytes: u64) -> u32 {
+        u32::try_from(bytes.div_ceil(1024))
+            .unwrap_or(u32::MAX)
+            .min(self.permits)
+    }
+}
+
 struct Dispatched {
     seq: u64,
     records: Vec<InputRecord>,
     token: CommitToken,
     permit: OwnedSemaphorePermit,
+    bytes: Bytes,
     isolated: bool,
     close_after: bool,
 }
@@ -244,6 +289,7 @@ struct Processed<O> {
     dead_letters: Vec<DeadLetter>,
     token: CommitToken,
     permit: Option<OwnedSemaphorePermit>,
+    bytes: Bytes,
     isolated: bool,
     close_after: bool,
 }
@@ -269,7 +315,7 @@ impl<F: EventFn> Pipeline<F> {
         policy: ClassifyPolicy,
         event_fn: F,
     ) -> Result<Self, ConfigError> {
-        config.validate()?;
+        config.validate_with(policy.max_record_bytes)?;
         Ok(Self {
             config,
             policy,
@@ -303,6 +349,7 @@ impl<F: EventFn> Pipeline<F> {
         let (commit_tx, commit_rx) = mpsc::channel::<CommitRequest>(1);
         let (phase_tx, phase_rx) = watch::channel(Phase::Running);
         let window = Arc::new(Semaphore::new(4 * workers));
+        let budget = ByteBudget::new(self.config.inflight.max_bytes);
         let progress = Arc::new(Watch::new(workers));
 
         let handles = match self.spawn_workers(workers, dispatch_rx, processed_tx, &progress) {
@@ -322,6 +369,7 @@ impl<F: EventFn> Pipeline<F> {
             metrics: &self.metrics,
             health: &self.health,
             window,
+            budget,
             phase: phase_rx.clone(),
         }
         .run(source, dispatch_tx, commit_rx);
@@ -516,6 +564,7 @@ impl<F: EventFn> Worker<F> {
             records,
             token,
             permit,
+            bytes,
             isolated,
             close_after,
         } = batch;
@@ -557,6 +606,7 @@ impl<F: EventFn> Worker<F> {
             dead_letters,
             token,
             permit: Some(permit),
+            bytes,
             isolated,
             close_after,
         }
@@ -630,6 +680,7 @@ struct SourceTask<'a> {
     metrics: &'a Metrics,
     health: &'a Health,
     window: Arc<Semaphore>,
+    budget: ByteBudget,
     phase: watch::Receiver<Phase>,
 }
 
@@ -640,6 +691,8 @@ enum Need {
     /// Everything dispatched must be committed first (a suspect is next, or was last).
     Quiet,
     Permit,
+    /// KiB permits of the byte budget.
+    Bytes(u32),
     Slot,
 }
 
@@ -650,6 +703,7 @@ struct Outbox {
     seq: u64,
     pending: VecDeque<Segment>,
     permit: Option<OwnedSemaphorePermit>,
+    bytes: Option<OwnedSemaphorePermit>,
     /// Isolation (plan 0007 §5.3): the last batch the source committed, and whether the last
     /// one dispatched was a suspect.
     committed_through: Option<u64>,
@@ -658,7 +712,7 @@ struct Outbox {
 
 impl Outbox {
     /// What dispatching the next segment waits for; `None` when nothing is pending.
-    fn need(&self) -> Option<Need> {
+    fn need(&self, budget: &ByteBudget) -> Option<Need> {
         let next = self.pending.front()?;
         let quiet = self
             .committed_through
@@ -667,14 +721,17 @@ impl Outbox {
             Need::Quiet
         } else if self.permit.is_none() {
             Need::Permit
+        } else if self.bytes.is_none() {
+            Need::Bytes(budget.permits_for(next.bytes))
         } else {
             Need::Slot
         })
     }
 
-    /// Send the next segment into `slot`; the number of records sent.
-    fn dispatch(&mut self, slot: mpsc::Permit<'_, Dispatched>) -> Option<u64> {
+    /// Send the next segment into `slot`; the records and body bytes sent.
+    fn dispatch(&mut self, slot: mpsc::Permit<'_, Dispatched>) -> Option<(u64, u64)> {
         let permit = self.permit.take()?;
+        let bytes = self.bytes.take()?;
         let segment = self.pending.pop_front()?;
         let records = segment.records.len() as u64;
         self.isolating = segment.isolated;
@@ -683,11 +740,15 @@ impl Outbox {
             records: segment.records,
             token: segment.token,
             permit,
+            bytes: Bytes {
+                bytes: segment.bytes,
+                _permit: bytes,
+            },
             isolated: segment.isolated,
             close_after: segment.close_after,
         });
         self.seq += 1;
-        Some(records)
+        Some((records, segment.bytes))
     }
 }
 
@@ -697,6 +758,7 @@ enum Step<'a> {
     Batch(Result<Option<SourceBatch>, SourceError>),
     Retry,
     Permit(OwnedSemaphorePermit),
+    Bytes(OwnedSemaphorePermit),
     Slot(mpsc::Permit<'a, Dispatched>),
     Closed,
 }
@@ -752,6 +814,7 @@ impl SourceTask<'_> {
     ) {
         let limits = self.config.batch.limits();
         let window = Arc::clone(&self.window);
+        let bytes = Arc::clone(&self.budget.semaphore);
         let mut backoff = Backoff::new(self.config.retry);
         let mut out = Outbox::default();
         let mut retry_at: Option<Instant> = None;
@@ -763,9 +826,10 @@ impl SourceTask<'_> {
                 return;
             }
             let need = out
-                .need()
+                .need(&self.budget)
                 .unwrap_or_else(|| retry_at.map_or(Need::Batch, Need::RetryAt));
-            if matches!(need, Need::Permit | Need::Slot) && blocked_since.is_none() {
+            if matches!(need, Need::Permit | Need::Bytes(_) | Need::Slot) && blocked_since.is_none()
+            {
                 blocked_since = Some(Instant::now());
                 self.health.set_blocked(blocked_since);
             }
@@ -787,6 +851,10 @@ impl SourceTask<'_> {
                         Need::Quiet => std::future::pending().await,
                         Need::Permit => match Arc::clone(&window).acquire_owned().await {
                             Ok(p) => Step::Permit(p),
+                            Err(_) => Step::Closed,
+                        },
+                        Need::Bytes(n) => match Arc::clone(&bytes).acquire_many_owned(n).await {
+                            Ok(p) => Step::Bytes(p),
                             Err(_) => Step::Closed,
                         },
                         Need::Slot => match dispatch_tx.reserve().await {
@@ -823,9 +891,11 @@ impl SourceTask<'_> {
                     retry_at = Some(Instant::now() + delay);
                 }
                 Step::Permit(p) => out.permit = Some(p),
+                Step::Bytes(p) => out.bytes = Some(p),
                 Step::Slot(slot) => {
-                    if let Some(records) = out.dispatch(slot) {
+                    if let Some((records, bytes)) = out.dispatch(slot) {
                         self.metrics.record_dispatch(records);
+                        self.metrics.record_bytes_dispatched(bytes);
                     }
                     if let Some(since) = blocked_since.take() {
                         self.metrics
@@ -846,6 +916,9 @@ struct Epoch<O> {
     /// The last batch's token and sequence number.
     last: Option<(CommitToken, u64)>,
     closes_at: Option<Instant>,
+    /// The epoch's share of the byte budget, given back when the epoch is dropped: after its
+    /// commit, or with the run.
+    bytes: Vec<Bytes>,
 }
 
 impl<O> Epoch<O> {
@@ -856,6 +929,7 @@ impl<O> Epoch<O> {
             dead_letters: Vec::new(),
             last: None,
             closes_at: None,
+            bytes: Vec::new(),
         }
     }
 
@@ -867,6 +941,7 @@ impl<O> Epoch<O> {
         self.outputs.extend(batch.outputs);
         self.dead_letters.extend(batch.dead_letters);
         self.last = Some((batch.token, batch.seq));
+        self.bytes.push(batch.bytes);
     }
 }
 
@@ -987,6 +1062,8 @@ impl CommitController<'_> {
             return Ok(Err(fault));
         }
         self.metrics.record_commit(epoch.records);
+        self.metrics
+            .record_bytes_committed(epoch.bytes.iter().map(|b| b.bytes).sum());
         debug!(
             records = epoch.records,
             dead_letters = epoch.dead_letters.len(),

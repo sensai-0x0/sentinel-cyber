@@ -80,6 +80,8 @@ pub struct Metrics {
     dispatched_records: AtomicU64,
     committed_records: AtomicU64,
     max_uncommitted_records: AtomicU64,
+    inflight_bytes: AtomicU64,
+    max_inflight_bytes: AtomicU64,
     epochs_committed: AtomicU64,
     publish_retries: AtomicU64,
     commit_retries: AtomicU64,
@@ -135,6 +137,17 @@ impl Metrics {
     pub(crate) fn record_commit(&self, records: u64) {
         add(&self.committed_records, records);
         add(&self.epochs_committed, 1);
+    }
+
+    /// Body bytes taken from the in-flight budget at dispatch.
+    pub(crate) fn record_bytes_dispatched(&self, bytes: u64) {
+        let held = self.inflight_bytes.fetch_add(bytes, Ordering::Relaxed) + bytes;
+        self.max_inflight_bytes.fetch_max(held, Ordering::Relaxed);
+    }
+
+    /// Body bytes given back when their epoch committed.
+    pub(crate) fn record_bytes_committed(&self, bytes: u64) {
+        self.inflight_bytes.fetch_sub(bytes, Ordering::Relaxed);
     }
 
     pub(crate) fn record_publish_retry(&self) {
@@ -201,6 +214,18 @@ impl Metrics {
     #[must_use]
     pub fn max_uncommitted_records(&self) -> u64 {
         get(&self.max_uncommitted_records)
+    }
+
+    /// Body bytes dispatched and not yet committed.
+    #[must_use]
+    pub fn inflight_bytes(&self) -> u64 {
+        get(&self.inflight_bytes)
+    }
+
+    /// The highest [`Metrics::inflight_bytes`] seen.
+    #[must_use]
+    pub fn max_inflight_bytes(&self) -> u64 {
+        get(&self.max_inflight_bytes)
     }
 
     #[must_use]
