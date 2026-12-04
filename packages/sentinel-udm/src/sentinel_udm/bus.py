@@ -101,10 +101,35 @@ STAGES: Final = (RAW, INCIDENTS, ANALYSED)
 # What the OpenCTI connector consumes.
 CONNECTOR_QUEUE: Final = ANALYSED.queues[0].name
 
+# Dead letters the pipeline publishes itself (ADR 0009 §6): to the raw stage's dead-letter exchange,
+# with the original body and these headers. Values never echo record content. A message the broker
+# dead-letters on its own (delivery limit, reject) carries only ``x-death``.
+PIPELINE_DEAD_LETTER_EXCHANGE: Final = RAW.dlx
+HEADER_DEAD_LETTER_KIND: Final = "x-sentinel-dead-letter-kind"
+HEADER_DEAD_LETTER_REASON: Final = "x-sentinel-dead-letter-reason"
+HEADER_DEAD_LETTER_STAGE: Final = "x-sentinel-stage"
+DEAD_LETTER_KINDS: Final = (
+    "unsupported",
+    "unsupported_version",
+    "malformed",
+    "oversized",
+    "poison",
+    "internal_error",
+    "unpublishable",
+)
+"""Every value of ``HEADER_DEAD_LETTER_KIND``."""
+DEAD_LETTER_STAGES: Final = ("classify", "normalise", "worker")
+"""Every value of ``HEADER_DEAD_LETTER_STAGE``: stages inside the pipeline, not bus stages."""
+DEAD_LETTER_REASON_MAX_BYTES: Final = 256
+"""The longest ``HEADER_DEAD_LETTER_REASON`` value, in bytes of UTF-8."""
+
 # Broker permissions per service user (vhost ``sentinel``).
 USERS: Final[dict[str, dict[str, tuple[str, ...]]]] = {
     "simulator": {"publish": ("sentinel.raw",), "consume": ()},
-    "pipeline": {"publish": ("sentinel.incidents",), "consume": ("sentinel.raw.normalise",)},
+    "pipeline": {
+        "publish": ("sentinel.incidents", PIPELINE_DEAD_LETTER_EXCHANGE),
+        "consume": ("sentinel.raw.normalise",),
+    },
     "analysis": {"publish": ("sentinel.analysed",), "consume": ("sentinel.incidents.analysis",)},
     "connector": {"publish": (), "consume": ("sentinel.analysed.opencti",)},
 }

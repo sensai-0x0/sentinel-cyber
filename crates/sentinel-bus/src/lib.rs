@@ -95,6 +95,69 @@ pub const ANALYSED: Stage = Stage {
 /// Every stage, in pipeline order.
 pub const STAGES: [Stage; 3] = [RAW, INCIDENTS, ANALYSED];
 
+/// The exchange the pipeline publishes its own dead letters to (ADR 0009 §6): [`RAW`]'s
+/// dead-letter exchange, with the original body and the `HEADER_DEAD_LETTER_*` headers.
+pub const PIPELINE_DEAD_LETTER_EXCHANGE: &str = RAW.dead_letter_exchange;
+/// Header naming why the pipeline dead-lettered a record: one of [`DEAD_LETTER_KINDS`].
+pub const HEADER_DEAD_LETTER_KIND: &str = "x-sentinel-dead-letter-kind";
+/// Header carrying the content-free reason text, at most [`DEAD_LETTER_REASON_MAX_BYTES`].
+pub const HEADER_DEAD_LETTER_REASON: &str = "x-sentinel-dead-letter-reason";
+/// Header naming the pipeline stage that rejected the record: one of [`DEAD_LETTER_STAGES`].
+pub const HEADER_DEAD_LETTER_STAGE: &str = "x-sentinel-stage";
+/// Every value of [`HEADER_DEAD_LETTER_KIND`], in `sentinel_pipeline::DeadLetterKind::ALL` order.
+pub const DEAD_LETTER_KINDS: [&str; 7] = [
+    "unsupported",
+    "unsupported_version",
+    "malformed",
+    "oversized",
+    "poison",
+    "internal_error",
+    "unpublishable",
+];
+/// Every value of [`HEADER_DEAD_LETTER_STAGE`], in `sentinel_pipeline::Stage::ALL` order. These
+/// are stages inside the pipeline process, not bus [`Stage`]s.
+pub const DEAD_LETTER_STAGES: [&str; 3] = ["classify", "normalise", "worker"];
+/// The longest [`HEADER_DEAD_LETTER_REASON`] value, in bytes of UTF-8.
+pub const DEAD_LETTER_REASON_MAX_BYTES: usize = 256;
+
+/// A service user's broker permissions on the [`VHOST`]: least privilege.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct User {
+    pub name: &'static str,
+    /// Exchanges the user may publish to.
+    pub publish: &'static [&'static str],
+    /// Queues the user may consume from.
+    pub consume: &'static [&'static str],
+}
+
+pub const SIMULATOR: User = User {
+    name: "simulator",
+    publish: &[RAW.exchange],
+    consume: &[],
+};
+
+/// Publishes incidents, and its own dead letters to [`PIPELINE_DEAD_LETTER_EXCHANGE`].
+pub const PIPELINE: User = User {
+    name: "pipeline",
+    publish: &[INCIDENTS.exchange, PIPELINE_DEAD_LETTER_EXCHANGE],
+    consume: &["sentinel.raw.normalise"],
+};
+
+pub const ANALYSIS: User = User {
+    name: "analysis",
+    publish: &[ANALYSED.exchange],
+    consume: &["sentinel.incidents.analysis"],
+};
+
+pub const CONNECTOR: User = User {
+    name: "connector",
+    publish: &[],
+    consume: &["sentinel.analysed.opencti"],
+};
+
+/// Every service user.
+pub const USERS: [User; 4] = [SIMULATOR, PIPELINE, ANALYSIS, CONNECTOR];
+
 /// Prefix of raw-stage routing keys.
 pub const RAW_ROUTING_PREFIX: &str = "raw.";
 /// Incident routing keys (both incident stages).
@@ -326,6 +389,84 @@ mod tests {
             assert_eq!(json["routing_key"], "incident.<severity>");
         }
         assert_eq!(t["stages"][0]["routing_key"], "raw.<source_type>");
+    }
+
+    #[test]
+    fn users_match_shared_topology() {
+        let t = topology();
+        let json = t["users"].as_object().unwrap();
+        assert_eq!(json.len(), USERS.len());
+        for user in USERS {
+            let perms = &json[user.name];
+            assert_eq!(
+                perms["publish"],
+                serde_json::json!(user.publish),
+                "{}",
+                user.name
+            );
+            assert_eq!(
+                perms["consume"],
+                serde_json::json!(user.consume),
+                "{}",
+                user.name
+            );
+        }
+    }
+
+    #[test]
+    fn dead_letter_headers_match_shared_topology() {
+        let t = topology();
+        let json = &t["dead_letter_headers"];
+        assert_eq!(json["exchange"], PIPELINE_DEAD_LETTER_EXCHANGE);
+        assert_eq!(json["kind"]["header"], HEADER_DEAD_LETTER_KIND);
+        assert_eq!(json["kind"]["values"], serde_json::json!(DEAD_LETTER_KINDS));
+        assert_eq!(json["reason"]["header"], HEADER_DEAD_LETTER_REASON);
+        assert_eq!(json["reason"]["max_bytes"], DEAD_LETTER_REASON_MAX_BYTES);
+        assert_eq!(json["stage"]["header"], HEADER_DEAD_LETTER_STAGE);
+        assert_eq!(
+            json["stage"]["values"],
+            serde_json::json!(DEAD_LETTER_STAGES)
+        );
+        // Exactly these keys: a header added to the file alone fails here.
+        let mut keys: Vec<&str> = json
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .filter(|k| !k.starts_with('$'))
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["exchange", "kind", "reason", "stage"]);
+    }
+
+    /// ADR 0009 §6: the pipeline publishes its own dead letters to the raw stage's dead-letter
+    /// exchange, and it is the only user that publishes to any dead-letter exchange.
+    #[test]
+    fn only_the_pipeline_publishes_dead_letters_and_only_to_the_raw_dlx() {
+        assert_eq!(PIPELINE_DEAD_LETTER_EXCHANGE, RAW.dead_letter_exchange);
+        assert_eq!(RAW.queues[0].name, PIPELINE.consume[0]);
+        assert!(PIPELINE.publish.contains(&PIPELINE_DEAD_LETTER_EXCHANGE));
+        for user in USERS {
+            for stage in STAGES {
+                let publishes = user.publish.contains(&stage.dead_letter_exchange);
+                let expected = user.name == PIPELINE.name && stage.name == RAW.name;
+                assert_eq!(publishes, expected, "{} on {}", user.name, stage.name);
+            }
+        }
+    }
+
+    #[test]
+    fn dead_letter_header_names_are_distinct_and_sentinel_owned() {
+        let names = [
+            HEADER_DEAD_LETTER_KIND,
+            HEADER_DEAD_LETTER_REASON,
+            HEADER_DEAD_LETTER_STAGE,
+        ];
+        for (i, name) in names.iter().enumerate() {
+            assert!(name.starts_with("x-sentinel-"), "{name}");
+            assert!(!names[i + 1..].contains(name), "{name} repeated");
+            assert_ne!(*name, HEADER_UDM_VERSION);
+        }
     }
 
     #[test]

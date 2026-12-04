@@ -69,6 +69,40 @@ def test_users(topology: dict[str, Any]) -> None:
     assert as_lists == topology["users"]
 
 
+def test_dead_letter_headers(topology: dict[str, Any]) -> None:
+    expected = {k: v for k, v in topology["dead_letter_headers"].items() if not k.startswith("$")}
+    assert expected == {
+        "exchange": bus.PIPELINE_DEAD_LETTER_EXCHANGE,
+        "kind": {"header": bus.HEADER_DEAD_LETTER_KIND, "values": list(bus.DEAD_LETTER_KINDS)},
+        "reason": {
+            "header": bus.HEADER_DEAD_LETTER_REASON,
+            "max_bytes": bus.DEAD_LETTER_REASON_MAX_BYTES,
+        },
+        "stage": {"header": bus.HEADER_DEAD_LETTER_STAGE, "values": list(bus.DEAD_LETTER_STAGES)},
+    }
+
+
+def test_only_the_pipeline_publishes_dead_letters_and_only_to_the_raw_dlx() -> None:
+    """ADR 0009 §6: only the pipeline publishes to a dead-letter exchange, the raw one."""
+    assert bus.RAW.dlx == bus.PIPELINE_DEAD_LETTER_EXCHANGE
+    assert bus.USERS["pipeline"]["consume"] == (bus.RAW.queues[0].name,)
+    for user, perms in bus.USERS.items():
+        for stage in bus.STAGES:
+            expected = user == "pipeline" and stage is bus.RAW
+            assert (stage.dlx in perms["publish"]) is expected, (user, stage.name)
+
+
+def test_dead_letter_header_names_are_distinct_and_sentinel_owned() -> None:
+    names = (
+        bus.HEADER_DEAD_LETTER_KIND,
+        bus.HEADER_DEAD_LETTER_REASON,
+        bus.HEADER_DEAD_LETTER_STAGE,
+    )
+    assert len(set(names)) == len(names)
+    assert all(name.startswith("x-sentinel-") for name in names)
+    assert bus.HEADER_UDM_VERSION not in names
+
+
 def test_connector_consumes_only_high_and_critical() -> None:
     (queue,) = bus.ANALYSED.queues
     assert bus.CONNECTOR_QUEUE == queue.name == "sentinel.analysed.opencti"

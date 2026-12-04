@@ -1,5 +1,5 @@
 {
-  "$comment": "RabbitMQ topology v2 (ADR 0005, ADR 0006): three stage exchanges, each with its own dead-letter exchange. Messages are CloudEvents 1.0 in structured mode (AMQP binding). Mirrored by crates/sentinel-bus and packages/sentinel-udm (bus module); both test suites assert their constants equal these values. Quorum-queue arguments cannot change in place: a change here needs a migration plan.",
+  "$comment": "RabbitMQ topology v2 (ADR 0005, ADR 0006): three stage exchanges, each with its own dead-letter exchange. Messages are CloudEvents 1.0 in structured mode (AMQP binding). Mirrored by crates/sentinel-bus and packages/sentinel-udm (bus module); both test suites assert their constants equal these values. Quorum-queue arguments cannot change in place: a change here needs a migration plan. Changelog: 2026-12-04, additive, topology_version stays 2 (plan 0007 P6a, ADR 0009 §6): the pipeline user may publish to sentinel.raw.dlx, and dead_letter_headers names the headers of a dead letter the pipeline publishes itself. No exchange, queue, binding or queue argument changed, so no migration is needed; no existing key changed meaning, and no consumer reads these headers yet. Rollout: broker permissions first, then the pipeline publishes.",
   "topology_version": "2",
   "vhost": "sentinel",
   "content_type": "application/cloudevents+json; charset=utf-8",
@@ -12,6 +12,16 @@
     "type": "quorum",
     "delivery_limit": 5,
     "ack": "manual, after the output is confirmed (publisher confirms)"
+  },
+  "dead_letter_headers": {
+    "$comment": "ADR 0009 §6. A record the pipeline cannot process is published by the pipeline to this exchange with the original body and these headers, as AMQP strings, after which the original is acked. The values never echo record content: kind and stage are fixed words, and the reason is the content-free text of sentinel-pipeline's DeadLetterReason, at most max_bytes bytes of UTF-8. A message the broker itself dead-letters (delivery limit, reject) carries only x-death and none of these headers.",
+    "exchange": "sentinel.raw.dlx",
+    "kind": {
+      "header": "x-sentinel-dead-letter-kind",
+      "values": ["unsupported", "unsupported_version", "malformed", "oversized", "poison", "internal_error", "unpublishable"]
+    },
+    "reason": { "header": "x-sentinel-dead-letter-reason", "max_bytes": 256 },
+    "stage": { "header": "x-sentinel-stage", "values": ["classify", "normalise", "worker"] }
   },
   "stages": [
     {
@@ -52,7 +62,7 @@
   ],
   "users": {
     "simulator": { "publish": ["sentinel.raw"], "consume": [] },
-    "pipeline": { "publish": ["sentinel.incidents"], "consume": ["sentinel.raw.normalise"] },
+    "pipeline": { "publish": ["sentinel.incidents", "sentinel.raw.dlx"], "consume": ["sentinel.raw.normalise"] },
     "analysis": { "publish": ["sentinel.analysed"], "consume": ["sentinel.incidents.analysis"] },
     "connector": { "publish": [], "consume": ["sentinel.analysed.opencti"] }
   }

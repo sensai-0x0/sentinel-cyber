@@ -103,6 +103,9 @@ pub enum Stage {
 }
 
 impl Stage {
+    /// Every stage, in pipeline order. `sentinel_bus::DEAD_LETTER_STAGES` lists the same values.
+    pub const ALL: [Self; 3] = [Self::Classify, Self::Normalise, Self::Worker];
+
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -252,6 +255,22 @@ impl DeadLetter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `Stage::ALL` lists every variant once, in order: the match has no wildcard, so a new
+    /// variant fails to compile here until it is placed in `ALL`.
+    #[test]
+    fn stage_all_is_every_stage_in_order() {
+        let position = |stage: Stage| match stage {
+            Stage::Classify => 0,
+            Stage::Normalise => 1,
+            Stage::Worker => 2,
+        };
+        for (i, stage) in Stage::ALL.iter().enumerate() {
+            assert_eq!(position(*stage), i);
+        }
+        let names: Vec<&str> = Stage::ALL.iter().map(|s| s.as_str()).collect();
+        assert_eq!(names, ["classify", "normalise", "worker"]);
+    }
 
     #[test]
     fn kinds_are_indexed_in_order() {
