@@ -1,9 +1,9 @@
 {
   "id": "fp-cred-lsass-dump-command",
-  "version": 1,
+  "version": 2,
   "layer": "behavioural",
   "title": "Process started to dump LSASS memory",
-  "description": "A process started with a command line that names lsass and asks for a memory dump: a procdump-style dump switch (-ma, -mp, -mm, or the / form) or MiniDump. The same tool dumping any other process does not match. Evasion: naming the target by process ID instead of name; fp-cred-lsass-memory-access still sees the memory read.",
+  "description": "A process started with a command line that names lsass and asks for a memory dump: a procdump-style dump switch (-ma, -mp, -mm, or the / form) or MiniDump.",
   "attack": [{ "technique": "T1003.001", "tactic": "TA0006" }],
   "confidence": 85,
   "severity_floor": "high",

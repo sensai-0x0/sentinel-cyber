@@ -1,9 +1,9 @@
 {
   "id": "fp-exec-powershell-encoded-command",
-  "version": 1,
+  "version": 2,
   "layer": "behavioural",
   "title": "PowerShell started with an encoded command",
-  "description": "powershell.exe or pwsh.exe started with -EncodedCommand or any abbreviation of it (-e, -en, -enc, ..., or -ec), after -, / or a Unicode dash, with optional surrounding double quotes. An encoded command hides the script from command-line review. Known false positives: management agents and installers that ship encoded commands; a renamed PowerShell host evades this rule.",
+  "description": "powershell.exe or pwsh.exe started with -EncodedCommand or any abbreviation of it (-e, -en, -enc, ..., or -ec), after -, / or a Unicode dash, with optional surrounding double quotes. An encoded command hides the script from command-line review.",
   "attack": [
     { "technique": "T1059.001", "tactic": "TA0002" },
     { "technique": "T1027.010", "tactic": "TA0005" }

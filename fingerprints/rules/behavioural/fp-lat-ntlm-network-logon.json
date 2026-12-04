@@ -1,9 +1,9 @@
 {
   "id": "fp-lat-ntlm-network-logon",
-  "version": 1,
+  "version": 2,
   "layer": "behavioural",
   "title": "Network logon authenticated with NTLM",
-  "description": "A successful network logon (logon type 3) authenticated with NTLM, by a user that is neither anonymous nor a machine account. Pass the hash produces exactly this, but so does much legitimate NTLM traffic, so this is a sequence step only and makes no finding alone.",
+  "description": "A successful network logon (logon type 3) authenticated with NTLM, by a user that is neither anonymous nor a machine account. A sequence step: it makes no finding alone.",
   "attack": [{ "technique": "T1550.002", "tactic": "TA0008" }],
   "confidence": 30,
   "severity_floor": "low",

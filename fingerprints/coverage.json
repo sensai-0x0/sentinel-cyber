@@ -6,7 +6,7 @@
         { "scenario": "ws-to-dc-credential-theft", "events": ["evt--ce5d9004-e9a0-50e9-9f94-a0a89f410fff"] }
       ],
       "true_negative": [],
-      "gap": "The scenario's only network connection is the C2 one. Needs an outbound connection to an address that is not in the intel feed (for example 198.51.100.0/24 on 443 from a browser), and an inbound connection whose source is not an indicator."
+      "gap": "The scenario's only network connection is the C2 one. Needs a connection to an address whose indicator has expired (stale intel); a connection to a shared CDN address that an indicator once named; and a firewall-denied attempt to an indicator address, to pin what the rule does with a blocked connection. Also an ordinary connection to an address that is not in the feed."
     },
     "fp-cred-lsass-dump-command": {
       "true_positive": [
@@ -27,7 +27,7 @@
         { "scenario": "ws-to-dc-credential-theft", "events": ["evt--8cbfd19f-29b4-5556-9c89-b761c7a67e61"] }
       ],
       "true_negative": [],
-      "gap": "The scenario's only process-open event is the LSASS read. Needs a query-only open of lsass.exe (0x1000, as security tools do), and the admin's procdump opening w3wp.exe with full access."
+      "gap": "The scenario's only process-open event is the LSASS read. Needs the processes that open lsass.exe in normal operation: csrss.exe, wininit.exe, MsMpEng.exe and an EDR agent, each with its usual access mask; and a query-only open (0x1000). Some of these hold PROCESS_VM_READ and would match today, which the scenario must show."
     },
     "fp-exec-powershell-encoded-command": {
       "true_positive": [

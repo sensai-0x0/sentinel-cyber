@@ -1,9 +1,9 @@
 {
   "id": "fp-lat-admin-share-access",
-  "version": 1,
+  "version": 2,
   "layer": "behavioural",
   "title": "Administrative share accessed over SMB",
-  "description": "An SMB share access whose share name is ADMIN$ or a drive share (C$, D$, ...), with or without a \\\\host\\ prefix. IPC$ and named shares do not match. Known false positives: software deployment and backup tools that copy over admin shares.",
+  "description": "An SMB share access whose share name is ADMIN$ or a drive share (C$, D$, ...), with or without a \\\\host\\ prefix.",
   "attack": [{ "technique": "T1021.002", "tactic": "TA0008" }],
   "confidence": 50,
   "severity_floor": "medium",

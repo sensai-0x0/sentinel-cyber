@@ -1,9 +1,9 @@
 {
   "id": "fp-c2-indicator-ip",
-  "version": 1,
+  "version": 2,
   "layer": "atomic",
   "title": "Connection to a known C2 address",
-  "description": "The destination IP of a network connection equals the value of an IPv4 or IPv6 indicator in the intel feed. The rule maps to web-protocol C2 because the feed's C2 indicators are HTTP(S) endpoints; an indicator of another kind still matches, so the indicator's own references are the better technique evidence.",
+  "description": "The destination IP of a network connection equals the value of an IPv4 or IPv6 indicator in the intel feed.",
   "attack": [{ "technique": "T1071.001", "tactic": "TA0011" }],
   "confidence": 90,
   "severity_floor": "high",

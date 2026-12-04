@@ -3,11 +3,11 @@
 # `id retired` for each removed rule. Checked against the lock at the merge-base
 # with origin/develop. Written by
 # `uv run python scripts/fingerprints/check_rules.py --write-lock`; never edit by hand.
-fp-c2-indicator-ip 1 dfabafcaf39725b4187dd897861645b1cdc6c6e45f0473137bbd462a1f53e95b
-fp-cred-lsass-dump-command 1 ad8e084d220a771a3d575487df790699292aefa672ff13714f087765f34a38c2
-fp-cred-lsass-memory-access 1 e5e5ad306ad870d04f0be35bdeb48e131ad2279425cdde69d0e7f81b20c011d9
-fp-exec-powershell-encoded-command 1 1b67894b8f34215dc6ad8334508fd78523358d6ceda5754b5281fce7aa4f66ee
-fp-exec-windows-service-install 1 81eb1e035cda206d2f595bee3b96ac7d16cbb3610fea40ec8abe4461a8a3ef81
-fp-lat-admin-share-access 1 747230659660fd63561a954967ef639c94edb69f9aaeb6fb2e1a743bb43807ee
-fp-lat-ntlm-network-logon 1 33767e47cafbd9084005caeb82e3d2f8bb0db6aaab018626746ebf171a7789e8
-fp-lateral-admin-share-psexec 1 bd5252fd802036627190caff95919f7cd0670e262f655a62af1d694360f7c5a6
+fp-c2-indicator-ip 2 dfd87103f983591d8209374e109a031e30e583978b18bdde3de0ce35be0e1667
+fp-cred-lsass-dump-command 2 8f19ab6035403c86668416a92d104ca42275584386d201b004ff8f421e738877
+fp-cred-lsass-memory-access 2 43d0808104b9ff3caf1f7399c8b410944f7e979e563aad758c3603d578edf219
+fp-exec-powershell-encoded-command 2 5145efe1dd0e79273f9be3f01454500a6f7241818640a00ac60c4cbffe411f71
+fp-exec-windows-service-install 2 7904e6a4d3d442364c9338d218f3d4b0a665ae633005128443405e65c4961806
+fp-lat-admin-share-access 2 2617f71831f8e340ddf732a91743bf246de9f922f3eb5f933f16c983a7ee855a
+fp-lat-ntlm-network-logon 2 a5a560e6c46fbd3da2879805fb640a024d050e37ae210320fe24e44bf9e4188b
+fp-lateral-admin-share-psexec 2 6cdc2f917858c5bcebfd864fe215e39345d1237298d3963e51ecd1cc69de1a67

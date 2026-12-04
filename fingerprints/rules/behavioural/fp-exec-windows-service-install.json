@@ -1,9 +1,9 @@
 {
   "id": "fp-exec-windows-service-install",
-  "version": 1,
+  "version": 2,
   "layer": "behavioural",
   "title": "Windows service installed",
-  "description": "A Windows service was created. Every service install matches, whatever its name or image path, so renamed remote-execution services (PsExec -r, smbexec-style tools) are not missed; the sequences that reference this step supply the precision. A sequence step only: makes no finding alone.",
+  "description": "A Windows service was created, whatever its name or image path. A sequence step: it makes no finding alone.",
   "attack": [
     { "technique": "T1569.002", "tactic": "TA0002" },
     { "technique": "T1543.003", "tactic": "TA0003" }

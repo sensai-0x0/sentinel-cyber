@@ -176,6 +176,22 @@ negatives. It is required:
 The gate prints every rule with a gap on every run, until the scenarios exist. Only `verify.sh`
 and `detection-auditor` read this file. The runtime never does.
 
+## Rule notes
+
+A rule's `description` may reach OpenCTI, so it says only what the rule detects. §4.4 defines no
+unpublished field, so false positives, evasions and mapping notes live here instead.
+
+| Rule | Floor | Notes |
+|---|---|---|
+| `fp-exec-powershell-encoded-command` | medium | **False positives:** management agents and installers that ship encoded commands. **Evasion:** a renamed PowerShell host (the rule checks the file name); a command passed through an environment variable or stdin. |
+| `fp-cred-lsass-memory-access` | high | **False positives:** processes that open LSASS in normal operation (csrss.exe, wininit.exe, MsMpEng.exe, EDR agents) where their mask holds PROCESS_VM_READ; query-only opens (0x1000) do not match. No allow-list yet: an allow-list by file name is trivially evaded. |
+| `fp-cred-lsass-dump-command` | high | **Evasion:** naming the target by process ID instead of name; `fp-cred-lsass-memory-access` still sees the memory read. The same tool dumping any other process does not match. |
+| `fp-c2-indicator-ip` | high | **Mapping:** T1071.001 because the feed's C2 indicators are HTTP(S) endpoints; an indicator of another kind still matches, so the indicator's own references are the better technique evidence. **False positives:** stale indicators, and shared CDN addresses an indicator once named. A firewall-denied attempt still matches. |
+| `fp-lat-ntlm-network-logon` | low, step only | Pass the hash produces exactly this, but so does much legitimate NTLM, so it only feeds sequences. |
+| `fp-lat-admin-share-access` | medium | **False positives:** software deployment and backup tools that copy over admin shares. IPC$ and named shares do not match. |
+| `fp-exec-windows-service-install` | informational, step only | Matches every install, whatever the name or image path, so renamed remote-execution services (PsExec `-r`, smbexec-like tools) are not missed. The sequences that use it supply the precision. |
+| `fp-lateral-admin-share-psexec` | high | **False positives:** an admin using PsExec legitimately; software deployment that pushes an installer service over NTLM (SCCM client push, PDQ Deploy). **Limit:** the key is the host, so unrelated logon, share and service events by different users on one host inside the window also chain. The floor is High, not Critical: a Critical needs the plan 0007 §4.6 raises (asset criticality such as a tier0 target, tactic progression, intel corroboration), not this chain alone. |
+
 ## The gate
 
 `scripts/verify.sh data` runs the `fingerprints` gate (`scripts/fingerprints/check_rules.py`):
