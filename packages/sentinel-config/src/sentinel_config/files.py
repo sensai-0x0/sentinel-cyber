@@ -1,0 +1,198 @@
+"""The file opener (ADR 0015 §4, §9): every check on a secret or CA file runs on one handle.
+
+`OsOpener` opens once with O_RDONLY | O_NONBLOCK | O_CLOEXEC, following symlinks, then `fstat`s
+and reads that same descriptor, so a swapped symlink, a FIFO or /dev/zero can neither block
+startup nor slip past a check. `MemoryOpener` is the same contract over an in-memory file system,
+for tests and for services' own tests.
+"""
+
+from __future__ import annotations
+
+import os
+import stat
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from enum import StrEnum
+from pathlib import PurePosixPath
+from types import MappingProxyType
+from typing import Final, Protocol
+
+from sentinel_config._names import RESTRICTED_DIR
+
+_OPEN_FLAGS: Final = os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC
+_SYMLINK_HOPS: Final = 40  # as Linux's MAXSYMLINKS
+
+
+class FileKind(StrEnum):
+    REGULAR = "regular"
+    FIFO = "fifo"
+    DIRECTORY = "dir"
+    CHAR_DEVICE = "char_device"
+    SYMLINK = "symlink"  # only ever in a MemoryOpener's table; an open follows it
+    OTHER = "other"
+
+
+class Owner(StrEnum):
+    ROOT = "root"
+    EFFECTIVE_UID = "effective_uid"
+    OTHER = "other"
+
+
+@dataclass(frozen=True, slots=True)
+class FileStat:
+    """What fstat says about an open handle: its kind, permission bits and owner."""
+
+    kind: FileKind
+    mode: int
+    owner: Owner
+
+
+class OpenedFile(Protocol):
+    def stat(self) -> FileStat: ...
+
+    def read(self, limit: int) -> bytes:
+        """At most `limit` bytes from the start of the handle."""
+        ...
+
+    def close(self) -> None: ...
+
+
+class FileOpener(Protocol):
+    def open(self, path: str) -> OpenedFile:
+        """Open once, following symlinks, without blocking. Raises OSError."""
+        ...
+
+    def resolves_under_restricted(self, path: str) -> bool:
+        """Whether the path, symlinks resolved, lies under restricted_ground_truth."""
+        ...
+
+
+def lexically_restricted(path: str) -> bool:
+    return RESTRICTED_DIR in PurePosixPath(path).parts
+
+
+# --- the real file system -------------------------------------------------------------------
+def _kind(mode: int) -> FileKind:
+    if stat.S_ISREG(mode):
+        return FileKind.REGULAR
+    if stat.S_ISFIFO(mode):
+        return FileKind.FIFO
+    if stat.S_ISDIR(mode):
+        return FileKind.DIRECTORY
+    if stat.S_ISCHR(mode):
+        return FileKind.CHAR_DEVICE
+    return FileKind.OTHER
+
+
+class _OsFile:
+    """One descriptor. `stat` and `read` both use it; the path is never looked up again."""
+
+    __slots__ = ("_fd",)
+
+    def __init__(self, fd: int) -> None:
+        self._fd = fd
+
+    def stat(self) -> FileStat:
+        st = os.fstat(self._fd)
+        if st.st_uid == 0:
+            owner = Owner.ROOT
+        elif st.st_uid == os.geteuid():
+            owner = Owner.EFFECTIVE_UID
+        else:
+            owner = Owner.OTHER
+        return FileStat(_kind(st.st_mode), stat.S_IMODE(st.st_mode), owner)
+
+    def read(self, limit: int) -> bytes:
+        chunks: list[bytes] = []
+        remaining = limit
+        while remaining > 0:
+            chunk = os.read(self._fd, remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks)
+
+    def close(self) -> None:
+        os.close(self._fd)
+
+    def __repr__(self) -> str:
+        return "_OsFile(<open>)"
+
+
+class OsOpener:
+    """The real file system."""
+
+    def open(self, path: str) -> OpenedFile:
+        return _OsFile(os.open(path, _OPEN_FLAGS))
+
+    def resolves_under_restricted(self, path: str) -> bool:
+        return lexically_restricted(path) or lexically_restricted(os.path.realpath(path))
+
+
+# --- an in-memory file system ----------------------------------------------------------------
+@dataclass(frozen=True, slots=True)
+class MemoryFile:
+    """A file as fstat would see it, or a symlink to `target`."""
+
+    kind: FileKind
+    mode: int = 0o400
+    owner: Owner = Owner.ROOT
+    data: bytes = field(default=b"", repr=False)
+    target: str | None = None
+    resolves_under_restricted: bool = False
+
+
+class _MemoryHandle:
+    __slots__ = ("_file",)
+
+    def __init__(self, file: MemoryFile) -> None:
+        self._file = file
+
+    def stat(self) -> FileStat:
+        return FileStat(self._file.kind, self._file.mode, self._file.owner)
+
+    def read(self, limit: int) -> bytes:
+        if self._file.kind is FileKind.CHAR_DEVICE:
+            return b"\x00" * limit  # as /dev/zero: endless, so only the limit ends it
+        return self._file.data[:limit]
+
+    def close(self) -> None:
+        return None
+
+
+class MemoryOpener:
+    """Paths map to MemoryFile entries; an absent path does not exist."""
+
+    def __init__(self, files: Mapping[str, MemoryFile]) -> None:
+        self._files: Mapping[str, MemoryFile] = MappingProxyType(dict(files))
+
+    def _chain(self, path: str) -> list[tuple[str, MemoryFile | None]]:
+        chain: list[tuple[str, MemoryFile | None]] = []
+        current = path
+        for _ in range(_SYMLINK_HOPS):
+            entry = self._files.get(current)
+            chain.append((current, entry))
+            if entry is None or entry.kind is not FileKind.SYMLINK or entry.target is None:
+                return chain
+            current = entry.target
+        raise OSError("too many levels of symbolic links")
+
+    def open(self, path: str) -> OpenedFile:
+        _, entry = self._chain(path)[-1]
+        if entry is None or entry.kind is FileKind.SYMLINK:
+            raise FileNotFoundError("no such file")
+        return _MemoryHandle(entry)
+
+    def resolves_under_restricted(self, path: str) -> bool:
+        try:
+            chain = self._chain(path)
+        except OSError:
+            return False
+        return any(
+            lexically_restricted(p) or (e is not None and e.resolves_under_restricted)
+            for p, e in chain
+        )
+
+    def __repr__(self) -> str:
+        return f"MemoryOpener(<{len(self._files)} files>)"

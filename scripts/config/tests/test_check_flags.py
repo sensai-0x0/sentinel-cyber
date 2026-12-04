@@ -347,6 +347,35 @@ def test_a_reserved_entry_that_is_read_fails(tree: Path, rel: str) -> None:
     assert "SENTINEL_STAGE_S1" in problems[0]
 
 
+# --- the Python library's embedded copy of the registry (ADR 0015 §9) ----------------------------
+def test_an_identical_registry_copy_is_neither_a_read_nor_a_problem(tree: Path) -> None:
+    """The copy holds every name, reserved ones included; it is the registry, not a reader."""
+    _write(tree, cf.REGISTRY_COPY, (tree / CONFIG / "flags.json").read_text(encoding="utf-8"))
+    assert _problems(tree) == []
+
+
+def test_a_registry_copy_does_not_make_an_entry_used(tree: Path) -> None:
+    _write(tree, cf.REGISTRY_COPY, (tree / CONFIG / "flags.json").read_text(encoding="utf-8"))
+    _write(tree, SOURCE["simulator"], "")
+    problems = _problems(tree)
+    assert problems
+    assert all("unused by its owners" in p for p in problems)
+
+
+def test_a_drifted_registry_copy_fails(tree: Path) -> None:
+    original = (tree / CONFIG / "flags.json").read_text(encoding="utf-8")
+    _write(tree, cf.REGISTRY_COPY, original + "\n")
+    problems = _problems(tree)
+    assert len(problems) == 1
+    assert cf.REGISTRY_COPY in problems[0]
+    assert "byte-identical" in problems[0]
+
+
+def test_a_registry_copy_is_optional(tree: Path) -> None:
+    assert not (tree / cf.REGISTRY_COPY).exists()
+    assert _problems(tree) == []
+
+
 # --- item 4: the reference doc --------------------------------------------------------------------
 def test_a_stale_doc_fails(tree: Path) -> None:
     doc = tree / "docs/reference/flags.md"
