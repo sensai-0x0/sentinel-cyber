@@ -38,19 +38,23 @@ leakage at High/Critical, 100% citation validity, and a prompt-injection attack 
 | Track | State | Evidence on `origin/develop` |
 |---|---|---|
 | Canonical model v2 | Landed | `schemas/udm/v2/` (15 examples); v1 removed; plan 0002 **Done (pending review)** |
-| Rust normaliser | Landed, first cut | `crates/sentinel-normalise` (Sysmon, Windows Security, winlog) + golden tests |
+| Rust normaliser | Landed, first cut | `crates/sentinel-normalise` (Sysmon, Windows Security, winlog) + golden tests; seven more sources are plan 0006 step C |
 | Python uv workspace | Landed | `packages/sentinel-udm`, `threat-intel/connector`, `analysis/agents` |
 | Bus topology v2 | Landed | `schemas/bus-topology.v2.json`; `sentinel.raw`, `sentinel.incidents`, `sentinel.analysed` |
 | Simulator emitter | Landed; benign only | `simulator/emitter/main.py`, `publishers/`, 29 tests + 1 broker integration test; gated by `scripts/verify.sh` |
 | ATLAS threat model and lookup | Landed | ADR 0007; offline 2026.11 lookup pinned by sha256 |
 | Evaluation programme | Proposed; E0 running | plan 0003; `sentinel-eval score` and five gates |
-| Hybrid cascade S0–S3 | Planned | ADR 0008, plan 0004; no `sentinel-fingerprint`/`triage`/`score` crate yet |
+| Hybrid cascade S0–S3 | S0 stubs only | ADR 0008, plan 0004; `crates/sentinel-fingerprint` holds 12 `KnownThreat` stubs; no rule engine, `triage` or `score` yet |
 | OpenCTI exercise | Proposed | plan 0005 |
+| Rust pipeline service | P1 landed | ADR 0009, plan 0007; `crates/sentinel-pipeline` (sources, sinks, batching, commit protocol, dead letters) |
+| Logging | Landed | `shared/log-normalizer` (`sentinel-log`): one Rust normaliser behind the tracing layer and the Python handler; `schemas/log/v1` |
+| Observability store | Landed | `observability/` (`sentinel-obs`), store schema version 4 |
+| Dataset check | Landed | `scripts/data/process_dataset.py`; plan 0006 step D0 |
 
 The README's "Status (honest)" table is the public summary. This is the working view and may be a
 step ahead; when they disagree, the evidence column wins and the discrepancy gets a log entry.
 
-Baseline: `scripts/verify.sh` passes 22/22 on develop as of 2026-12-04, including the simulator's
+Baseline: `scripts/verify.sh` passes 29/29 on develop at `0c6e500` (2026-12-04, S-0007), including the simulator's
 own sync, ruff, format, mypy and pytest gates (29 tests). The Clippy debt recorded in entry 0002 is
 paid. The simulator emits benign telemetry only: scenario emitters and the restricted ground-truth
 writer are the next piece, and `main` says so at startup rather than writing labels it cannot
