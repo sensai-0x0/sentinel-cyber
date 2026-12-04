@@ -37,6 +37,7 @@ include = [
     "observability/tests/**/*.py",
     "shared/log-normalizer/python/**/*.py",
     "scripts/data/**/*.py",  # dataset processing: held to the workspace standard
+    "scripts/fingerprints/**/*.py",  # the fingerprints gate (plan 0007 phase L)
 ]
 
 [tool.ruff.lint]

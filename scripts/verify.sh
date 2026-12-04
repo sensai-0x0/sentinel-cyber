@@ -98,6 +98,15 @@ if [[ "$scope" == all || "$scope" == data ]]; then
   run "dataset tools"    dataset
   # data-model/v1 (plan 0006): every vector matches its source contract, and every mapping path,
   # enum and caption exists in the pinned OCSF 1.10.0.
+  # Fingerprint rules (plan 0007 section 4.4): JSON, each valid against fingerprints/rule.schema.json.
+  fingerprints() {
+    uv run --quiet ruff check scripts/fingerprints \
+      && uv run --quiet ruff format --check scripts/fingerprints \
+      && uv run --quiet mypy --strict scripts/fingerprints/check_rules.py scripts/fingerprints/tests \
+      && uv run --quiet pytest -q -p no:cacheprovider scripts/fingerprints/tests \
+      && uv run --quiet python scripts/fingerprints/check_rules.py
+  }
+  run "fingerprints"     fingerprints
   run "data-model vectors"  python3 -I scripts/data_model/check_vectors.py
   run "data-model mappings" uv run --quiet --isolated --no-project --with "pyyaml==6.0.3" \
     -- python -I scripts/data_model/check_mappings.py
