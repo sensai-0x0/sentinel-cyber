@@ -26,7 +26,7 @@ if [[ "$scope" == all || "$scope" == rust ]]; then
 fi
 
 if [[ "$scope" == all || "$scope" == python ]]; then
-  # uv workspace at the root (members: sentinel-udm, sentinel-cti, sentinel-analysis).
+  # uv workspace at the root (members: sentinel-udm, sentinel-cti, sentinel-analysis, sentinel-obs).
   run "uv sync"      uv sync --quiet --all-packages --locked
   # Lint the workspace members only. simulator/ is a separate project (own pyproject.toml and ruff
   # config) imported ahead of its refactor; it joins these gates when it joins the workspace.

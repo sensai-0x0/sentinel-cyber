@@ -36,7 +36,7 @@ One emitter, one config, one entry point.
 | `emitter/main.py` | Entry point, `sentinel-emitter check` or `emit` (`emit` is not built yet) |
 | `config/` | The only configuration: `generation.yaml`, `organisation.yaml`, `scenarios.yaml` |
 | `docs/` | Requirements baseline (`feature-specification.md`) and the optional Wazuh path |
-| `tests/` | Seed and schedule secrecy, entry point |
+| `tests/` | Seed and schedule secrecy, entry point, envelope schema, ID parity with `udm_ids` |
 
 Data leaving the simulator for anyone but the harness goes through
 `scripts/data/process_dataset.py` first: it drops labels and reports any record that differs from

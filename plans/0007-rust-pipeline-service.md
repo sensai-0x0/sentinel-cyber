@@ -1,6 +1,7 @@
 # Plan 0007: Rust pipeline service (`sentineld`): ingest, S0, correlation, scoring, publish
 
-- Status: **Proposed**. Nothing in this plan is built. Today there is no fingerprint engine, no
+- Status: **In progress**. Only phase P1 (`crates/sentinel-pipeline`) is built; see Status at the end.
+  When this plan was written there was no fingerprint engine, no
   correlation, no scoring and no service binary. What exists: `sentinel-core` (UDM v2 types, IDs,
   integrity), `sentinel-normalise` (six Windows mappings, `Registry`, `DeadLetterKind`),
   `sentinel-ingest` (OpenSearch client construction only), `sentinel-bus` (topology declaration only),
@@ -1086,5 +1087,10 @@ dependencies.
 13. **Benchmark hardware class** for the ADR 0008 numbers.
 
 ## Status
-Proposed, 2026-12-03. No phase has started. ADR 0009 is Accepted (2026-12-03). Open questions 1, 2,
+In progress, 2026-12-04. P1 is built: `crates/sentinel-pipeline` (source and sink traits, in-memory
+source and sink, classify, dead-letter reasons, micro-batching, in-order merge, the epoch commit
+protocol, `Pipeline::run`; 54 tests). Its maker's notes: bus constants reach it through
+`ClassifyPolicy` to avoid a dependency cycle; `SourceBatch.seq` was dropped; merge has a semaphore
+of 4 x workers; `sentineld` will need a content-free panic hook. A security review of P1 is under
+way. P0 and P2 to P11 are not started. ADR 0009 is Accepted (2026-12-03). Open questions 1, 2,
 6 and 7 were decided by the user on 2026-12-03; the rest are open.

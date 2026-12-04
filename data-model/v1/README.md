@@ -169,7 +169,7 @@ device display name); an IP the address as parsed; a process is host + process G
 | `basename` | The last segment of a path; splits on `\` or `/`. |
 | `split_user` | `DOMAIN\name` → `user.domain`, `user.name`. With no `\`, `name` only and no domain. |
 | `regular_file` | A path → `file` with `path`, `name` (basename), `type_id` 1 "Regular File". |
-| `rfc3339_utc` | RFC 3339 with `Z` → epoch ms. More than 9 fraction digits, or no `Z`, is `Malformed`. |
+| `rfc3339_utc` | RFC 3339 with `Z` or a numeric offset, converted to UTC → epoch ms (Rust: `source_time` with `NaiveZone::Reject`). More than 9 fraction digits, or no zone, is `Malformed`. |
 | `naive_utc` | ISO 8601 without a zone (a trailing `Z` is accepted), read as UTC → epoch ms. |
 | `pg_utc` | PostgreSQL log time `YYYY-MM-DD HH:MM:SS[.f] UTC` → epoch ms. |
 | `join_space` | A list of strings joined with single spaces. |
@@ -282,7 +282,8 @@ uv run --isolated --no-project --with pyyaml -- python scripts/data_model/check_
 - **No observable type** for `domain`, `url` and `cloud_resource` entities in sentinel-core yet.
 - **Simulator `subject`** is a host, UPN or database host, not `<index>/<document>`, so
   `metadata.log_name` is the whole subject.
-- **`envelope.build()` sets no `sentinelsourcetype`.** `RawRecord` requires it; the vectors add it.
+- **Lineage check on vectors.** `sentinel-eval validate` expects `subject` to be
+  `<index>/<document id>`, so it would reject the simulator's subjects. No gate runs it on vectors.
 
 ## Status
 Step B part 1: input contracts, mappings and raw vectors are written and checked. The expected
