@@ -1,0 +1,30 @@
+{
+  "id": "fp-lateral-admin-share-psexec",
+  "version": 2,
+  "layer": "sequence",
+  "title": "Remote service execution over an admin share after an NTLM logon",
+  "description": "On one host, within 15 minutes and in this order: an NTLM network logon by a user account, access to ADMIN$ or a drive share, and a new Windows service. An account's credentials reused over SMB to copy and run a service, as PsExec does.",
+  "attack": [
+    { "technique": "T1078.002", "tactic": "TA0004" },
+    { "technique": "T1021.002", "tactic": "TA0008" },
+    { "technique": "T1569.002", "tactic": "TA0002" }
+  ],
+  "confidence": 90,
+  "severity_floor": "high",
+  "references": [
+    "https://attack.mitre.org/techniques/T1078/002",
+    "https://attack.mitre.org/techniques/T1021/002",
+    "https://attack.mitre.org/techniques/T1569/002"
+  ],
+  "sequence": {
+    "key": "device.hostname",
+    "window_secs": 900,
+    "order": "strict",
+    "steps": [
+      { "ref": "fp-lat-ntlm-network-logon" },
+      { "ref": "fp-lat-admin-share-access" },
+      { "ref": "fp-exec-windows-service-install" }
+    ]
+  },
+  "step_only": false
+}

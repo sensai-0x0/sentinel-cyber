@@ -1,0 +1,20 @@
+{
+  "id": "fp-cred-lsass-memory-access",
+  "version": 2,
+  "layer": "behavioural",
+  "title": "LSASS process memory opened for reading",
+  "description": "A process opened lsass.exe with an access mask that includes PROCESS_VM_READ (0x0010, decimal 16), which reading credential material out of LSASS memory needs.",
+  "attack": [{ "technique": "T1003.001", "tactic": "TA0006" }],
+  "confidence": 80,
+  "severity_floor": "high",
+  "references": ["https://attack.mitre.org/techniques/T1003/001"],
+  "match": {
+    "class": "process_activity",
+    "activity": ["open"],
+    "all": [
+      { "field": "process.file.name", "op": "equals_ci", "value": "lsass.exe" },
+      { "field": "actual_permissions", "op": "mask_all", "value": 16 }
+    ]
+  },
+  "step_only": false
+}

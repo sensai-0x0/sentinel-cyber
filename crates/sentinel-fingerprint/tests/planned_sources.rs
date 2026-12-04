@@ -36,7 +36,8 @@ fn hits(name: &str, set: &[(&str, Value)]) -> Vec<KnownThreat> {
 #[test]
 fn dns_names_with_a_long_label_hit() {
     use KnownThreat::DnsLongLabel as T;
-    assert!(hits("event-dns.json", &[]).is_empty());
+    let unexpected = hits("event-dns.json", &[]);
+    assert!(unexpected.is_empty(), "expected none, got {unexpected:?}");
     let tunnel = format!("{}.t.c2.example", "a1b2c3d4".repeat(8));
     assert_eq!(
         hits("event-dns.json", &[("/query/hostname", json!(tunnel))]),
@@ -74,7 +75,8 @@ fn dns_names_with_a_long_label_hit() {
 #[test]
 fn executables_fetched_over_http_hit_and_a_page_does_not() {
     use KnownThreat::ToolDownload as T;
-    assert!(hits("event-http.json", &[]).is_empty());
+    let unexpected = hits("event-http.json", &[]);
+    assert!(unexpected.is_empty(), "expected none, got {unexpected:?}");
     assert_eq!(
         hits(
             "event-http.json",
@@ -83,31 +85,27 @@ fn executables_fetched_over_http_hit_and_a_page_does_not() {
         [T]
     );
     // A POST of the same path is not a download.
-    assert!(
-        hits(
-            "event-http.json",
-            &[
-                ("/http_request/url/path", json!("/files/update.exe")),
-                ("/activity_id", json!(6))
-            ]
-        )
-        .is_empty()
+    let unexpected = hits(
+        "event-http.json",
+        &[
+            ("/http_request/url/path", json!("/files/update.exe")),
+            ("/activity_id", json!(6)),
+        ],
     );
+    assert!(unexpected.is_empty(), "expected none, got {unexpected:?}");
     // The query string does not count: `/download?file=a.exe` is a page.
-    assert!(
-        hits(
-            "event-http.json",
-            &[
-                ("/http_request/url/path", json!("/download")),
-                ("/http_request/url/query_string", json!("file=a.exe")),
-                (
-                    "/http_request/url/url_string",
-                    json!("https://updates.vendor.example/download?file=a.exe")
-                )
-            ]
-        )
-        .is_empty()
+    let unexpected = hits(
+        "event-http.json",
+        &[
+            ("/http_request/url/path", json!("/download")),
+            ("/http_request/url/query_string", json!("file=a.exe")),
+            (
+                "/http_request/url/url_string",
+                json!("https://updates.vendor.example/download?file=a.exe"),
+            ),
+        ],
     );
+    assert!(unexpected.is_empty(), "expected none, got {unexpected:?}");
 }
 
 #[test]
@@ -130,16 +128,14 @@ fn uploads_to_storage_categories_hit() {
         );
     }
     // A POST to a business site is ordinary.
-    assert!(
-        hits(
-            "event-http.json",
-            &[
-                ("/activity_id", json!(6)),
-                ("/http_request/http_method", json!("POST"))
-            ]
-        )
-        .is_empty()
+    let unexpected = hits(
+        "event-http.json",
+        &[
+            ("/activity_id", json!(6)),
+            ("/http_request/http_method", json!("POST")),
+        ],
     );
+    assert!(unexpected.is_empty(), "expected none, got {unexpected:?}");
 }
 
 #[test]
@@ -171,7 +167,8 @@ fn api_operations_name_their_threats() {
 #[test]
 fn copy_to_program_hits_and_ordinary_queries_do_not() {
     use KnownThreat::DatabaseCopyProgram as T;
-    assert!(hits("event-datastore.json", &[]).is_empty());
+    let unexpected = hits("event-datastore.json", &[]);
+    assert!(unexpected.is_empty(), "expected none, got {unexpected:?}");
     assert_eq!(
         hits(
             "event-datastore.json",
@@ -182,22 +179,21 @@ fn copy_to_program_hits_and_ordinary_queries_do_not() {
         ),
         [T]
     );
-    assert!(
-        hits(
-            "event-datastore.json",
-            &[(
-                "/query_info/query_string",
-                json!("COPY public.salaries TO '/var/lib/postgresql/export.csv' CSV")
-            )]
-        )
-        .is_empty()
+    let unexpected = hits(
+        "event-datastore.json",
+        &[(
+            "/query_info/query_string",
+            json!("COPY public.salaries TO '/var/lib/postgresql/export.csv' CSV"),
+        )],
     );
+    assert!(unexpected.is_empty(), "expected none, got {unexpected:?}");
 }
 
 #[test]
 fn launch_agent_plists_hit_and_documents_do_not() {
     use KnownThreat::MacosLaunchAgent as T;
-    assert!(hits("event-file-create.json", &[]).is_empty());
+    let unexpected = hits("event-file-create.json", &[]);
+    assert!(unexpected.is_empty(), "expected none, got {unexpected:?}");
     assert_eq!(
         hits(
             "event-file-create.json",
@@ -212,28 +208,24 @@ fn launch_agent_plists_hit_and_documents_do_not() {
         [T]
     );
     // A plist elsewhere is configuration, not persistence.
-    assert!(
-        hits(
-            "event-file-create.json",
-            &[(
-                "/file/path",
-                json!("/Users/jdoe/Library/Preferences/com.example.app.plist")
-            )]
-        )
-        .is_empty()
+    let unexpected = hits(
+        "event-file-create.json",
+        &[(
+            "/file/path",
+            json!("/Users/jdoe/Library/Preferences/com.example.app.plist"),
+        )],
     );
+    assert!(unexpected.is_empty(), "expected none, got {unexpected:?}");
 }
 
 #[test]
 fn detection_audit_regressions_on_planned_sources() {
     // M4: page scripts are not tool downloads.
-    assert!(
-        hits(
-            "event-http.json",
-            &[("/http_request/url/path", json!("/static/js/jquery.min.js"))]
-        )
-        .is_empty()
+    let unexpected = hits(
+        "event-http.json",
+        &[("/http_request/url/path", json!("/static/js/jquery.min.js"))],
     );
+    assert!(unexpected.is_empty(), "expected none, got {unexpected:?}");
     // L3: path tricks still end in .exe.
     for path in ["/a.exe/", "/a.ex%65", "/dl/a.exe;jsessionid=1"] {
         assert_eq!(
@@ -283,19 +275,17 @@ fn detection_audit_regressions_on_planned_sources() {
         );
     }
     // A read (2) of the same plist is not persistence.
-    assert!(
-        hits(
-            "event-file-create.json",
-            &[
-                ("/activity_id", json!(2)),
-                (
-                    "/file/path",
-                    json!("/Users/j/Library/LaunchAgents/com.x.plist")
-                )
-            ]
-        )
-        .is_empty()
+    let unexpected = hits(
+        "event-file-create.json",
+        &[
+            ("/activity_id", json!(2)),
+            (
+                "/file/path",
+                json!("/Users/j/Library/LaunchAgents/com.x.plist"),
+            ),
+        ],
     );
+    assert!(unexpected.is_empty(), "expected none, got {unexpected:?}");
     // M1: a multi-statement pgAudit string.
     assert_eq!(
         hits(
