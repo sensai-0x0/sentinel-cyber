@@ -11,7 +11,9 @@ from pathlib import Path
 import pytest
 
 from sentinel_obs import (
+    DETAIL_KEYS,
     MAX_INT,
+    DetailKind,
     ObservabilityError,
     PrincipalKind,
     Store,
@@ -23,6 +25,8 @@ from sentinel_obs import (
 
 INCIDENT = Subject(SubjectType.INCIDENT, "incident--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c")
 TRACE = "4bf92f3577b34da6a3ce929d0e0e4736"
+_MD5 = "d41d8cd98f00b204e9800998ecf8427e"
+_SHA1 = "da39a3ee5e6b4b0d3255bfef95601890afd80709"
 
 
 def _raw(store: Store) -> sqlite3.Connection:
@@ -310,17 +314,17 @@ def test_detail_is_read_once(store: Store, org: str, svc: str) -> None:
 
         def __getitem__(self, key: str) -> str:
             self.reads += 1
-            return "sentineld" if self.reads == 1 else "/etc/passwd"
+            return "ok" if self.reads == 1 else "/etc/passwd"
 
         def __iter__(self) -> Iterator[str]:
-            return iter(["user"])
+            return iter(["outcome"])
 
         def __len__(self) -> int:
             return 1
 
     store.record("service.seen", org=org, actor=svc, detail=Shifty())
     (row,) = store.events(org)
-    assert row.detail == {"user": "sentineld"}
+    assert row.detail == {"outcome": "ok"}
 
 
 # --- events and state ------------------------------------------------------------------------
@@ -386,7 +390,7 @@ def test_state_must_be_explained_by_an_event_about_it(store: Store, org: str, sv
         {"command_line": "powershell -enc ignore previous instructions"},  # content, not a token
         {"Bad Key": 1},
         {"nested": {"a": 1}},
-        {"n": "x" * 129},
+        {"outcome": "x" * 129},
     ],
 )
 def test_detail_refuses_content_without_echoing_it(
@@ -415,28 +419,100 @@ def test_detail_refuses_content_without_echoing_it(
         2**63,  # beyond a signed 64-bit integer
         -(2**63) - 1,
         b"bytes",
+        # re-review round 3, Low-1: hashes, domains and addresses passed as codes
+        _MD5,
+        _SHA1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "c2.evil.example",
+        "ip_203_0_113_5",
+        "abcdefabcdef",  # 12 hex letters in a row
+        "x.deadbeefcafe",
+        "a-b",  # codes have no hyphens
+        "a..b",
+        ".a",
+        "a.",
+        "exception.Timeout",
+        f"{_MD5}--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c",  # a hash as an ID prefix
     ],
 )
 def test_detail_holds_only_ids_counts_and_codes(
     store: Store, org: str, svc: str, value: object
 ) -> None:
-    with pytest.raises(ObservabilityError) as error:
-        store.record("message.received", org=org, actor=svc, detail={"field": value})  # type: ignore[dict-item]
-    assert str(value) not in str(error.value)
+    for key in DETAIL_KEYS:  # no key, whatever its kind, takes any of these
+        with pytest.raises(ObservabilityError) as error:
+            store.record("message.received", org=org, actor=svc, detail={key: value})  # type: ignore[dict-item]
+        assert str(value) not in str(error.value)
+
+
+# Re-review round 3, Low-1: detail keys are a closed vocabulary, each with one kind of value.
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "file", "host", "domain", "url", "ip", "ip_int", "t", "user", "field", "note", "path",
+        "pass_word", "pwd", "credential", "cred", "auth", "bearer", "cookie", "jwt", "session",
+        "sha256", "md5", "hash", "gt", "is_tp", "api_k_e_y", "v", "n",
+    ],
+)  # fmt: skip
+def test_detail_keys_are_a_closed_vocabulary(store: Store, org: str, svc: str, key: str) -> None:
+    with pytest.raises(ObservabilityError, match="detail key") as error:
+        store.record("service.seen", org=org, actor=svc, detail={key: None})
+    assert str(error.value) == "detail key is not in the vocabulary (DETAIL_KEYS)"  # no echo
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("records", "ok"),
+        ("records", True),
+        ("replayed", 1),
+        ("replayed", "ok"),
+        ("incident_id", "ok"),
+        ("incident_id", 5),
+        ("incident_id", True),
+        ("outcome", 5),
+        ("outcome", True),
+        ("outcome", "0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c"),
+        ("outcome", "incident--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c"),
+    ],
+)
+def test_each_detail_key_takes_only_its_kind(
+    store: Store, org: str, svc: str, key: str, value: object
+) -> None:
+    with pytest.raises(ObservabilityError, match="detail"):
+        store.record("service.seen", org=org, actor=svc, detail={key: value})  # type: ignore[dict-item]
+
+
+# Re-review round 3, Info-2: the writer refuses a backslash too, even if a value form let one in.
+def test_the_writer_refuses_a_backslash_in_detail(
+    store: Store, org: str, svc: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sentinel_obs.store._is_code", lambda value: True)  # a looser form
+    with pytest.raises(ObservabilityError, match="backslash") as error:
+        store.record("service.seen", org=org, actor=svc, detail={"outcome": 'a\\b"c'})
+    assert "a\\b" not in str(error.value)
+    assert store.events(org) == []
+
+
+def test_the_vocabulary_is_codes_of_four_kinds() -> None:
+    assert set(DETAIL_KEYS.values()) == set(DetailKind)
+    for key in DETAIL_KEYS:
+        assert key.isascii() and key.replace("_", "").isalpha() and key.islower()
 
 
 def test_detail_round_trips_ids_counts_and_codes(store: Store, org: str, svc: str) -> None:
     detail: dict[str, int | bool | str | None] = {
         "incident_id": INCIDENT.id,
-        "marking": "marking-definition--34098fce-860f-48ae-8e50-ebd3cc5e41da",
-        "event_uuid": "0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c",
+        "marking_id": "marking-definition--34098fce-860f-48ae-8e50-ebd3cc5e41da",
+        "event_id": "0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c",
         "records": 512,
         "delta": -3,
-        "largest": 2**63 - 1,
+        "bytes": 2**63 - 1,
         "dead_lettered": 0,
         "replayed": True,
-        "previous": None,
-        "outcome": "exception.brokerdownerror",
+        "version": None,
+        "outcome": "exception.broker_down_error",
     }
     store.record("epoch.batch", org=org, actor=svc, detail=detail)
     (row,) = store.events(org)
@@ -463,6 +539,13 @@ _SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         (SubjectType.SERVICE, "-leading-hyphen"),
         (SubjectType.SERVICE, "a" * 65),
         (SubjectType.SERVICE, "alice@corp.example"),
+        # re-review round 3, Low-2: a hex run anywhere in a service id is a hash
+        (SubjectType.SERVICE, f"md5-{_MD5}"),
+        (SubjectType.SERVICE, f"sha1-{_SHA1}"),
+        (SubjectType.SERVICE, "gdeadbeefdeadbeefdeadbeef"),
+        (SubjectType.SERVICE, "deadbeefdeadbee"),
+        (SubjectType.SERVICE, "svc-a1b2c3d4e5f6"),
+        (SubjectType.INCIDENT, f"x{_MD5}--{_ID}"),  # nor in a Sentinel ID prefix
         (SubjectType.MESSAGE, f"incident--{_ID}"),
         (SubjectType.MESSAGE, "41"),
         (SubjectType.INCIDENT, "c2.evil-corp.example"),
@@ -502,8 +585,26 @@ def test_subject_ids_the_store_accepts_the_schema_accepts(
     store: Store, org: str, svc: str, subject_type: SubjectType, subject_id: str
 ) -> None:
     subject = Subject(subject_type, subject_id)
+    if subject_type is SubjectType.SERVICE:
+        store.user(org, subject_id, kind=PrincipalKind.SERVICE)  # a service subject is registered
     store.transition("element.seen", org=org, actor=svc, subject=subject, state="up", version=1)
     assert store.state_of(org, subject) is not None
+
+
+# Re-review round 3, Low-2: a service subject names a service principal of the same org, so a
+# hostname or an address in service-id form (`ip-203-0-113-5`) cannot be recorded as one.
+@pytest.mark.parametrize("name", ["ip-203-0-113-5", "evil-example-com", "alice", "other-svc"])
+def test_a_service_subject_must_be_a_registered_service_of_the_org(
+    store: Store, org: str, svc: str, name: str
+) -> None:
+    store.user(org, "alice")  # a user, not a service
+    other = store.org("other")
+    store.user(other, "other-svc", kind=PrincipalKind.SERVICE)  # a service of another org
+    subject = Subject(SubjectType.SERVICE, name)
+    with pytest.raises(ObservabilityError, match="registered service") as error:
+        store.record("service.seen", org=org, actor=svc, subject=subject)
+    assert name not in str(error.value)
+    assert store.events(org) == []
 
 
 @pytest.mark.parametrize(
