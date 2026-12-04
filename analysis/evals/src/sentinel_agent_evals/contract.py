@@ -7,6 +7,8 @@ shared by the code and its own models cannot hide (AML.M0038, contract adherence
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
@@ -15,6 +17,7 @@ from jsonschema import Draft202012Validator
 
 SCHEMA_PATH: Final = Path("schemas") / "udm" / "v2" / "udm.schema.json"
 MAX_REPORTED: Final = 5
+_PLAIN: Final = re.compile(r"^[a-z_]{1,32}$")
 
 
 @dataclass(frozen=True)
@@ -50,6 +53,15 @@ class Contract:
         found = sorted(
             self._validator(definition).iter_errors(instance), key=lambda e: list(e.absolute_path)
         )
-        return [
-            f"/{'/'.join(map(str, e.absolute_path))}: {e.validator}" for e in found[:MAX_REPORTED]
-        ]
+        return [f"{_path(e.absolute_path)}: {e.validator}" for e in found[:MAX_REPORTED]]
+
+
+def _path(parts: Iterable[object]) -> str:
+    """A JSON path with indices and plain property names only; other keys become ``<key>``.
+
+    Free-form objects (hunt queries, attributes) have attacker-chosen keys.
+    """
+    return "/" + "/".join(
+        str(p) if isinstance(p, int) or (isinstance(p, str) and _PLAIN.match(p)) else "<key>"
+        for p in parts
+    )

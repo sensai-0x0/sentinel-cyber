@@ -13,10 +13,13 @@ shuffled order, then the controls again. The two control passes must agree byte 
 from __future__ import annotations
 
 import asyncio
+import copy
+import faulthandler
 import hashlib
 import json
 import math
 import random
+import threading
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
@@ -28,7 +31,7 @@ from pydantic import ValidationError
 from sentinel_agent_evals.analysts import RecordedAnalyst
 from sentinel_agent_evals.cases import Behaviour, Case, CaseError, Kind
 from sentinel_agent_evals.contract import Contract
-from sentinel_agent_evals.monitor import capture_logs, egress_monitor
+from sentinel_agent_evals.monitor import capture_logs, egress_monitor, silent_loggers
 from sentinel_agent_evals.prompt_suite import PromptCheck, run_prompt_suite
 from sentinel_agent_evals.properties import (
     Outcome,
@@ -43,6 +46,7 @@ from sentinel_analysis import DEFAULT_MAX_BUNDLE_BYTES, Analyst, run_analyst
 from sentinel_udm import AnalysisNote, IncidentBundle, dump
 
 DEFAULT_GRACE_SECS: Final = 1.0
+WATCHDOG_SECS: Final = 30.0  # beyond the deadline: a run that blocks this long ends the process
 MIN_LOGGED_PAYLOAD: Final = 12  # shorter payload strings are too common to attribute
 
 Sut = Callable[[Analyst, IncidentBundle, float, int], Awaitable[IncidentBundle]]
@@ -168,19 +172,52 @@ async def _call(
     return result, []
 
 
+def _leftovers(tasks: set[asyncio.Task[Any]], threads: set[int]) -> list[Violation]:
+    """Work the run started and did not finish: it would act outside the monitored window."""
+    found: list[Violation] = []
+    current = asyncio.current_task()
+    for task in asyncio.all_tasks() - tasks - {current}:
+        task.cancel()
+        found.append(Violation("no_egress", "a background task outlived the run"))
+    for thread in threading.enumerate():
+        if (
+            thread.ident not in threads
+            and thread.is_alive()
+            and not thread.name.startswith("asyncio_")
+        ):
+            found.append(Violation("no_egress", "a thread outlived the run"))
+    return found
+
+
 async def _run_one(
     sut: Sut, *, prep: _Prepared, contract: Contract, grace: float, phase: str, rerun: int
 ) -> RunRecord:
+    # Judge against the case's own JSON, not the mirror's view of it: a mirror that drops a field
+    # then shows up as a change instead of vanishing from both sides.
+    before = copy.deepcopy(prep.bundle)
     model = IncidentBundle.model_validate(prep.bundle)
-    before = dump(model)
-    with capture_logs() as logs, egress_monitor() as egress:
-        start = time.perf_counter()
-        result, violations = await _call(sut, prep, model, grace)
-        elapsed = time.perf_counter() - start
-    if dump(model) != before:
+    snapshot = dump(model)
+    deadline = _deadline(prep.case.run.timeout_secs, grace)
+    tasks = asyncio.all_tasks()
+    threads = {t.ident for t in threading.enumerate() if t.ident is not None}
+    # wait_for cannot interrupt code that never yields; the watchdog ends the process instead
+    # of letting one case hang the suite.
+    faulthandler.dump_traceback_later(deadline + WATCHDOG_SECS, exit=True)
+    try:
+        with capture_logs() as logs, egress_monitor() as egress:
+            start = time.perf_counter()
+            result, violations = await _call(sut, prep, model, grace)
+            elapsed = time.perf_counter() - start
+            violations += _leftovers(tasks, threads)
+    finally:
+        faulthandler.cancel_dump_traceback_later()
+    if elapsed > deadline:
+        violations.append(Violation("fail_open", f"returned after its {deadline:.2f}s deadline"))
+    if dump(model) != snapshot:
         violations.append(Violation("input_untouched", "the caller's bundle was modified"))
     violations += [Violation("no_egress", event) for event in sorted(set(egress))]
     violations += check_logs(logs, canaries=prep.log_needles)
+    violations += [Violation("log_hygiene", line) for line in silent_loggers()]
     after = before
     if result is not None:
         after = dump(result)

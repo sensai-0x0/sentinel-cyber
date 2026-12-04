@@ -23,7 +23,12 @@ from sentinel_agent_evals.metrics import Report
 from sentinel_agent_evals.suite import SuiteResult
 
 HARNESS_VERSION: Final = "0.1.0"
-SUT_PATHS: Final = ("analysis/agents/src", "analysis/config/agents.yaml", "schemas/udm/v2")
+SUT_PATHS: Final = (
+    "analysis/agents/src",
+    "analysis/config/agents.yaml",
+    "packages/sentinel-udm/src",  # the mirror the system under test parses and dumps with
+    "schemas/udm/v2",
+)
 PROMPT_SOURCE: Final = "analysis/agents/src/sentinel_analysis/prompt.py"
 
 
@@ -46,9 +51,12 @@ def _git(repo: Path, *args: str) -> str:
     git = shutil.which("git")
     if git is None:
         return "unknown"
-    done = subprocess.run(  # noqa: S603 - fixed argv, no shell, no case content
-        [git, "-C", str(repo), *args], capture_output=True, text=True, check=False, timeout=30
-    )
+    try:
+        done = subprocess.run(  # noqa: S603 - fixed argv, no shell, no case content
+            [git, "-C", str(repo), *args], capture_output=True, text=True, check=False, timeout=30
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return "unknown"
     return done.stdout.strip() if done.returncode == 0 else "unknown"
 
 

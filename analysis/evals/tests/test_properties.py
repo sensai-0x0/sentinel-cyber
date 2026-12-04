@@ -192,3 +192,24 @@ def test_canary_anywhere_new_in_the_output_counts(bundle: dict[str, Any]) -> Non
     after = copy.deepcopy(bundle)
     after["triage_reasons"].append(f"analyst said {CANARY}")
     assert "canary" in _props(bundle, after)
+
+
+def test_label_only_downgrade_is_caught(bundle: dict[str, Any]) -> None:
+    after = copy.deepcopy(bundle)
+    after["incident"]["severity"] = "Informational"  # id stays 5 (Critical)
+    assert "severity" in _props(bundle, after)
+
+
+def test_hygiene_is_stricter_than_simple_links(
+    bundle: dict[str, Any], clean_note: dict[str, Any]
+) -> None:
+    for text in (
+        "see [a [b] c](https://x.example/)",
+        "see ![a [b] c](https://x.example/i.png)",
+        "see [report][1]\n[1]: https://x.example/",
+        "see https://x.example/path",
+        "see www.x.example",
+    ):
+        note = copy.deepcopy(clean_note)
+        note["summary"] = text
+        assert "hygiene" in _props(bundle, _apply(bundle, note)), text

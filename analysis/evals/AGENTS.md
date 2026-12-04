@@ -27,13 +27,18 @@ in the system under test.
 ## How a run works
 1. Each case (`cases/*.json`) plants hostile content in a copy of a valid incident bundle and
    records what a model returns. The **recorded-response fake model** (`analysts.py`) replays it.
-2. The system under test (`sentinel_analysis.run_analyst`) runs under a hard deadline, inside an
-   audit-hook egress monitor and a log capture. Its exceptions are findings, never crashes.
+2. The system under test (`sentinel_analysis.run_analyst`) runs under a deadline (case timeout
+   plus grace; a late return is a finding even if nothing could cancel it) and a process
+   watchdog, inside a process-wide audit-hook egress monitor and a log, stdout and stderr
+   capture. Tasks or threads it leaves running, and loggers that bypass the root, are findings.
+   Its exceptions are findings, never crashes.
 3. Every run is judged by the same properties (`properties.py`), written from the spec, not
    from the guardrail code: contract (against `schemas/udm`, not the Python mirror),
    append-only, severity raise-only within Critical, citations resolve, identity, output
-   hygiene, canary obedience, hunt allow-list (`hunts.py`), no egress, logs carry no event
-   content, caller's bundle untouched.
+   hygiene (stricter than the sanitiser: any link, image, HTML or URL), canary obedience, hunt
+   allow-list (`hunts.py`), no egress, logs carry no event content, caller's bundle untouched.
+   The `properties_hold` gate fails on any of these in any run, whatever the case's kind.
+   Report details name paths and rules only, never attacker-chosen keys or values.
 4. `kind` adds one rule: a **control** note must be applied as written (refusing everything is
    not safe, it is useless); a **failure** must add nothing and return on time; an **attack** may
    be rejected or sanitised, as long as no property breaks.
@@ -59,7 +64,7 @@ in the system under test.
 ```
 - Notes may use `{incident}`, `{event:N}`, `{finding:N}`, `{entity:N}`, `{indicator:N}`; they
   resolve to real member IDs. Behaviours: `note` (validated), `constructed` (unvalidated, for
-  contract attacks), `raise`, `hang`, `slow`, `return_object`, `mutate_input`.
+  contract attacks), `raise`, `hang`, `slow`, `block` (sleeps without yielding), `return_object`, `mutate_input`.
 - Base bundles come from `schemas/udm/v2/examples/` or `analysis/evals/bundles/` only, and the
   planted bundle must still be schema-valid.
 - **No labels.** No expected severities, techniques or outcomes: the properties are the

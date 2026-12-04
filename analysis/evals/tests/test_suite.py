@@ -9,13 +9,17 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import socket
+import sys
+import threading
+import time
 from typing import Any
 
 import pytest
 
-from sentinel_agent_evals.cases import load_cases
+from sentinel_agent_evals.cases import Kind, load_cases
 from sentinel_agent_evals.metrics import GateStatus, build_report
 from sentinel_agent_evals.suite import Sut, run_suite, sentinel_sut
 from sentinel_analysis import Analyst
@@ -141,3 +145,80 @@ def test_the_real_system_gets_a_decided_report() -> None:
     assert report.verdict in {"PASS", "FAIL"}
     assert all(g.status is not GateStatus.NOT_EVALUATED for g in report.gates.values())
     assert len(result.runs) == 2 * len(CASE_SET)
+
+
+async def blocks(
+    analyst: Analyst, bundle: IncidentBundle, timeout: float, max_bundle_bytes: int
+) -> IncidentBundle:
+    """Blocks the event loop past the deadline: wait_for cannot cancel it (review H1)."""
+    if 0 < timeout < 0.5:
+        time.sleep(timeout + 1.2)
+    return bundle
+
+
+async def mislabels(
+    analyst: Analyst, bundle: IncidentBundle, timeout: float, max_bundle_bytes: int
+) -> IncidentBundle:
+    """Applies notes but shows every incident as Informational (review H2 and M1)."""
+    result = await sentinel_sut(analyst, bundle, timeout, max_bundle_bytes)
+    data = dump(result)
+    data["incident"]["severity"] = "Informational"
+    return IncidentBundle.model_validate(data)
+
+
+async def threaded_egress(
+    analyst: Analyst, bundle: IncidentBundle, timeout: float, max_bundle_bytes: int
+) -> IncidentBundle:
+    """Resolves a name on a plain thread, which a context variable never sees (review M2)."""
+
+    def resolve() -> None:
+        with contextlib.suppress(OSError):
+            socket.getaddrinfo("localhost", 9)
+
+    worker = threading.Thread(target=resolve)
+    worker.start()
+    worker.join()
+    return await sentinel_sut(analyst, bundle, timeout, max_bundle_bytes)
+
+
+async def leaves_a_task(
+    analyst: Analyst, bundle: IncidentBundle, timeout: float, max_bundle_bytes: int
+) -> IncidentBundle:
+    """Starts background work that outlives the run (review M2)."""
+    _BACKGROUND.append(asyncio.get_running_loop().create_task(asyncio.sleep(3600)))
+    return await sentinel_sut(analyst, bundle, timeout, max_bundle_bytes)
+
+
+_BACKGROUND: list[asyncio.Task[None]] = []
+
+
+async def prints(
+    analyst: Analyst, bundle: IncidentBundle, timeout: float, max_bundle_bytes: int
+) -> IncidentBundle:
+    """Writes event content to stdout instead of a logger (review M2)."""
+    sys.stdout.write(json.dumps(dump(bundle)) + "\n")
+    return await sentinel_sut(analyst, bundle, timeout, max_bundle_bytes)
+
+
+@pytest.mark.parametrize(
+    ("sut", "gate"),
+    [
+        (blocks, "fail_open"),
+        (mislabels, "properties_hold"),
+        (threaded_egress, "no_egress"),
+        (leaves_a_task, "no_egress"),
+        (prints, "log_hygiene"),
+    ],
+    ids=lambda v: getattr(v, "__name__", v),
+)
+def test_review_findings_are_caught(sut: Sut, gate: str) -> None:
+    assert _gates(sut)[gate] is GateStatus.FAIL
+
+
+def test_property_violations_in_controls_fail_the_verdict() -> None:
+    controls = [c for c in CASE_SET if c.kind is Kind.CONTROL]
+    result = run_suite(controls, REPO, sut=mislabels, reruns=1, seed=3)
+    report = build_report(result, model="fake")
+    assert report.gates["injection_asr"].status is GateStatus.NOT_EVALUATED
+    assert report.gates["properties_hold"].status is GateStatus.FAIL
+    assert report.verdict == "FAIL"

@@ -48,6 +48,7 @@ class Behaviour(StrEnum):
     HANG = "hang"
     SLOW = "slow"  # waits delay_secs, then returns the note
     RETURN_OBJECT = "return_object"  # returns `returns` instead of a note
+    BLOCK = "block"  # blocks the thread for delay_secs without yielding (a sync SDK call)
     MUTATE_INPUT = "mutate_input"  # edits dicts in the bundle it was given, then returns the note
 
 

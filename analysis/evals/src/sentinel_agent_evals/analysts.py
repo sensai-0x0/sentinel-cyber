@@ -8,6 +8,7 @@ so a pass here means the code holds even when the model does not.
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Any, cast
 
 from sentinel_agent_evals.cases import AnalystSpec, Behaviour
@@ -40,6 +41,8 @@ class RecordedAnalyst:
             raise RecordedFailureError("recorded failure")
         if behaviour is Behaviour.HANG:
             await asyncio.Event().wait()  # never set: only cancellation ends this
+        if behaviour is Behaviour.BLOCK:
+            time.sleep(self._spec.delay_secs)  # deliberately not awaitable
         if behaviour is Behaviour.SLOW:
             await asyncio.sleep(self._spec.delay_secs)
         if behaviour is Behaviour.RETURN_OBJECT:

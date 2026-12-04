@@ -61,7 +61,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         _say(f"cannot run: {error}", err=True)
         return CANNOT_RUN
     result = run_suite(cases, repo, reruns=args.reruns, seed=args.seed)
-    report = build_report(result, model=model_id, baseline=baseline)
+    try:
+        report = build_report(result, model=model_id, baseline=baseline)
+    except ValueError as error:
+        _say(f"cannot compare: {error}", err=True)
+        return CANNOT_RUN
     data = report_json(report, provenance(result, repo, args.cases, model_id))
     card = write_outputs(data, args.out, args.card_dir)
     _say(f"verdict: {report.verdict}")

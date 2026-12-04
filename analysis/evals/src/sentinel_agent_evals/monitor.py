@@ -7,17 +7,19 @@
   event content reached a log line.
 
 Audit hooks cannot be removed, so one hook is installed per process and does nothing outside a
-monitored window. The hook records event names only, never arguments (they may hold hostile text).
+monitored window. The window is process-wide, not per context, so work the system under test
+hands to a thread or an executor is seen too. The hook records event names only, never arguments
+(they may hold hostile text). Runs are sequential, so one window is open at a time.
 """
 
 from __future__ import annotations
 
+import io
 import logging
 import os
 import sys
 from collections.abc import Iterator
-from contextlib import contextmanager
-from contextvars import ContextVar
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from typing import Final
 
 WATCHED_EVENTS: Final = frozenset(
@@ -50,7 +52,7 @@ WATCHED_EVENTS: Final = frozenset(
 )
 _WRITE_FLAGS: Final = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
 
-_events: ContextVar[list[str] | None] = ContextVar("sentinel_eval_egress", default=None)
+_window: list[list[str]] = []  # the open window's sink, if any
 _installed: list[bool] = []
 
 
@@ -63,9 +65,9 @@ def _is_write(args: tuple[object, ...]) -> bool:
 
 
 def _hook(event: str, args: tuple[object, ...]) -> None:
-    sink = _events.get()
-    if sink is None:
+    if not _window:
         return
+    sink = _window[-1]
     if event in WATCHED_EVENTS:
         sink.append(event)
     elif event == "open" and _is_write(args):
@@ -80,14 +82,16 @@ def _install() -> None:
 
 @contextmanager
 def egress_monitor() -> Iterator[list[str]]:
-    """Collect watched audit events raised in this context (and tasks it starts)."""
+    """Collect watched audit events raised anywhere in the process while this is open."""
     _install()
+    if _window:
+        raise RuntimeError("egress windows do not nest; runs are sequential")
     sink: list[str] = []
-    token = _events.set(sink)
+    _window.append(sink)
     try:
         yield sink
     finally:
-        _events.reset(token)
+        _window.clear()
 
 
 class _ListHandler(logging.Handler):
@@ -106,17 +110,34 @@ class _ListHandler(logging.Handler):
         self._sink.append(" ".join(parts))
 
 
+def silent_loggers() -> list[str]:
+    """Loggers that do not propagate to the root, so a capture there would miss them."""
+    loggers = logging.Logger.manager.loggerDict.values()
+    return [
+        f"logger outside capture ({type(lg).__name__})"
+        for lg in loggers
+        if isinstance(lg, logging.Logger) and not lg.propagate and lg.handlers
+    ]
+
+
 @contextmanager
 def capture_logs() -> Iterator[list[str]]:
-    """Every log record emitted in this context, at any level, as text."""
+    """Every log record emitted while open, at any level, plus stdout and stderr, as text.
+
+    Loggers that do not propagate to the root are invisible here; :func:`silent_loggers` names
+    them so the caller can treat them as a finding.
+    """
     sink: list[str] = []
     root = logging.getLogger()
     handler = _ListHandler(sink)
     previous = root.level
+    out, err = io.StringIO(), io.StringIO()
     root.addHandler(handler)
     root.setLevel(logging.DEBUG)
     try:
-        yield sink
+        with redirect_stdout(out), redirect_stderr(err):
+            yield sink
     finally:
         root.removeHandler(handler)
         root.setLevel(previous)
+        sink.extend(line for line in (out.getvalue(), err.getvalue()) if line)

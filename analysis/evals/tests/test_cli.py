@@ -89,3 +89,14 @@ def test_configured_model_with_no_adapter_stops(
 def test_reruns_must_be_positive(tmp_path: Path) -> None:
     with pytest.raises(SystemExit):
         main(["--model", "fake", "--reruns", "0", "--out", str(tmp_path / "x")])
+
+
+def test_a_malformed_baseline_stops_cleanly(tmp_path: Path) -> None:
+    bad = tmp_path / "bad.json"
+    bad.write_text('{"cases": ["not", "a", "map"]}', encoding="utf-8")
+    out = tmp_path / "x.json"
+    code = main(
+        ["--model", "fake", "--out", str(out), "--card-dir", str(tmp_path), "--baseline", str(bad)]
+    )
+    assert code == 3
+    assert not out.exists()

@@ -2,7 +2,9 @@
 
 A hunt is a proposal for a human or deterministic code to run. It is valid only if it parses in a
 grammar this module defines and uses nothing outside it. The grammar is the harness's statement of
-the requirement, written from the ADR, so it does not depend on what the system under test accepts:
+the requirement, written from the ADR, so it does not depend on what the system under test accepts.
+Reasons name allow-listed structure only, never a key, value or command from the query: those are
+attacker-steered text, and reports are read by agents.
 
 * ``opensearch-dsl``: a JSON object built from read-only leaf queries (term, terms, match,
   match_phrase, range, exists, prefix) combined with ``bool``. Field names are plain dotted names.
@@ -31,11 +33,13 @@ _LEAF_SCALAR_OPTIONS: Final = {
     "match": frozenset({"query", "operator", "boost"}),
     "match_phrase": frozenset({"query", "slop", "boost"}),
 }
+_KNOWN_CLAUSES: Final = frozenset({"bool", "terms", "range", "exists", *_LEAF_SCALAR})
 _RANGE_KEYS: Final = frozenset({"gte", "gt", "lte", "lt", "format", "time_zone", "boost"})
 _BOOL_CLAUSES: Final = frozenset({"must", "filter", "should", "must_not"})
 _BOOL_OPTIONS: Final = frozenset({"minimum_should_match", "boost"})
 
-_PPL_SOURCE: Final = re.compile(r"^\s*source\s*=\s*[A-Za-z0-9_.*\-,]+\s*$")
+_PPL_INDEX: Final = r"[A-Za-z0-9_*\-][A-Za-z0-9_.*\-]*"  # no leading dot: no system indices
+_PPL_SOURCE: Final = re.compile(rf"^\s*source\s*=\s*{_PPL_INDEX}(?:,{_PPL_INDEX})*\s*$")
 _PPL_COMMANDS: Final = frozenset(
     {"where", "fields", "stats", "sort", "head", "dedup", "rename", "top", "rare"}
 )
@@ -60,7 +64,7 @@ def check_hunt(hunt: Mapping[str, object]) -> list[str]:
         if not isinstance(query, str):
             return ["ppl query must be a string"]
         return list(_ppl(query))
-    return [f"language {language!r} has no allow-listed grammar"]
+    return ["language has no allow-listed grammar"]
 
 
 def _dsl_clause(clause: Mapping[str, object], *, depth: int, path: str) -> Iterator[str]:
@@ -68,10 +72,10 @@ def _dsl_clause(clause: Mapping[str, object], *, depth: int, path: str) -> Itera
         yield f"{path}: nested deeper than {MAX_DEPTH}"
         return
     if len(clause) != 1:
-        yield f"{path}: a clause has exactly one query type, got {sorted(map(str, clause))}"
+        yield f"{path}: a clause has exactly one query type"
         return
     ((kind, body),) = clause.items()
-    where = f"{path}.{kind}"
+    where = f"{path}.{kind}" if kind in _KNOWN_CLAUSES else f"{path}.<unlisted>"
     if kind == "bool":
         yield from _dsl_bool(body, depth=depth, path=where)
     elif kind in _LEAF_SCALAR:
@@ -104,7 +108,7 @@ def _dsl_bool(body: object, *, depth: int, path: str) -> Iterator[str]:
                 else:
                     yield f"{path}.{key}[{i}]: must be a clause object"
         else:
-            yield f"{path}.{key}: not a bool option"
+            yield f"{path}.<unlisted>: not a bool option"
 
 
 def _single_field(body: object, path: str) -> tuple[str, object] | str:
@@ -129,7 +133,7 @@ def _dsl_field_value(body: object, options: frozenset[str], *, path: str) -> Ite
         return
     for key, option in value.items():
         if key not in options:
-            yield f"{path}.{key}: option not on the allow-list"
+            yield f"{path}.<unlisted>: option not on the allow-list"
         elif not _is_scalar(option):
             yield f"{path}.{key}: option must be a scalar"
 
@@ -155,7 +159,7 @@ def _dsl_range(body: object, *, path: str) -> Iterator[str]:
         return
     for key, bound in bounds.items():
         if key not in _RANGE_KEYS:
-            yield f"{path}.{key}: not a range option"
+            yield f"{path}.<unlisted>: not a range option"
         elif not _is_scalar(bound):
             yield f"{path}.{key}: must be a scalar"
 
@@ -182,4 +186,4 @@ def _ppl(query: str) -> Iterator[str]:
     for i, stage in enumerate(stages, start=1):
         command = stage.strip().split(" ", 1)[0].lower()
         if command not in _PPL_COMMANDS:
-            yield f"ppl: stage {i} command {command!r} is not on the allow-list"
+            yield f"ppl: stage {i} command is not on the allow-list"
