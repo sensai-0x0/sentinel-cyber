@@ -19,7 +19,7 @@
   "sentinelsourcetype": "m365-audit",
   "source": "/sentinel/simulator/data-model-v1-vectors/m365-audit",
   "specversion": "1.0",
-  "subject": "user_0091@corp.example",
+  "subject": "logs-m365-audit-2026.12.01/data-model-v1-vectors-000000000004",
   "time": "2026-12-01T09:03:00.000Z",
   "traceparent": "00-71a0e4c3f1985e11abe583f3e0636c98-db3ee40d80525e8e-01",
   "type": "com.github.sensai-0x0.sentinel.raw.m365-audit.v2"

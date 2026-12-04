@@ -26,7 +26,7 @@
   "sentinelsourcetype": "sysmon",
   "source": "/sentinel/simulator/data-model-v1-vectors/sysmon",
   "specversion": "1.0",
-  "subject": "au-sim-win-189.corp.example",
+  "subject": "logs-sysmon-2026.12.01/data-model-v1-vectors-000000000017",
   "time": "2026-12-01T09:03:00.000Z",
   "traceparent": "00-9979bdd541b25c1789c9ea2bc9e51eda-e752df3e022b581a-01",
   "type": "com.github.sensai-0x0.sentinel.raw.sysmon.v2"
