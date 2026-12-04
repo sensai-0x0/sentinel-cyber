@@ -139,14 +139,17 @@ LABEL_NAMESPACES = ("sentinel", "simulator", "sim", "x")
 _INVISIBLE_LETTERS = dict.fromkeys((0x115F, 0x1160, 0x3164, 0xFFA0))
 NOT_ALNUM = re.compile(r"[^0-9a-z]+", re.ASCII)
 KEY_PARTS = re.compile(r"[./:\\]")
-# Characters that render as nothing (soft hyphen, zero-width, bidi controls, BOM, Hangul fillers):
-# dropped before a value is matched. `_` is read as `-`.
-_VALUE_FOLD: dict[int, int | None] = {
-    **dict.fromkeys((0x00AD, 0x180E, 0xFEFF, 0x115F, 0x1160, 0x3164, 0xFFA0)),
-    **dict.fromkeys(range(0x200B, 0x2010)),
-    **dict.fromkeys(range(0x202A, 0x202F)),
-    **dict.fromkeys(range(0x2060, 0x2070)),
-    # Every dash reads as `-`: hyphens, en/em dashes, minus signs, small and full-width hyphens.
+# Characters that render as nothing are dropped before a value is matched (`fold_value`): every
+# control (Cc), format character (Cf: soft hyphen, zero-width, bidi controls, BOM, tag characters,
+# U+061C), combining mark (Mn, Me), the braille blank and the Hangul fillers.
+_INVISIBLE_CATEGORIES = frozenset({"Cc", "Cf", "Mn", "Me"})
+_INVISIBLE_EXTRA = frozenset({0x2800, 0x115F, 0x1160, 0x3164, 0xFFA0})
+_ASCII_INVISIBLE = (*range(0x20), 0x7F)
+_ASCII_DROP: dict[int, int | None] = dict.fromkeys(_ASCII_INVISIBLE)
+_ASCII_SPACE: dict[int, int | None] = dict.fromkeys(_ASCII_INVISIBLE, ord(" "))
+# Every dash reads as `-`: hyphens, en/em dashes, minus signs, small and full-width hyphens.
+# `_` is read as `-` too.
+_DASHES: dict[int, int | None] = {
     **dict.fromkeys((*range(0x2010, 0x2016), 0x02D7, 0x2043, 0x2212, 0x2E3A, 0x2E3B), ord("-")),
     **dict.fromkeys((0xFE58, 0xFE63, 0xFF0D), ord("-")),
     ord("_"): ord("-"),
@@ -602,18 +605,35 @@ def classify_native_time(text: str) -> str | None:
 
 
 # --- redaction ---------------------------------------------------------------------------------
-def fold_value(text: str) -> str:
-    """A string as label values are matched: NFKC, case-folded, combining marks (Mn) and invisible
-    characters dropped, every dash and `_` (also percent-encoded) read as `-` (so
-    `B02_Support_Escalation`, `b02\u2013support` and `SCN__...` match)."""
+def invisible(char: str) -> bool:
+    """Whether a character renders as nothing (see _INVISIBLE_*)."""
+    return unicodedata.category(char) in _INVISIBLE_CATEGORIES or ord(char) in _INVISIBLE_EXTRA
+
+
+def fold_value(text: str, *, invisible_as: str = "") -> str:
+    """A string as label values are matched: NFKC, case-folded, invisible characters (controls,
+    format characters, combining marks; see `invisible`) dropped, every dash and `_` (also
+    percent-encoded) read as `-` (so `B02_Support_Escalation`, `b02\u2013support` and `SCN__...`
+    match). With `invisible_as=" "` invisible characters read as a space instead (`folds`)."""
     folded = unicodedata.normalize("NFKC", text).casefold()
-    if not folded.isascii():
+    if folded.isascii():
+        folded = folded.translate(_ASCII_SPACE if invisible_as else _ASCII_DROP)
+    else:
         decomposed = unicodedata.normalize("NFKD", folded)
-        folded = "".join(c for c in decomposed if unicodedata.category(c) != "Mn")
-    folded = folded.translate(_VALUE_FOLD)
+        folded = "".join(invisible_as if invisible(c) else c for c in decomposed)
+    folded = folded.translate(_DASHES)
     for encoded in _PERCENT_DASHES:
         folded = folded.replace(encoded, "-")
     return folded
+
+
+def folds(text: str) -> tuple[str, ...]:
+    """The folded forms a key token is looked for in: invisible characters dropped (so
+    `is_mal<NUL>icious` is one token) and, if that differs, read as a space (so
+    `ab<NUL>is_malicious` is two). Either form holding a label key is enough (fail closed)."""
+    dropped = fold_value(text)
+    spaced = fold_value(text, invisible_as=" ")
+    return (dropped,) if spaced == dropped else (dropped, spaced)
 
 
 def squash(folded: str) -> str:
@@ -709,11 +729,12 @@ class Redactor:
                     hits.extend(inner)
                     return dump_line(redacted)
                 return text  # keys were checked one by one, values by the walk
-        folded = fold_value(text)
-        if self._folded_value(folded):
+        forms = folds(text)
+        if self._folded_value(forms[0]):
             hits.append(("label-value", self.paths(path)))
             return REDACTED
-        if any(self._key_rule(token, in_source=in_source) for token in KEY_IN_TEXT.findall(folded)):
+        tokens = (token for form in forms for token in KEY_IN_TEXT.findall(form))
+        if any(self._key_rule(token, in_source=in_source) for token in tokens):
             hits.append(("label-key-in-text", self.paths(path)))
             return REDACTED
         return text
@@ -729,6 +750,9 @@ class Redactor:
         except UnicodeDecodeError:
             # Binary content cannot be checked for labels: refuse it rather than pass it along.
             raise RecordError("envelope-data-base64-uncheckable") from None
+        if "\x00" in decoded:
+            # Valid UTF-8 with NULs is UTF-16 (or other binary) text: it cannot be checked either.
+            raise RecordError("envelope-data-base64-uncheckable")
         inner: list[tuple[str, str]] = []
         redacted = self._string(decoded, path, inner, in_source=True)
         if not inner:

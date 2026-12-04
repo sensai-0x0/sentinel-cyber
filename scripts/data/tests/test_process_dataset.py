@@ -1233,3 +1233,34 @@ def test_scenario_ids_match_with_any_separator(tmp_path: Path, value: str) -> No
     code, _, clean = _run(tmp_path, [raw])
     assert code == 0
     assert clean[0]["data"]["winlog"]["event_data"]["Comment"] == pd.REDACTED
+
+
+# --- review 4 M2: invisible characters inside an ID or a label key ------------------------------
+_INVISIBLE = [chr(c) for c in (0x00, 0x01, 0x7F, 0x061C, 0x2800, 0xE0020, 0x034F, 0x20DD)]
+
+
+@pytest.mark.parametrize("hidden", _INVISIBLE)
+@pytest.mark.parametrize(
+    "template",
+    [
+        "scn--1234{}abcd-5678-9abc-def0-123456789abc",
+        "is_mal{}icious=1",
+        "note: ab{}is_malicious=1",  # an invisible character between two tokens
+    ],
+)
+def test_invisible_characters_do_not_hide_labels(
+    tmp_path: Path, hidden: str, template: str
+) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"]["winlog"]["event_data"]["Comment"] = template.format(hidden)
+    code, _, clean = _run(tmp_path, [raw])
+    assert code == 0
+    assert clean[0]["data"]["winlog"]["event_data"]["Comment"] == pd.REDACTED
+
+
+def test_data_base64_holding_nul_is_uncheckable(tmp_path: Path) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data_base64"] = _b64("is_malicious=1".encode("utf-16-le"))  # valid UTF-8, full of NULs
+    code, report, clean = _run(tmp_path, [raw, RAW])
+    assert (code, len(clean)) == (1, 1)
+    assert "envelope-data-base64-uncheckable" in report
