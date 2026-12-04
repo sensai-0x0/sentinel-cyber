@@ -241,9 +241,11 @@ __marimo__/
 /threat-intel/processed/*
 !/threat-intel/processed/README.md
 
-# Simulator: emitted telemetry stays local; the emitter datasets are tracked under simulator/
+# Simulator: emitted telemetry and the synthetic-enterprise spec pack stay local;
+# the event-logs dataset is tracked under simulator/
 /simulator/data/*
 !/simulator/data/README.md
+/simulator/sentinel_synthetic_enterprise/
 /simulator/*.zip
 
 # Emitter dataset: too large for GitHub (>100 MB); generate or fetch locally
