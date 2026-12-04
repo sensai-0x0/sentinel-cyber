@@ -261,7 +261,6 @@ def _mutate(path: str, value: Any) -> dict[str, Any]:
         ("match/all/1", {"any": [{"field": "a", "op": "exists"}], "all": []}),
         ("match/all/1", {"field": "a", "op": "in_ci", "value": []}),
         ("match/all/1", {"field": "a", "op": "cidr", "value": "not-a-cidr"}),
-        ("match/all/1", {"field": "a", "op": "gt", "value": 1.5}),
         ("step_only", "yes"),
         ("sequence", {"key": "a", "window_secs": 1, "order": "any", "steps": []}),
     ],
@@ -315,6 +314,66 @@ def test_schema_accepts_atlas_and_nested_groups(tmp_path: Path) -> None:
 def test_duplicate_ids_fail(tmp_path: Path) -> None:
     rules = _rules() | {"behavioural/x/fp-cred-a.json": _behavioural("fp-cred-a")}
     assert any("duplicate" in p for p in _check(_library(tmp_path, rules))[0])
+
+
+def _rule_text(tmp_path: Path, text: str) -> list[str]:
+    """The problems for a rule file with this exact text, after a version bump and a fresh lock."""
+    lib = _library(tmp_path)
+    path = lib / "rules" / "behavioural" / "fp-cred-a.json"
+    path.write_text(text, encoding="utf-8")
+    cr.write_lock(lib)
+    return _check(lib)[0]
+
+
+def test_duplicate_json_keys_fail(tmp_path: Path) -> None:
+    """H2: json.loads keeps the last duplicate; a reviewer may read the first."""
+    body = json.dumps(_behavioural("fp-cred-a", version=2))
+    problems = _rule_text(tmp_path, body[:-1] + ', "confidence": 1}')
+    assert any("fp-cred-a.json: not valid JSON (duplicate key)" in p for p in problems), problems
+
+
+def test_nested_duplicate_json_keys_fail(tmp_path: Path) -> None:
+    body = json.dumps(_behavioural("fp-cred-a", version=2))
+    body = body.replace('"op": "equals_ci",', '"op": "equals_ci", "op": "exists",', 1)
+    problems = _rule_text(tmp_path, body)
+    assert any("not valid JSON (duplicate key)" in p for p in problems), problems
+
+
+@pytest.mark.parametrize("number", ["50.0", "5e1", "5E+1", "NaN", "Infinity", "-Infinity"])
+def test_non_integer_numbers_fail(tmp_path: Path, number: str) -> None:
+    """H3: jsonschema calls 50.0 an integer; Rust's u8 and Python's int do not agree on it."""
+    body = json.dumps(_behavioural("fp-cred-a", version=2)).replace(
+        '"confidence": 50', f'"confidence": {number}'
+    )
+    problems = _rule_text(tmp_path, body)
+    assert any("fp-cred-a.json: not valid JSON (non-integer number)" in p for p in problems), (
+        problems
+    )
+
+
+@pytest.mark.parametrize(("op", "number"), [("mask_all", "16.0"), ("gt", "1.5")])
+def test_non_integer_in_a_predicate_value_fails(tmp_path: Path, op: str, number: str) -> None:
+    rule = _behavioural("fp-cred-a", version=2)
+    rule["match"]["all"][1] = {"field": "actual_permissions", "op": op, "value": 7}
+    body = json.dumps(rule).replace('"value": 7', f'"value": {number}')
+    problems = _rule_text(tmp_path, body)
+    assert any("non-integer number" in p for p in problems), problems
+
+
+def test_strict_loader_accepts_integers_and_booleans() -> None:
+    assert cr.strict_loads('{"a": [1, -2, true, false, null, "1.5"]}') == {
+        "a": [1, -2, True, False, None, "1.5"]
+    }
+    for bad in ('{"a": 1, "a": 1}', '{"a": 1.0}', '{"a": NaN}'):
+        with pytest.raises(cr.StrictJsonError):
+            cr.strict_loads(bad)
+
+
+def test_coverage_with_duplicate_keys_fails(tmp_path: Path) -> None:
+    lib = _library(tmp_path)
+    text = (lib / "coverage.json").read_text(encoding="utf-8")
+    (lib / "coverage.json").write_text(text[:-1] + ', "rules": {}}', encoding="utf-8")
+    assert any("coverage.json: not valid JSON (duplicate key)" in p for p in _check(lib)[0])
 
 
 def test_messages_never_echo_rule_content(tmp_path: Path) -> None:

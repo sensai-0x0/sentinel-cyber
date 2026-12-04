@@ -81,8 +81,12 @@ Rules must not name scenarios, and carry no labels (evals.md).
 | `gt`, `lt` | integer | integer or float |
 | `cidr` | one CIDR | IP address |
 
-`_ci` means Unicode simple case folding. Values are decimal integers, never floats, so that a
-rule's canonical JSON is the same in Python and Rust.
+`_ci` means Unicode simple case folding.
+
+Rule files are parsed strictly. A duplicate key anywhere, or any non-integer number (`50.0`,
+`5e1`, `NaN`, `Infinity`), is an error. JSON Schema alone would accept `50.0` as an integer, and
+would keep the last of two duplicate keys while a reviewer may read the first. Integers are
+decimal.
 
 ### Atomic
 
@@ -111,7 +115,7 @@ There are at least two steps, and each names a behavioural rule, which may be `s
 
 ### Statistical
 
-`{ "feature": <built-in feature>, "threshold": <number> }`. Advisory only: never `critical`. The
+`{ "feature": <built-in feature>, "threshold": <integer> }`. Advisory only: never `critical`. The
 evaluator is plan 0004 item 6. Until it exists the loader refuses this layer, so the gate refuses it
 too.
 

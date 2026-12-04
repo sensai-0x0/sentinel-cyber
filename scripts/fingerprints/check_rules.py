@@ -109,6 +109,49 @@ class Catalogues:
     classes: Mapping[str, OcsfClass]
 
 
+# --- strict JSON --------------------------------------------------------------------------------
+class StrictJsonError(ValueError):
+    """JSON that parses, but not the same way everywhere: duplicate keys or non-integer numbers."""
+
+
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise StrictJsonError("duplicate key")
+        out[key] = value
+    return out
+
+
+def _no_float(_text: str) -> Any:  # noqa: ANN401 - json.loads hook signature
+    raise StrictJsonError("non-integer number")
+
+
+def _integers_only(value: object) -> None:
+    """Defence in depth: no float survives, whatever parsed the value."""
+    if isinstance(value, float):
+        raise StrictJsonError("non-integer number")
+    if isinstance(value, dict):
+        for child in value.values():
+            _integers_only(child)
+    elif isinstance(value, list):
+        for child in value:
+            _integers_only(child)
+
+
+def strict_loads(text: str) -> Any:  # noqa: ANN401 - a JSON document
+    """json.loads that refuses duplicate keys (H2) and any non-integer number (H3).
+
+    json.loads keeps the last of two duplicate keys, while a reviewer may read the first; and
+    jsonschema counts 50.0 as an integer, while Rust's serde does not.
+    """
+    value = json.loads(
+        text, object_pairs_hook=_unique_keys, parse_float=_no_float, parse_constant=_no_float
+    )
+    _integers_only(value)
+    return value
+
+
 # --- per-file checks ----------------------------------------------------------------------------
 def _location(error: ValidationError) -> str:
     path = "/".join(str(part) for part in error.absolute_path) or "(root)"
@@ -126,7 +169,9 @@ def _check_rule(
     if len(parts) < MIN_RULE_DEPTH:
         return [f"{rel}: rules live at rules/<layer>/<id>.json"], None
     try:
-        rule = json.loads(path.read_text(encoding="utf-8"))
+        rule = strict_loads(path.read_text(encoding="utf-8"))
+    except StrictJsonError as error:
+        return [f"{rel}: not valid JSON ({error})"], None
     except (ValueError, UnicodeDecodeError):
         return [f"{rel}: not valid JSON"], None
     errors = sorted(validator.iter_errors(rule), key=lambda e: list(e.absolute_path))
@@ -393,7 +438,9 @@ def check_coverage(
     if not path.is_file():
         return ([f"{name}: missing"] if rules else []), []
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc = strict_loads(path.read_text(encoding="utf-8"))
+    except StrictJsonError as error:
+        return [f"{name}: not valid JSON ({error})"], []
     except (ValueError, UnicodeDecodeError):
         return [f"{name}: not valid JSON"], []
     if not isinstance(doc, dict) or not isinstance(doc.get("rules"), dict):

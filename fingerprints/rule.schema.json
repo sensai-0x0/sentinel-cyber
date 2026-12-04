@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/sensai-0x0/sentinel-cyber/fingerprints/rule.schema.json",
   "title": "Sentinel fingerprint rule",
-  "description": "One stage-S0 fingerprint rule (plan 0007 section 4.4). One rule per file at fingerprints/rules/<layer>/<id>.json. Rules are Sentinel-owned objects: every object here is closed. What this schema cannot express (OCSF class, activity and field resolution, operator/type fit, sequence references, ATT&CK and ATLAS existence, the version lock and coverage) is checked by scripts/fingerprints/check_rules.py, and again by the sentinel-fingerprint loader (plan 0007 P2).",
+  "description": "One stage-S0 fingerprint rule (plan 0007 section 4.4). One rule per file at fingerprints/rules/<layer>/<id>.json. Rules are Sentinel-owned objects: every object here is closed. JSON Schema counts 50.0 as an integer and cannot see duplicate keys, so the gate parses rules strictly first: a duplicate key or any non-integer number anywhere in a rule is an error. What this schema cannot express (OCSF class, activity and field resolution, operator/type fit, sequence references, ATT&CK and ATLAS existence, the version lock and coverage) is checked by scripts/fingerprints/check_rules.py, and again by the sentinel-fingerprint loader (plan 0007 P2).",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -345,7 +345,7 @@
       "required": ["feature", "threshold"],
       "properties": {
         "feature": { "description": "A built-in feature name.", "$ref": "#/$defs/name" },
-        "threshold": { "type": "number" }
+        "threshold": { "description": "An integer: rules hold no floats.", "type": "integer" }
       }
     }
   }
