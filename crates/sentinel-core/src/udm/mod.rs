@@ -51,7 +51,8 @@ pub use cloudevents::{
 };
 pub use detection_loop::DetectionLoop;
 pub use entity::{
-    Criticality, Entity, EntityType, OBSERVABLE_TYPES, ObservableTypeRow, entity_type_of_observable,
+    Criticality, Entity, EntityType, OBSERVABLE_TYPES, ObservableTypeRow, ResolutionKey,
+    entity_type_of_observable,
 };
 pub use events::{
     ApiActivity, Authentication, BaseEvent, DatastoreActivity, DnsActivity, FileActivity,

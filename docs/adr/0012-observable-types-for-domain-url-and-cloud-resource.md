@@ -173,7 +173,8 @@ Its readers:
   (`observable`, `type_id`) derives that entry's `entity`;
 - `scripts/synthetic/reference_scenario.py` and `scripts/synthetic/class_examples.py`. Their own
   copies go (`OBSERVABLE`, and its inverse `OBS_KIND`, which cannot hold a shared `type_id`);
-- the plan 0006 Python reference (`scripts/data_model/reference/`).
+- the plan 0006 Python reference (`scripts/data_model/reference/`);
+- `sentinel-fingerprint` (plan 0007 P2 and P3, ADR 0013 §2): it checks each sequence step's `key` at load and resolves it at runtime through `entity_type_of_observable`, and keeps no table of its own.
 
 Each mirror's tests compare its table with the file, and a test that edits one side fails. The
 change goes through `/contract-change` (plan 0006 steps C2 and C2b), reviewed by

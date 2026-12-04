@@ -50,6 +50,7 @@ leakage at High/Critical, 100% citation validity, and a prompt-injection attack 
 | Logging | Landed | `shared/log-normalizer` (`sentinel-log`): one Rust normaliser behind the tracing layer and the Python handler; `schemas/log/v1` |
 | Observability store | Landed | `observability/` (`sentinel-obs`), store schema version 4 |
 | Dataset check | Landed | `scripts/data/process_dataset.py`; plan 0006 step D0 |
+| Product track | Opened; framework only | `docs/product/`: competency standard (L0–L6, D1–D8), readiness R0–R4, register with T1–T3 and I-001–I-005 at R0 |
 
 The README's "Status (honest)" table is the public summary. This is the working view and may be a
 step ahead; when they disagree, the evidence column wins and the discrepancy gets a log entry.
@@ -82,6 +83,9 @@ milestone is not more contract; it is proof — gates, cascade, and an OpenCTI e
 - How do we keep the exercise OpenCTI incapable of leaking synthetic data into a production
   instance while still exercising the real connector? Plan 0005 treats this as a configuration
   problem, not a policy promise.
+
+- Which idea from the product register gets the first probe? The register cannot answer this alone:
+  buyer pain (V1) is unscored until the product owner's elicitation settles it.
 
 ## How this file evolves
 

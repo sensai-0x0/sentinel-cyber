@@ -52,6 +52,7 @@ use agents where deeper reasoning is needed, and verify their output in code.
 | `observability/` | Python | SQLite store of state, transactions and events | `observability/README.md` |
 | `schemas/` | JSON Schema | Canonical data model, bus topology, examples | `schemas/AGENTS.md` |
 | `docs/`, `plans/` | Markdown | Decisions (ADRs) and work in flight | |
+| `docs/product/` | Markdown | Product track: competency standard, idea and prototype evaluation, register | `docs/product/README.md` |
 
 ## Canonical data model
 Built on November 2026 industry standards (ADR 0003, plan 0002):
