@@ -56,8 +56,7 @@
   parity is tested rather than checked by inspection (contract review N8).
 - Not built yet, required by `ai-security.md` before a model provider is wired: decoding before a model
   sees content, per-call model telemetry, and per-entity, per-source and global budgets.
-- Schema tightening, next contract change: the RawRecord `type` segment → `[a-z0-9]+(-[a-z0-9]+)*`, tied
-  to `sentinelsourcetype`; `severity_proposal_id` → `SentinelSeverityId` (the guardrail already caps at 5);
+- Schema tightening, next contract change: the RawRecord `type` segment (done: contract F5, 2026-12-04); `severity_proposal_id` → `SentinelSeverityId` (the guardrail already caps at 5);
   type `logon_type_id` and `Analytic.uid` in Rust; `technique_proposals` maxItems; a depth and size bound on the object form of
   `HuntQuery.query` (today only the 4 MiB runner budget bounds it). Python `jsonschema` matches `$` before
   a final newline, so `"1.0\n"` passes Python schema validation of a pattern field; both typed mirrors

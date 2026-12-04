@@ -190,9 +190,6 @@ fn unknown_source_types_dead_letter_as_unsupported() {
     );
 }
 
-/// Security review of plan 0007 P1, H2 (5): the source type the transport routed a record as
-/// is checked against `sentinelsourcetype` after the envelope parse and before any normaliser
-/// runs. A mismatch is malformed, and the reason names neither key.
 /// Contract review F5: the envelope `type` segment must name the record's
 /// `sentinelsourcetype`, and be a bounded `SourceType`. Checked when the envelope is parsed, so
 /// before routing and dispatch; neither key is echoed.
@@ -224,6 +221,9 @@ fn type_segment_must_name_the_source_type() {
     assert!(!e.dead_letter_reason().contains("zzzz"), "{e}");
 }
 
+/// Security review of plan 0007 P1, H2 (5): the source type the transport routed a record as
+/// is checked against `sentinelsourcetype` after the envelope parse and before any normaliser
+/// runs. A mismatch is malformed, and the reason names neither key.
 #[test]
 fn routed_source_type_is_checked_before_dispatch() {
     let v = record("sysmon", 1);

@@ -140,7 +140,7 @@ Envelope attributes:
 | `datacontenttype` | `application/json` or `text/plain`. `IncidentMessage`: `application/json` only. |
 | `dataschema` | Optional URI. |
 | `sentinelorigin` | `Origin`. Required. |
-| `sentinelsourcetype` | `SourceType`. Required on `RawRecord`. It should equal the `type` segment. The schema does not tie the two yet (plan 0002 follow-up); `process_dataset.py` rejects a mismatch. |
+| `sentinelsourcetype` | `SourceType`. Required on `RawRecord`. Must equal the `type` segment. JSON Schema cannot compare the two, so `sentinel_core::udm::RawRecord`, the pipeline's envelope parse (dead-lettered as malformed), `sentinel_udm.cloudevents.RawRecord` and `process_dataset.py` reject a mismatch (contract F5). |
 | `traceparent` | Optional W3C Trace Context: `00-<32 hex>-<16 hex>-<2 hex>`. |
 | `data` | `RawRecord`: the source-native record, an object (JSON sources) or a string. `IncidentMessage`: an `IncidentBundle`. |
 

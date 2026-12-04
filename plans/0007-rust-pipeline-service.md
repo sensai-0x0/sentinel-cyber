@@ -1107,8 +1107,8 @@ protocol, `Pipeline::run`; 54 tests). Its maker's notes: bus constants reach it 
 of 4 x workers; `sentineld` will need a content-free panic hook. The P1 security review's fixes have
 landed (suspect isolation with `Source::prefix_token`, a liveness watchdog, the `unpublishable`
 fallback, the routing check before normalise, 64-byte source types, 256-byte reasons and a byte
-budget), and so have the re-review's (M-a to M-c, L-a). Contract follow-up F5 (bound the
-CloudEvents `type` segment to `sentinelsourcetype`) is in progress; open questions 14 to 17 come
+budget), and so have the re-review's (M-a to M-c, L-a). Contract follow-up F5 has landed: the
+CloudEvents `type` segment is a bounded source type equal to `sentinelsourcetype`; open questions 14 to 17 come
 from that re-review. P0 and P2 to P11 are not started. Ahead of P2, `crates/sentinel-fingerprint` holds the
 known-threat stubs: the `KnownThreat` enum from `schemas/threats/known-threats.v1.json` with one fixed
 predicate per threat over a normalised OCSF event (no rule loader, no pipeline wiring, no benches).
