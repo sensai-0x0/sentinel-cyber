@@ -103,9 +103,10 @@ with Store.open("observability/data/sentinel.sqlite3") as store:
   file (device and inode) that was checked.
 - The schema is created, or checked, under one write lock (`BEGIN IMMEDIATE`) that re-reads
   `PRAGMA user_version`, so two processes opening the same new file do not race.
-- `sqlite_schema` must equal `schema.sql` exactly (SQL compared with whitespace normalised;
-  `sqlite_stat*` tables from `ANALYZE` are ignored). A forged, stale or foreign file, or an
-  unknown version, is refused.
+- `sqlite_schema` must equal `schema.sql` exactly (SQL compared with whitespace normalised). Only
+  the tables `sqlite_stat1` to `sqlite_stat4` that `ANALYZE` writes are ignored; any other object,
+  whatever its name, is compared. A forged, stale or foreign file, or an unknown version, is
+  refused.
 
 ## Status
 Built: the schema (version 2) and the Python writer and reader, with tests. Not built: a Rust

@@ -63,6 +63,8 @@ _REASON = re.compile(r"[a-z0-9_.-]{1,64}")
 _TRACE = re.compile(r"[0-9a-f]{32}")
 _DETAIL_MAX_BYTES = 4096
 _BUSY_TIMEOUT_MS = 5000
+# Written by ANALYZE; the only objects the schema check ignores.
+_STATISTICS_TABLES = frozenset({"sqlite_stat1", "sqlite_stat2", "sqlite_stat3", "sqlite_stat4"})
 _FILE_MODE = 0o600
 _DIR_MODE = 0o700
 
@@ -204,15 +206,16 @@ def _schema_statements() -> list[str]:
 
 
 def _schema_of(db: sqlite3.Connection) -> tuple[tuple[str, str, str, str], ...]:
-    """Every object in `sqlite_schema`, its SQL with whitespace normalised. `sqlite_stat*` tables
-    (written by `ANALYZE`, planner hints only) are ignored."""
+    """Every object in `sqlite_schema`, its SQL with whitespace normalised. Only SQLite's own
+    statistics tables (written by `ANALYZE`, planner hints only) are ignored: a trigger, index or
+    view merely named like one is compared like everything else."""
     rows = db.execute(
         "SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name"
     ).fetchall()
     return tuple(
         (kind, name, table, " ".join((sql or "").split()))
         for kind, name, table, sql in rows
-        if not name.startswith("sqlite_stat")
+        if not (kind == "table" and name in _STATISTICS_TABLES and table == name)
     )
 
 

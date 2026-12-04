@@ -120,6 +120,40 @@ def test_a_forged_schema_is_refused(db_path: Path, bare: Bare, forgery: str) -> 
         Store.open(db_path)
 
 
+# Re-review M-1: only SQLite's own statistics tables are ignored, not anything named like them.
+@pytest.mark.parametrize(
+    ("kind", "name", "sql"),
+    [
+        (
+            "trigger",
+            "sqlite_stat_x",
+            "CREATE TRIGGER sqlite_stat_x BEFORE INSERT ON event BEGIN SELECT RAISE(IGNORE); END",
+        ),
+        ("index", "sqlite_stat1_idx", "CREATE INDEX sqlite_stat1_idx ON event (at)"),
+    ],
+)
+def test_an_object_disguised_as_a_statistics_table_is_refused(
+    db_path: Path, bare: Bare, kind: str, name: str, sql: str
+) -> None:
+    _create(db_path)
+    raw = bare(db_path)
+    raw.execute("PRAGMA writable_schema = ON")
+    raw.execute(
+        "INSERT INTO sqlite_schema VALUES (?, ?, 'event', 0, ?)",
+        (kind, name, sql),
+    )
+    raw.close()
+    with pytest.raises(ObservabilityError, match="schema does not match"):
+        Store.open(db_path)
+
+
+def test_real_statistics_tables_are_allowed(db_path: Path, bare: Bare) -> None:
+    org = _create(db_path)
+    bare(db_path).execute("ANALYZE")
+    with Store.open(db_path) as store:
+        assert store.org("corp") == org
+
+
 def test_a_foreign_database_is_refused(db_path: Path) -> None:
     db_path.parent.mkdir(mode=0o700)
     with contextlib.closing(sqlite3.connect(db_path)) as other:
