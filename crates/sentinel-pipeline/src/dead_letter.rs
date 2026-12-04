@@ -11,66 +11,65 @@ use sentinel_normalise::NormaliseError;
 
 use crate::record::InputRecord;
 
-/// Why a record was dead-lettered, as the value of `x-sentinel-dead-letter-kind`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[non_exhaustive]
-pub enum DeadLetterKind {
-    /// No normaliser for the source type or record kind. Replayable once one exists.
-    Unsupported,
-    /// `x-udm-version` absent or not the current version. Replayable once a reader exists.
-    UnsupportedVersion,
-    /// Envelope, data, field, UTF-8, content type or routing key wrong. Inspect.
-    Malformed,
-    /// Over `max_record_bytes`; never parsed.
-    Oversized,
-    /// A suspect record (its last delivery) failed in isolation. Inspect.
-    Poison,
-    /// A caught panic while processing this record. Replayable after a fix.
-    InternalError,
-    /// The last resort: the sink could never publish this record's dead letter with its full
-    /// reason, so it went out with fixed, minimal headers naming only the original kind.
-    /// Inspect.
-    Unpublishable,
+/// Declares a fieldless public enum from one list of `Variant => "wire name"` pairs, and
+/// generates `ALL` (every variant, in list order), `as_str` (the wire name) and `index` (the
+/// position in `ALL`) from that same list. A variant therefore cannot exist without being in
+/// `ALL`, and `ALL`, `as_str` and `index` cannot disagree.
+macro_rules! wire_enum {
+    (
+        $(#[$meta:meta])*
+        pub enum $name:ident {
+            $( $(#[$vmeta:meta])* $variant:ident => $text:literal, )+
+        }
+    ) => {
+        $(#[$meta])*
+        pub enum $name {
+            $( $(#[$vmeta])* $variant, )+
+        }
+
+        impl $name {
+            /// Every variant, in declaration order.
+            pub const ALL: [Self; [$(stringify!($variant)),+].len()] = [$(Self::$variant),+];
+
+            /// The wire value: a dead-letter header value and metric label.
+            #[must_use]
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $( Self::$variant => $text, )+
+                }
+            }
+
+            /// Position in `ALL`. The enum is fieldless with default discriminants, which are
+            /// assigned in declaration order, the order of `ALL`.
+            #[must_use]
+            pub const fn index(self) -> usize {
+                self as usize
+            }
+        }
+    };
 }
 
-impl DeadLetterKind {
-    /// Every kind, in metric order.
-    pub const ALL: [Self; 7] = [
-        Self::Unsupported,
-        Self::UnsupportedVersion,
-        Self::Malformed,
-        Self::Oversized,
-        Self::Poison,
-        Self::InternalError,
-        Self::Unpublishable,
-    ];
-
-    /// The header and metric label value.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Unsupported => "unsupported",
-            Self::UnsupportedVersion => "unsupported_version",
-            Self::Malformed => "malformed",
-            Self::Oversized => "oversized",
-            Self::Poison => "poison",
-            Self::InternalError => "internal_error",
-            Self::Unpublishable => "unpublishable",
-        }
-    }
-
-    /// Position in [`DeadLetterKind::ALL`].
-    #[must_use]
-    pub const fn index(self) -> usize {
-        match self {
-            Self::Unsupported => 0,
-            Self::UnsupportedVersion => 1,
-            Self::Malformed => 2,
-            Self::Oversized => 3,
-            Self::Poison => 4,
-            Self::InternalError => 5,
-            Self::Unpublishable => 6,
-        }
+wire_enum! {
+    /// Why a record was dead-lettered, as the value of `x-sentinel-dead-letter-kind`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+    #[non_exhaustive]
+    pub enum DeadLetterKind {
+        /// No normaliser for the source type or record kind. Replayable once one exists.
+        Unsupported => "unsupported",
+        /// `x-udm-version` absent or not the current version. Replayable once a reader exists.
+        UnsupportedVersion => "unsupported_version",
+        /// Envelope, data, field, UTF-8, content type or routing key wrong. Inspect.
+        Malformed => "malformed",
+        /// Over `max_record_bytes`; never parsed.
+        Oversized => "oversized",
+        /// A suspect record (its last delivery) failed in isolation. Inspect.
+        Poison => "poison",
+        /// A caught panic while processing this record. Replayable after a fix.
+        InternalError => "internal_error",
+        /// The last resort: the sink could never publish this record's dead letter with its full
+        /// reason, so it went out with fixed, minimal headers naming only the original kind.
+        /// Inspect.
+        Unpublishable => "unpublishable",
     }
 }
 
@@ -90,29 +89,18 @@ impl fmt::Display for DeadLetterKind {
     }
 }
 
-/// The pipeline stage that rejected a record, as the value of `x-sentinel-stage`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum Stage {
-    /// Header and size checks before any parse ([`crate::classify`]).
-    Classify,
-    /// The normaliser.
-    Normalise,
-    /// The per-event function as a whole (a caught panic).
-    Worker,
-}
-
-impl Stage {
-    /// Every stage, in pipeline order. `sentinel_bus::DEAD_LETTER_STAGES` lists the same values.
-    pub const ALL: [Self; 3] = [Self::Classify, Self::Normalise, Self::Worker];
-
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Classify => "classify",
-            Self::Normalise => "normalise",
-            Self::Worker => "worker",
-        }
+wire_enum! {
+    /// The pipeline stage that rejected a record, as the value of `x-sentinel-stage`.
+    /// `sentinel_bus::DEAD_LETTER_STAGES` lists the same values.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    #[non_exhaustive]
+    pub enum Stage {
+        /// Header and size checks before any parse ([`crate::classify`]).
+        Classify => "classify",
+        /// The normaliser.
+        Normalise => "normalise",
+        /// The per-event function as a whole (a caught panic).
+        Worker => "worker",
     }
 }
 
@@ -256,22 +244,19 @@ impl DeadLetter {
 mod tests {
     use super::*;
 
-    /// `Stage::ALL` lists every variant once, in order: the match has no wildcard, so a new
-    /// variant fails to compile here until it is placed in `ALL`.
+    /// `ALL`, `as_str` and `index` come from one `wire_enum!` list, so a stage cannot be left out
+    /// of `ALL`. This test pins the order and the wire names, which
+    /// `sentinel_bus::DEAD_LETTER_STAGES` mirrors.
     #[test]
-    fn stage_all_is_every_stage_in_order() {
-        let position = |stage: Stage| match stage {
-            Stage::Classify => 0,
-            Stage::Normalise => 1,
-            Stage::Worker => 2,
-        };
+    fn stages_are_indexed_in_order() {
         for (i, stage) in Stage::ALL.iter().enumerate() {
-            assert_eq!(position(*stage), i);
+            assert_eq!(stage.index(), i);
         }
         let names: Vec<&str> = Stage::ALL.iter().map(|s| s.as_str()).collect();
         assert_eq!(names, ["classify", "normalise", "worker"]);
     }
 
+    /// As for stages: this pins the order and the wire names of the one `wire_enum!` list.
     #[test]
     fn kinds_are_indexed_in_order() {
         for (i, kind) in DeadLetterKind::ALL.iter().enumerate() {
