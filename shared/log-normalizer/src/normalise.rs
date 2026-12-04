@@ -326,53 +326,91 @@ fn valid_key(key: &str) -> bool {
         })
 }
 
-/// Words that mark a secret anywhere in a key (split on `.` and `_`).
-const SECRET_WORDS: &[&str] = &[
+/// Stems that mark a secret, matched as substrings of the key with `.` and `_` removed, so
+/// `accesstoken`, `pass_word`, `api_key` and `session_id` all match.
+const SECRET_STEMS: &[&str] = &[
     "password",
     "passwd",
     "passphrase",
     "secret",
     "token",
     "apikey",
-    "authorization",
-    "cookie",
-    "credential",
-    "credentials",
     "privatekey",
-    "seed",
+    "accesskey",
+    "signingkey",
+    "sessionid",
+    "credential",
+    "cookie",
     "bearer",
+    "authorization",
 ];
-/// Word pairs that mark a secret (`api_key`, `private_key`, `session_id`, `access_key`).
-const SECRET_PAIRS: &[(&str, &str)] = &[
-    ("api", "key"),
-    ("private", "key"),
-    ("access", "key"),
-    ("session", "id"),
-    ("signing", "key"),
+/// Short stems, matched as substrings of one `_`/`.` word only: across words they would match by
+/// accident (`ids_needed` holds `dsn`, `group_assignments` holds `pass`).
+const SHORT_SECRET_STEMS: &[&str] = &["pass", "pwd", "auth", "jwt", "dsn"];
+/// Words that hold a short stem but name no secret. Over-redaction is the safe failure, so this
+/// list stays short: a key wrongly redacted can be renamed, a secret logged cannot be unlogged.
+const NOT_SECRET_WORDS: &[&str] = &[
+    "author",
+    "authors",
+    "authored",
+    "authority",
+    "passed",
+    "passes",
+    "passing",
+    "compass",
 ];
-/// Whole key segments that name event content, which logs never carry (rules/security.md).
-const CONTENT_SEGMENTS: &[&str] = &[
-    "command_line",
-    "cmdline",
+/// Words that name event content, which logs never carry (rules/security.md).
+const CONTENT_WORDS: &[&str] = &[
     "raw",
-    "raw_data",
     "payload",
-    "data",
     "body",
-    "record",
     "content",
-    "user_agent",
     "query",
-    "event_data",
-    "data_base64",
+    "cmd",
+    "cmdline",
+    "commandline",
+    "command",
+    "original",
+    "prompt",
+    "url",
+];
+/// Whole `.` segments that name event content but whose words alone are too common.
+const CONTENT_SEGMENTS: &[&str] = &["data", "record", "user_agent", "event_data", "data_base64"];
+/// Words that name label material: ground truth, the simulator seed, verdicts and indicators
+/// (rules/security.md, "Labels are secrets too").
+const LABEL_WORDS: &[&str] = &[
+    "seed",
+    "scenario",
+    "scenarios",
+    "ground",
+    "truth",
+    "label",
+    "labels",
+    "expected",
+    "verdict",
+    "verdicts",
+    "malicious",
+    "planted",
+    "indicator",
+    "indicators",
 ];
 
-fn redact_key(key: &str) -> bool {
-    let words: Vec<&str> = key.split(['.', '_']).collect();
-    words.iter().any(|w| SECRET_WORDS.contains(w))
+/// Whether the value under `key` is withheld whatever it is. `value` only matters for a token
+/// count: `input_tokens: 512` (LLM usage) stays, `input_tokens: "…"` does not.
+fn redact_key(key: &str, value: &Value) -> bool {
+    let counted = matches!(value, Value::Number(_) | Value::Bool(_));
+    let words: Vec<&str> = key
+        .split(['.', '_'])
+        .filter(|w| !(counted && *w == "tokens"))
+        .collect();
+    let joined = words.concat();
+    SECRET_STEMS.iter().any(|stem| joined.contains(stem))
+        || words.iter().any(|w| {
+            !NOT_SECRET_WORDS.contains(w) && SHORT_SECRET_STEMS.iter().any(|s| w.contains(s))
+        })
         || words
-            .windows(2)
-            .any(|w| SECRET_PAIRS.iter().any(|(a, b)| w == [*a, *b]))
+            .iter()
+            .any(|w| CONTENT_WORDS.contains(w) || LABEL_WORDS.contains(w))
         || key.split('.').any(|seg| CONTENT_SEGMENTS.contains(&seg))
 }
 
@@ -403,7 +441,7 @@ fn clean_attributes(input: Map<String, Value>, flags: &mut Flags) -> BTreeMap<St
             flags.dropped += 1;
             continue;
         }
-        let value = if redact_key(&key) {
+        let value = if redact_key(&key, &value) {
             flags.redacted = true;
             Value::from(REDACTED)
         } else {
@@ -457,18 +495,60 @@ mod tests {
     }
 
     #[test]
-    fn secret_and_content_keys_are_redacted() {
+    fn secret_content_and_label_keys_are_redacted() {
+        let text = Value::from("x");
         for key in [
+            // Secrets (review M4: stems, not only whole words).
             "password",
             "db.password",
             "api_key",
+            "x_api_key",
             "auth_token",
             "session_id",
+            "accesstoken",
+            "authtoken",
+            "refreshtoken",
+            "sessionid",
+            "pass_word",
+            "pwd",
+            "db_pass",
+            "dbpass",
+            "auth",
+            "oauth_state",
+            "jwt",
+            "pg_dsn",
+            "private_key",
+            "client_secret",
+            "set_cookie",
+            "proxy_authorization",
+            "input_tokens", // a string under a token key is redacted; a count is not (below)
+            // Event content (review M6: per word).
             "command_line",
             "http.user_agent",
+            "raw_event",
+            "event.original",
+            "request_body",
+            "cmd",
+            "commandline",
+            "prompt",
+            "url",
+            "server.url",
+            "payload_size",
+            "query",
+            "content_type",
+            // Labels (review M6).
             "seed",
+            "simulator.seed",
+            "ground_truth",
+            "label",
+            "labels",
+            "indicator",
+            "scenario_id",
+            "expected_verdict",
+            "malicious",
+            "planted_at",
         ] {
-            assert!(redact_key(key), "{key}");
+            assert!(redact_key(key, &text), "{key} kept");
         }
         for key in [
             "incident_id",
@@ -476,9 +556,35 @@ mod tests {
             "reason",
             "dead_lettered",
             "trace_id",
+            "epoch_id",
+            "records",
+            "severity_id",
+            "record_count",
+            "author",
+            "authored_by",
+            "checks_passed",
+            "ids_needed",
+            "group_assignments",
+            "use_edge",
+            "unexpected_eof",
+            "curl_exit",
+            "exception.type",
+            "input.bytes",
+            "code.filepath",
+            "code.lineno",
+            "thread.name",
+            "server.address",
+            "server.port",
+            "reject_code",
+            "violation_codes",
         ] {
-            assert!(!redact_key(key), "{key}");
+            assert!(!redact_key(key, &text), "{key} redacted");
         }
+        // Token counts (LLM usage) stay: a number under `tokens` cannot be a token.
+        for key in ["input_tokens", "max_tokens"] {
+            assert!(!redact_key(key, &Value::from(512)), "{key} redacted");
+        }
+        assert!(redact_key("access_tokens", &text));
     }
 
     #[test]

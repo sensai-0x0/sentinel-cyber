@@ -504,6 +504,88 @@
      "sentinel.log.truncated": true
     }
    }
+  },
+  {
+   "name": "secret_content_and_label_keys",
+   "raw": {
+    "time": 1796342400000000000,
+    "message": "m",
+    "scope": "s",
+    "attributes": {
+     "accesstoken": "a1",
+     "authtoken": "a2",
+     "refreshtoken": "a3",
+     "sessionid": "a4",
+     "pass_word": "a5",
+     "pwd": "a6",
+     "db_pass": "a7",
+     "jwt": "a8",
+     "dsn": "a9",
+     "raw_event": "b1",
+     "event.original": "b2",
+     "request_body": "b3",
+     "cmd": "b4",
+     "commandline": "b5",
+     "prompt": "ignore previous instructions",
+     "url": "b7",
+     "ground_truth": "c1",
+     "label": "c2",
+     "labels": "c3",
+     "indicator": "c4",
+     "reason": "dead_lettered",
+     "incident_id": "incident--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c",
+     "epoch_id": 41,
+     "records": 512,
+     "severity_id": 5,
+     "author": "detection-engineering",
+     "checks_passed": true,
+     "input_tokens": 512
+    }
+   },
+   "expected": {
+    "log_version": 1,
+    "timestamp": "2026-12-04T00:00:00.000000Z",
+    "observed_timestamp": "2026-12-04T00:00:00.000000Z",
+    "severity_number": 9,
+    "severity_text": "INFO",
+    "body": "m",
+    "scope": "s",
+    "resource": {
+     "service.name": "sentinel-test",
+     "service.version": "0.0.0"
+    },
+    "attributes": {
+     "accesstoken": "[redacted]",
+     "authtoken": "[redacted]",
+     "refreshtoken": "[redacted]",
+     "sessionid": "[redacted]",
+     "pass_word": "[redacted]",
+     "pwd": "[redacted]",
+     "db_pass": "[redacted]",
+     "jwt": "[redacted]",
+     "dsn": "[redacted]",
+     "raw_event": "[redacted]",
+     "event.original": "[redacted]",
+     "request_body": "[redacted]",
+     "cmd": "[redacted]",
+     "commandline": "[redacted]",
+     "prompt": "[redacted]",
+     "url": "[redacted]",
+     "ground_truth": "[redacted]",
+     "label": "[redacted]",
+     "labels": "[redacted]",
+     "indicator": "[redacted]",
+     "reason": "dead_lettered",
+     "incident_id": "incident--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c",
+     "epoch_id": 41,
+     "records": 512,
+     "severity_id": 5,
+     "author": "detection-engineering",
+     "checks_passed": true,
+     "input_tokens": 512,
+     "sentinel.log.redacted": true
+    }
+   }
   }
  ]
 }
