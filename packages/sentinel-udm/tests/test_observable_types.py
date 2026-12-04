@@ -273,6 +273,11 @@ def test_observable_type_follows_the_table() -> None:
 def _committed_events() -> Iterator[tuple[str, dict[str, Any]]]:
     for path in sorted(EXAMPLES_DIR.glob("event-*.json")):
         yield path.name, json.loads(path.read_text(encoding="utf-8"))
+    for name, key in (("incident-bundle.json", None), ("incident-message.json", "data")):
+        doc = json.loads((EXAMPLES_DIR / name).read_text(encoding="utf-8"))
+        embedded = doc[key]["events"] if key else doc["events"]
+        for n, event in enumerate(embedded):
+            yield f"{name}:events/{n}", event
     for path in sorted(SCENARIOS_DIR.glob("*/events.ndjson")):
         for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             if line.strip():

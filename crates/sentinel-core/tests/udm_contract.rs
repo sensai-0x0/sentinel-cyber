@@ -685,7 +685,7 @@ fn observable_type_table_drift_on_either_side_is_caught() {
     }
     // The Rust table edited alone.
     let from_file = observable_table_from_json(&file);
-    let edits: [(&str, TableEdit); 4] = [
+    let edits: [(&str, TableEdit); 5] = [
         ("a type_id", |t| {
             t.get_mut("cloud_resource").unwrap().0 = 99;
         }),
@@ -697,6 +697,12 @@ fn observable_type_table_drift_on_either_side_is_caught() {
         }),
         ("a row", |t| {
             t.remove("cloud_resource");
+        }),
+        ("a new row", |t| {
+            t.insert(
+                "email_address".to_owned(),
+                (5, "Email Address".to_owned(), Vec::new()),
+            );
         }),
     ];
     for (what, edit) in edits {
@@ -722,6 +728,23 @@ fn every_committed_observable_derives_its_entity_type() {
             (origin, v)
         })
         .collect();
+    // Events embedded in the bundle and the incident message.
+    for (name, pointer) in [
+        ("incident-bundle.json", "/events"),
+        ("incident-message.json", "/data/events"),
+    ] {
+        let (v, origin) = example(name);
+        for (n, ev) in v
+            .pointer(pointer)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+        {
+            events.push((format!("{origin}{pointer}/{n}"), ev.clone()));
+        }
+    }
     let root = repo().join("siem/incoming/synthetic/scenarios");
     for entry in fs::read_dir(&root).unwrap() {
         let path = entry.unwrap().path().join("events.ndjson");
@@ -737,7 +760,7 @@ fn every_committed_observable_derives_its_entity_type() {
             let name = o["name"].as_str().unwrap();
             let type_id = o["type_id"].as_i64().unwrap();
             let derived = entity_type_of_observable(name, type_id).unwrap_or_else(|| {
-                panic!("{origin}: observable {name} (type {type_id}) derives no entity type")
+                panic!("{origin}: an observable (type {type_id}) derives no entity type")
             });
             let (row_type, caption) = derived.observable_type().unwrap();
             assert_eq!(row_type, type_id, "{origin}: {name}");

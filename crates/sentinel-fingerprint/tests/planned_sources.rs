@@ -42,13 +42,23 @@ fn dns_names_with_a_long_label_hit() {
         hits("event-dns.json", &[("/query/hostname", json!(tunnel))]),
         [T]
     );
-    // Activity Query (1) too, not only Response (2).
+    // Activity Query (1) and Response (2) too, not only Traffic (6).
     assert_eq!(
         hits(
             "event-dns.json",
             &[
                 ("/query/hostname", json!(tunnel)),
                 ("/activity_id", json!(1))
+            ]
+        ),
+        [T]
+    );
+    assert_eq!(
+        hits(
+            "event-dns.json",
+            &[
+                ("/query/hostname", json!(tunnel)),
+                ("/activity_id", json!(2))
             ]
         ),
         [T]

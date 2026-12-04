@@ -254,8 +254,9 @@ equality comparison in `pattern` when the indicator is used for atomic matching.
 Which entity type an observable names comes from
 `schemas/udm/v2/entity-observable-types.json` (ADR 0012), mirrored by `OBSERVABLE_TYPES` in
 `crates/sentinel-core/src/udm/entity.rs` and `sentinel_udm.OBSERVABLE_TYPES`; both mirrors' tests
-compare their table with the file. OCSF has no domain-specific observable type, so some `type_id`s
-are shared, and there the observable `name` decides:
+compare their table with the file. OCSF has no domain-specific observable type, and service and cloud
+resource both map to Resource UID, so some `type_id`s are shared, and there the observable `name`
+decides:
 
 | Entity type | Observable `type_id` | `name` (only where the `type_id` is shared) |
 |---|---|---|
@@ -277,13 +278,17 @@ gives none. The table is descriptive: nothing yet enforces it on `Entity.observa
 Resolution today: an observable resolves to an entity when its `type_id` equals the entity's
 `observable_type_id` and its `value` equals the entity's `key`. Plan 0006 step C2b narrows this to
 the derived entity type as well, so a shared `type_id` cannot resolve a domain observable to a host
-entity; until C2b lands, no producer emits a `domain`, `url` or `cloud_resource` entity (plan 0006,
-Rollout).
+entity; until C2b lands, no normaliser emits a `domain`, `url` or `cloud_resource` observable
+(plan 0006, Rollout; steps C8, C11, C14 and C15 need C2b).
 
 Entity keys, as the reference generator and the mappings define them: a host is the lower-cased
 host name the source vouches for (never a NetBIOS workstation name); a user is
 `<domain lower>\<name lower>` or the lower-cased UPN; a process is
-`<host fqdn lower>|<process GUID lower, no braces>`; an IP is the address as parsed.
+`<host fqdn lower>|<process GUID lower, no braces>`; an IP is the address as parsed; a domain is the lower-cased
+query or URL host; a URL is the URL lower-cased by `normalise_key` (the source text stays in
+`url_string` or `file.uri`); a cloud resource is the lower-cased resource ID, lower-cased by the
+mapping, not by `normalise_key` (ADR 0012 §2). An observable's `value` is `normalise_key(type, key)`,
+which is the entity key; an empty key gives no observable.
 
 ### 4.9 The incident bundle
 

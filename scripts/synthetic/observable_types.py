@@ -31,6 +31,8 @@ def observable_kind(name: str, type_id: int) -> str | None:
     The entity types with that type_id; if exactly one, it (the name is not read); if several,
     the one whose `names` contain `name`; otherwise None.
     """
+    if isinstance(type_id, bool):  # True == 1 in Python; Rust's i64 cannot hold a bool
+        return None
     kinds = [kind for kind, (tid, _) in OBSERVABLE.items() if tid == type_id]
     if len(kinds) == 1:
         return kinds[0]
