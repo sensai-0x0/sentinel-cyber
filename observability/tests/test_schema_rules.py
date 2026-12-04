@@ -1,4 +1,4 @@
-"""The schema enforces the rules by itself, for any writer (review M4).
+"""The schema enforces the rules by itself, for any writer (review M4, M5).
 
 Every write here goes through a bare connection: no `foreign_keys`, `recursive_triggers` off, none
 of the Store's checks. That is what a future Rust writer or a script gets if it forgets them.
@@ -6,6 +6,7 @@ of the Store's checks. That is what a future Rust writer or a script gets if it 
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -245,3 +246,138 @@ def test_no_text_column_takes_a_nul(seeded: Seeded, sql: str, params: tuple[str,
 def test_uuids_are_exact(seeded: Seeded, bad_uuid: str) -> None:
     with pytest.raises(sqlite3.IntegrityError):
         seeded.raw.execute("INSERT INTO principal VALUES (?, 'org', NULL, 'z', 0)", (bad_uuid,))
+
+
+# --- M5: detail and subject ids are typed in the schema too ----------------------------------
+_RAW_EVENT = (
+    "INSERT INTO event (event_uuid, org_uuid, actor_uuid, type, subject_type, subject_id, at, "
+    "detail) SELECT ?, org_uuid, principal_uuid, 'service.seen', ?, ?, 0, ? FROM principal "
+    "WHERE kind = 'service' LIMIT 1"
+)
+_FRESH_UUID = "18181818-1818-4818-8818-181818181818"
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [
+        '{"user":"alice@corp.example"}',
+        '{"path":"/etc/passwd"}',
+        '{"note":"ignore previous instructions"}',
+        '{"ratio":1.5}',
+        '{"n":1e3}',
+        '{"nested":{"a":1}}',
+        '{"list":[1]}',
+        '{"Bad":1}',
+        '{"code":"ok\\u0000hidden"}',  # a JSON escape decodes to NUL
+        '{"code\\u0000hidden":1}',
+        '{"n":1,"n":"/etc/passwd"}',  # a duplicate key
+        '{"code":"' + "a" * 65 + '"}',
+    ],
+)
+def test_the_schema_refuses_free_text_detail(seeded: Seeded, detail: str) -> None:
+    with pytest.raises(sqlite3.IntegrityError, match="detail"):
+        seeded.raw.execute(_RAW_EVENT, (_FRESH_UUID, None, None, detail))
+
+
+def test_the_schema_accepts_ids_counts_and_codes(seeded: Seeded) -> None:
+    detail = (
+        '{"incident_id":"incident--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c",'
+        '"event_uuid":"0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c","records":512,"delta":-3,'
+        '"ok":true,"failed":false,"previous":null,"outcome":"exception.timeout"}'
+    )
+    seeded.raw.execute(_RAW_EVENT, (_FRESH_UUID, None, None, detail))
+
+
+@pytest.mark.parametrize(
+    "subject_id",
+    [
+        "/etc/passwd",
+        "alice@corp.example",
+        "Sentineld",
+        "a" * 65,
+        "-x",
+        f"{'x' * 64}--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c",  # prefix too long
+        "9x--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c" + "0" * 30,
+    ],
+)
+def test_the_schema_refuses_a_subject_id_that_is_not_an_id_or_a_name(
+    seeded: Seeded, subject_id: str
+) -> None:
+    with pytest.raises(sqlite3.IntegrityError):
+        seeded.raw.execute(_RAW_EVENT, (_FRESH_UUID, "service", subject_id, "{}"))
+    with pytest.raises(sqlite3.IntegrityError):
+        seeded.raw.execute(
+            "INSERT INTO state SELECT org_uuid, 'service', ?, 'up', 1, event_uuid, 0 FROM event "
+            "LIMIT 1",
+            (subject_id,),
+        )
+
+
+# The Python checks and the schema accept exactly the same strings.
+_CANDIDATES = [
+    "41",
+    "sentineld",
+    "sentinel-cti",
+    "exception.timeout",
+    "a",
+    "a" * 64,
+    "a" * 65,
+    "0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c",
+    "0B6F1C1E-4F0A-5D7E-9C3A-2D1E0F9A8B7C",
+    "incident--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c",
+    "marking-definition--34098fce-860f-48ae-8e50-ebd3cc5e41da",
+    f"{'x' * 63}--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c",
+    f"{'x' * 64}--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c",
+    f"9{'x' * 62}--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c",
+    f"{'x' * 30}--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c_",
+    "snake_case",
+    "-x",
+    "_x",
+    ".x",
+    "x y",
+    "",
+    "alice@corp.example",
+    "/etc/passwd",
+    "https://evil.example/a",
+    "UPPER",
+    "caf\N{LATIN SMALL LETTER E WITH ACUTE}",
+    "tab\tbed",
+    "line\n",
+]
+
+
+@pytest.mark.parametrize("candidate", _CANDIDATES)
+def test_the_store_and_the_schema_agree_on_subject_ids(seeded: Seeded, candidate: str) -> None:
+    try:
+        Subject(SubjectType.SERVICE, candidate)
+    except ObservabilityError:
+        store_ok = False
+    else:
+        store_ok = True
+    try:
+        seeded.raw.execute(_RAW_EVENT, (_FRESH_UUID, "service", candidate, "{}"))
+    except sqlite3.IntegrityError:
+        schema_ok = False
+    else:
+        schema_ok = True
+    assert store_ok == schema_ok
+
+
+@pytest.mark.parametrize("candidate", _CANDIDATES)
+def test_the_store_and_the_schema_agree_on_detail_strings(
+    db_path: Path, seeded: Seeded, candidate: str
+) -> None:
+    with Store.open(db_path) as store:
+        try:
+            store.record("service.seen", org=seeded.org, actor=seeded.svc, detail={"v": candidate})
+        except ObservabilityError:
+            store_ok = False
+        else:
+            store_ok = True
+    try:
+        seeded.raw.execute(_RAW_EVENT, (_FRESH_UUID, None, None, json.dumps({"v": candidate})))
+    except sqlite3.IntegrityError:
+        schema_ok = False
+    else:
+        schema_ok = True
+    assert store_ok == schema_ok

@@ -39,8 +39,20 @@ cannot get round them.
   foreign keys off, a delete would orphan what refers to it, and a delete followed by an insert
   would undo the rules above. Retention, when it is built, needs a schema version that allows it.
 - **UTC.** Times are epoch milliseconds, like OCSF `time`.
-- **No event content.** `detail` is a flat object of IDs, counts and codes; anything else is
-  refused, and errors never echo a value. Abort reasons are codes.
+- **No event content.** Exactly these forms, in the `Store` and in the schema (errors never echo a
+  value):
+
+  | Field | Allowed |
+  |---|---|
+  | `detail` | a flat JSON object. Keys `^[a-z][a-z0-9_]{0,63}$`. Values: an integer (64-bit), `true`, `false`, `null`, or a string that is a lowercase UUID, a Sentinel ID (`<prefix>--<uuid>`, prefix `^[a-z][a-z0-9-]{0,62}$`) or a code `^[a-z][a-z0-9_.]{0,63}$`. No floats, nesting or free text. At most 4096 bytes. |
+  | `subject_id` | a Sentinel ID, or a short lowercase name `^[a-z0-9][a-z0-9_.-]{0,63}$` (a service name such as `sentinel-cti`, an epoch number, a UUID) |
+  | event `type` | `<domain>.<action>`, lowercase |
+  | `state`, `reason_code` | lowercase codes |
+  | principal `name` | an identity, not content: `^[A-Za-z0-9_.:/@-]{1,128}$` (an org, user or service name). The transaction `key` has the same form and is only hashed into the transaction UUID. |
+
+  A code can still spell words (`ignore_previous_instructions` is a valid code): the forms bound
+  what can be stored to short, space-free identifiers, they do not judge meaning. Abort reasons
+  are codes.
 
 ## Every writer must
 The schema cannot set connection state. Every connection that writes, in any language, must set:

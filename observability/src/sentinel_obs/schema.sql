@@ -108,11 +108,18 @@ CREATE TABLE event (
     subject_type TEXT    CHECK (subject_type IS NULL OR (instr(subject_type, char(0)) = 0
                      AND subject_type IN ('incident', 'epoch', 'checkpoint', 'message',
                          'publish', 'analysis', 'dataset', 'service'))),
-    subject_id   TEXT    CHECK (subject_id IS NULL OR (length(subject_id) BETWEEN 1 AND 128
-                     AND instr(subject_id, char(0)) = 0
-                     AND NOT subject_id GLOB '*[^A-Za-z0-9_.:/@-]*')),
+    -- A Sentinel ID or a short lowercase name; never content (a path, a URL, a user).
+    subject_id   TEXT    CHECK (subject_id IS NULL OR (instr(subject_id, char(0)) = 0 AND (
+                     -- a short lowercase name: a service name, an epoch number, a UUID
+                     (length(subject_id) BETWEEN 1 AND 64 AND subject_id GLOB '[a-z0-9]*'
+                         AND NOT subject_id GLOB '*[^a-z0-9_.-]*')
+                     -- or a Sentinel ID, <prefix>--<uuid>, the prefix up to 63 characters
+                     OR (length(subject_id) BETWEEN 39 AND 101 AND subject_id GLOB '[a-z]*'
+                         AND NOT substr(subject_id, 1, length(subject_id) - 38) GLOB '*[^a-z0-9-]*'
+                         AND substr(subject_id, -38) GLOB
+                         '--[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]')))),
     at           INTEGER NOT NULL CHECK (at >= 0),
-    -- IDs, counts and codes only (a flat JSON object). Never event content.
+    -- IDs, counts and codes only (a flat JSON object; members checked by `event_insert`).
     detail       TEXT    NOT NULL DEFAULT '{}'
                      CHECK (instr(detail, char(0)) = 0 AND json_valid(detail)
                      AND json_type(detail) = 'object' AND length(detail) <= 4096),
@@ -132,9 +139,15 @@ CREATE TABLE state (
     subject_type    TEXT    NOT NULL CHECK (instr(subject_type, char(0)) = 0
                         AND subject_type IN ('incident', 'epoch', 'checkpoint', 'message',
                             'publish', 'analysis', 'dataset', 'service')),
-    subject_id      TEXT    NOT NULL CHECK (length(subject_id) BETWEEN 1 AND 128
-                        AND instr(subject_id, char(0)) = 0
-                        AND NOT subject_id GLOB '*[^A-Za-z0-9_.:/@-]*'),
+    subject_id      TEXT    NOT NULL CHECK (instr(subject_id, char(0)) = 0 AND (
+                        -- a short lowercase name: a service name, an epoch number, a UUID
+                        (length(subject_id) BETWEEN 1 AND 64 AND subject_id GLOB '[a-z0-9]*'
+                            AND NOT subject_id GLOB '*[^a-z0-9_.-]*')
+                        -- or a Sentinel ID, <prefix>--<uuid>, the prefix up to 63 characters
+                        OR (length(subject_id) BETWEEN 39 AND 101 AND subject_id GLOB '[a-z]*'
+                            AND NOT substr(subject_id, 1, length(subject_id) - 38) GLOB '*[^a-z0-9-]*'
+                            AND substr(subject_id, -38) GLOB
+                            '--[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'))),
     -- The element's current state, a lowercase code such as `provisional`, `published`.
     state           TEXT    NOT NULL CHECK (length(state) BETWEEN 1 AND 32
                         AND instr(state, char(0)) = 0 AND NOT state GLOB '*[^a-z0-9_]*'),
@@ -207,6 +220,27 @@ BEGIN SELECT RAISE(ABORT, 'transaction is never deleted'); END;
 CREATE TRIGGER event_insert BEFORE INSERT ON event
 BEGIN
     SELECT RAISE(IGNORE) WHERE EXISTS (SELECT 1 FROM event WHERE event_uuid = NEW.event_uuid);
+    -- detail: keys are lowercase codes; values are integers, booleans, null, or strings that are
+    -- a lowercase code, a UUID or a Sentinel ID. (CHECK cannot read JSON members; the CASE keeps
+    -- json_each off text the CHECK on `detail` will refuse anyway.)
+    SELECT RAISE(ABORT, 'detail must hold only ids, counts and codes')
+    WHERE CASE WHEN instr(NEW.detail, char(0)) = 0 AND json_valid(NEW.detail)
+            AND json_type(NEW.detail) = 'object'
+        THEN EXISTS (SELECT 1 FROM json_each(NEW.detail) AS member WHERE NOT (
+            instr(member.key, char(0)) = 0 AND length(member.key) BETWEEN 1 AND 64
+            AND member.key GLOB '[a-z]*' AND NOT member.key GLOB '*[^a-z0-9_]*'
+            AND (member.type IN ('integer', 'true', 'false', 'null')
+                OR (member.type = 'text' AND instr(member.value, char(0)) = 0 AND (
+                    (length(member.value) BETWEEN 1 AND 64 AND member.value GLOB '[a-z]*'
+                        AND NOT member.value GLOB '*[^a-z0-9_.]*')
+                    OR (length(member.value) = 36 AND member.value GLOB
+                        '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]')
+                    OR (length(member.value) BETWEEN 39 AND 101 AND member.value GLOB '[a-z]*'
+                        AND NOT substr(member.value, 1, length(member.value) - 38)
+                            GLOB '*[^a-z0-9-]*'
+                        AND substr(member.value, -38) GLOB
+                        '--[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'))))))
+        ELSE 0 END;
     SELECT RAISE(ABORT, 'event crosses organisations')
     WHERE (SELECT kind FROM principal WHERE principal_uuid = NEW.org_uuid) IS NOT 'org'
         OR (SELECT org_uuid FROM principal WHERE principal_uuid = NEW.actor_uuid)

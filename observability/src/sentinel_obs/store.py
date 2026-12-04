@@ -7,8 +7,12 @@ standard library only, four tables.
 Granularity: one row per transaction, per state change and per notable event, never one per
 pipeline record. The hot path batches; this store records what each batch did.
 
-Nothing here holds event content. Event `detail` takes IDs, counts and codes only, and is refused
-otherwise. Error messages never echo a value.
+Nothing here holds event content. Event `detail` is a flat object whose values are integers,
+booleans, null, or strings that are a UUID, a Sentinel ID (`<prefix>--<uuid>`) or a short lowercase
+code; anything else is refused. A subject id is a Sentinel ID or a short lowercase name (a service
+name, an epoch number). Principal names and transaction keys are identities, not content: short
+tokens without spaces. The schema enforces the same forms for any writer. Error messages never echo
+a value.
 """
 
 from __future__ import annotations
@@ -37,19 +41,29 @@ _UNMIGRATED_VERSIONS = frozenset({1})
 # every principal, transaction and event.
 NAMESPACE = uuid.UUID("01504bfc-1fd4-4569-8b8a-332f46dfc87e")
 
-_TOKEN = re.compile(r"[A-Za-z0-9_.:/@-]{1,128}")
+# An identity (an org, user or service name) or a transaction key: a short token, no spaces. Not
+# content: it names who acted or what work it was. Stored for principals; hashed for keys.
+_NAME = re.compile(r"[A-Za-z0-9_.:/@-]{1,128}")
+_UUID_PATTERN = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+# A Sentinel ID, `<prefix>--<uuid>` (`incident--...`, `marking-definition--...`).
+_SENTINEL_ID_PATTERN = rf"[a-z][a-z0-9-]{{0,62}}--{_UUID_PATTERN}"
+# A subject id: a Sentinel ID, or a short lowercase name (`sentinel-cti`, an epoch `41`, a UUID).
+_SUBJECT_ID = re.compile(rf"[a-z0-9][a-z0-9_.-]{{0,63}}|{_SENTINEL_ID_PATTERN}")
 _DETAIL_KEY = re.compile(r"[a-z][a-z0-9_]{0,63}")
+# A detail string: a UUID, a Sentinel ID, or an enum-like code (`exception.timeout`).
+_DETAIL_STRING = re.compile(rf"{_UUID_PATTERN}|{_SENTINEL_ID_PATTERN}|[a-z][a-z0-9_.]{{0,63}}")
+_INT64_MIN, _INT64_MAX = -(2**63), 2**63 - 1
 _EVENT_TYPE = re.compile(r"[a-z][a-z0-9_]*\.[a-z0-9_.]+")
 _STATE = re.compile(r"[a-z0-9_]{1,32}")
 _REASON = re.compile(r"[a-z0-9_.-]{1,64}")
 _TRACE = re.compile(r"[0-9a-f]{32}")
-_NAME_MAX = 128
 _DETAIL_MAX_BYTES = 4096
 _BUSY_TIMEOUT_MS = 5000
 _FILE_MODE = 0o600
 _DIR_MODE = 0o700
 
-Scalar = int | float | bool | str | None
+# A detail value. Strings must match `_DETAIL_STRING`; integers fit in 64 bits; no floats.
+Scalar = int | bool | str | None
 
 
 class ObservabilityError(ValueError):
@@ -89,13 +103,14 @@ class SubjectType(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class Subject:
-    """A tracked element: its type and its own identifier (an incident ID, an epoch number, ...)."""
+    """A tracked element: its type and its own identifier, a Sentinel ID (`incident--<uuid>`) or
+    a short lowercase name (`sentinel-cti`, an epoch number `41`, a UUID)."""
 
     type: SubjectType
     id: str
 
     def __post_init__(self) -> None:
-        _check(_TOKEN, self.id, "subject id")
+        _check(_SUBJECT_ID, self.id, "subject id")
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,15 +147,26 @@ def _check(pattern: re.Pattern[str], value: str, field: str) -> None:
         raise ObservabilityError(f"{field} is not in the allowed form")
 
 
+def _check_detail_value(key: str, value: object) -> None:
+    if value is None or isinstance(value, bool):
+        return
+    if isinstance(value, int):
+        if not _INT64_MIN <= value <= _INT64_MAX:
+            raise ObservabilityError(f"detail[{key}] is out of the 64-bit integer range")
+        return
+    if isinstance(value, str) and _DETAIL_STRING.fullmatch(value):
+        return
+    raise ObservabilityError(
+        f"detail[{key}] must be an integer, bool, null, UUID, Sentinel ID or lowercase code"
+    )
+
+
 def _detail_json(detail: Mapping[str, Scalar] | None) -> str:
-    """IDs, counts and codes only: flat, short, token-safe strings. Never event content."""
+    """IDs, counts and codes only (see the module docstring). Never event content."""
     detail = detail or {}
     for key, value in detail.items():
         _check(_DETAIL_KEY, key, "detail key")
-        if isinstance(value, str):
-            _check(_TOKEN, value, f"detail[{key}]")
-        elif value is not None and not isinstance(value, int | float | bool):
-            raise ObservabilityError(f"detail[{key}] must be a number, bool, token or null")
+        _check_detail_value(key, value)
     text = json.dumps(dict(sorted(detail.items())), separators=(",", ":"), allow_nan=False)
     if len(text.encode()) > _DETAIL_MAX_BYTES:
         raise ObservabilityError("detail is too large")
@@ -425,7 +451,7 @@ class Store:
     # --- principals: one UUID per org and per user or service ------------------------------
     def org(self, name: str) -> str:
         """The org's UUID, created on first use. The same name always gives the same UUID."""
-        _check(_TOKEN, name, "org name")
+        _check(_NAME, name, "org name")
         org_uuid = derive_uuid("principal", PrincipalKind.ORG, name)
         self._write(
             "INSERT INTO principal (principal_uuid, kind, org_uuid, name, created_at) "
@@ -438,7 +464,7 @@ class Store:
         """A user's (or service's) UUID inside an org, created on first use."""
         if kind is PrincipalKind.ORG:
             raise ObservabilityError("use org() for organisations")
-        _check(_TOKEN, name, "user name")
+        _check(_NAME, name, "user name")
         user_uuid = derive_uuid("principal", kind, org, name)
         self._write(
             "INSERT INTO principal (principal_uuid, kind, org_uuid, name, created_at) "
@@ -460,7 +486,7 @@ class Store:
     ) -> str:
         """Open a transaction. `key` names the work (e.g. the epoch number); the same org, kind
         and key always give the same transaction UUID, so a retried begin is a no-op."""
-        _check(_TOKEN, key, "transaction key")
+        _check(_NAME, key, "transaction key")
         if trace_id is not None:
             _check(_TRACE, trace_id, "trace id")
         txn_uuid = derive_uuid("txn", org, kind, key)

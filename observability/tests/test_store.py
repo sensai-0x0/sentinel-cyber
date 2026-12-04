@@ -178,6 +178,88 @@ def test_detail_refuses_content_without_echoing_it(
     assert "powershell" not in str(error.value) and "x" * 20 not in str(error.value)
 
 
+# M5: `detail` takes typed values only. A free token let usernames, paths, URLs and phrases in.
+@pytest.mark.parametrize(
+    "value",
+    [
+        "alice@corp.example",  # a username
+        "/etc/passwd",  # a path
+        "https://evil.example/a",  # a URL
+        "Ignore-Previous-Instructions",  # a phrase
+        "ignore-previous-instructions",
+        "C:/Windows/System32",
+        "1st",  # a code starts with a letter
+        "a" * 65,  # a code is at most 64 characters
+        "incident--0B6F1C1E-4F0A-5D7E-9C3A-2D1E0F9A8B7C",  # IDs are lowercase
+        1.5,  # no floats: counts are integers
+        float("inf"),
+        2**63,  # beyond a signed 64-bit integer
+        -(2**63) - 1,
+        b"bytes",
+    ],
+)
+def test_detail_holds_only_ids_counts_and_codes(
+    store: Store, org: str, svc: str, value: object
+) -> None:
+    with pytest.raises(ObservabilityError) as error:
+        store.record("message.received", org=org, actor=svc, detail={"field": value})  # type: ignore[dict-item]
+    assert str(value) not in str(error.value)
+
+
+def test_detail_round_trips_ids_counts_and_codes(store: Store, org: str, svc: str) -> None:
+    detail: dict[str, int | bool | str | None] = {
+        "incident_id": INCIDENT.id,
+        "marking": "marking-definition--34098fce-860f-48ae-8e50-ebd3cc5e41da",
+        "event_uuid": "0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c",
+        "records": 512,
+        "delta": -3,
+        "largest": 2**63 - 1,
+        "dead_lettered": 0,
+        "replayed": True,
+        "previous": None,
+        "outcome": "exception.brokerdownerror",
+    }
+    store.record("epoch.batch", org=org, actor=svc, detail=detail)
+    (row,) = store.events(org)
+    assert row.detail == detail
+
+
+@pytest.mark.parametrize(
+    "subject_id",
+    [
+        "alice@corp.example",
+        "/var/log/syslog",
+        "https://evil.example/a",
+        "Sentineld",
+        "-leading-hyphen",
+        "a" * 65,
+        f"{'x' * 64}--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c",  # a Sentinel ID prefix is <= 63
+    ],
+)
+def test_a_subject_id_is_an_id_or_a_name(subject_id: str) -> None:
+    with pytest.raises(ObservabilityError) as error:
+        Subject(SubjectType.SERVICE, subject_id)
+    assert subject_id not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "subject_id",
+    [
+        "41",  # an epoch number
+        "sentinel-cti",  # a service name
+        "0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c",
+        "incident--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c",
+        f"{'x' * 63}--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c",  # the longest Sentinel ID prefix
+    ],
+)
+def test_subject_ids_the_store_accepts_the_schema_accepts(
+    store: Store, org: str, svc: str, subject_id: str
+) -> None:
+    subject = Subject(SubjectType.SERVICE, subject_id)
+    store.transition("service.seen", org=org, actor=svc, subject=subject, state="up", version=1)
+    assert store.state_of(org, subject) is not None
+
+
 @pytest.mark.parametrize(
     ("sql", "params"),
     [
