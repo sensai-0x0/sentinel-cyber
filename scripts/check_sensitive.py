@@ -226,8 +226,10 @@ def candidates(mode: str, revs: list[str]) -> Iterator[tuple[str, Reader]]:
         seen: set[tuple[str, str]] = set()
         commits = git("rev-list", *(revs or ["--branches", "--tags", "--not", "--remotes"]))
         for commit in commits.decode().split():
+            # -m: diff a merge against each parent. Without it diff-tree prints nothing for a
+            # merge, so a file added while resolving one would never be scanned.
             raw = git(
-                "diff-tree", "-r", "-z", "--root", "--no-commit-id", "--diff-filter=d", commit
+                "diff-tree", "-m", "-r", "-z", "--root", "--no-commit-id", "--diff-filter=d", commit
             )
             fields = raw.decode().split("\0")
             for meta, path in zip(fields[0::2], fields[1::2], strict=False):

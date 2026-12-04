@@ -1,0 +1,82 @@
+# Server-side copy of the local gates. The git hooks only run on clones that enabled them; this runs
+# on every pull request and every push to develop and main, so branch protection can require it.
+name: verify
+
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop, main]
+
+# Read-only token: this workflow checks, it never writes to the repository.
+permissions:
+  contents: read
+
+# Only PR runs may be superseded: each push run scans only its own before..after range, so
+# cancelling one would leave that push's commits unchecked.
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    name: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      # Actions are pinned to full commit SHAs: a moved or hijacked tag cannot change what runs.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the sensitive-data check walks the commits being added
+          persist-credentials: false
+
+      # Commits this event adds. History is what a push publishes, so a secret committed and then
+      # deleted in a later commit is still caught. Event values go through env, never inline.
+      # The checker itself comes from the trusted side (the PR's base, or the branch before the
+      # push), so a change cannot weaken the check that judges it.
+      - name: Sensitive data in new commits
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [[ "$EVENT" == pull_request ]]; then
+            trusted="$PR_BASE"
+            range=("$PR_BASE..$PR_HEAD")
+          elif [[ "$BEFORE" =~ ^0+$ ]]; then
+            # A new or recreated branch: everything not already on another remote branch.
+            trusted=origin/main
+            mapfile -t others < <(git for-each-ref --format='%(refname)' refs/remotes/origin \
+              | grep -vx -e "refs/remotes/origin/$REF_NAME" -e refs/remotes/origin/HEAD)
+            range=("$AFTER" --not "${others[@]}")
+          else
+            trusted="$BEFORE"
+            range=("$BEFORE..$AFTER")
+          fi
+          git show "$trusted:scripts/check_sensitive.py" > "$RUNNER_TEMP/check_sensitive.py"
+          python3 -I "$RUNNER_TEMP/check_sensitive.py" --push "${range[@]}"
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          # Pinned version and the published checksum of its linux x86_64 build.
+          version: "0.13.12"
+          checksum: 0bc2e0afabc7791518b20545e54bc5dec8c401b4063ce4b5060133a73210f8ee
+          enable-cache: true
+
+      # rust-toolchain.toml pins the channel and components; install exactly that toolchain.
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: All gates
+        run: scripts/verify.sh

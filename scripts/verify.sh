@@ -21,8 +21,8 @@ run() {
 
 if [[ "$scope" == all || "$scope" == rust ]]; then
   run "cargo fmt"    cargo fmt --all --check
-  run "cargo clippy" cargo clippy --all-targets --quiet -- -D warnings
-  run "cargo test"   cargo test --quiet
+  run "cargo clippy" cargo clippy --locked --all-targets --quiet -- -D warnings
+  run "cargo test"   cargo test --locked --quiet
 fi
 
 if [[ "$scope" == all || "$scope" == python ]]; then

@@ -33,6 +33,16 @@ Template:
 
 ---
 
+### 0008 · 2026-12-04 06:17Z · The gates leave the laptop
+`ci/verify-workflow` @ `8c603d4` → [hourly record](progress/2026-12-04.md#s-0008-the-gates-leave-the-laptop)
+
+> Every guard in this repo ran only on machines that had opted in, and one of them was not even
+> executable. Security by honour system: robust right up until the first person who has not read
+> the honour system.
+
+**Intent.** Run `scripts/verify.sh` and the sensitive-data check on GitHub for every PR and every
+push to `develop` and `main`, so branch protection can require them and PR #5 is checked once.
+
 ### 0007 · 2026-12-04 04:22Z · Two lines of history meet, and every review closes
 `feat/logging` → `develop` @ `1c9eaf0` → [hourly record](progress/2026-12-04.md#s-0007-two-lines-of-history-meet-and-every-review-closes)
 
