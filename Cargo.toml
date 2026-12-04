@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "shared/log-normalizer"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,6 +12,7 @@ repository = "https://github.com/sensai-0x0/sentinel-cyber"
 [workspace.dependencies]
 sentinel-core = { path = "crates/sentinel-core" }
 sentinel-normalise = { path = "crates/sentinel-normalise" }
+sentinel-log = { path = "shared/log-normalizer" }
 # Shared by several members; one version each (rules/rust.md).
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
@@ -31,6 +32,10 @@ tokio = { version = "1.54.1", default-features = false }
 # Structured logging with IDs only, never event content (rules/rust.md). Moved here from
 # sentinel-ingest (plan 0007 §9).
 tracing = "0.1.44"
+# The subscriber framework for `tracing` (registry, per-target filters). Only the shared log
+# normaliser (shared/log-normalizer) installs it; library crates emit through `tracing` alone.
+# No `fmt` and no `env-filter`: the Sentinel layer writes the line, and no regex engine is pulled in.
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["std", "registry"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

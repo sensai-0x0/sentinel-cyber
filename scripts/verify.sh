@@ -26,21 +26,27 @@ if [[ "$scope" == all || "$scope" == rust ]]; then
 fi
 
 if [[ "$scope" == all || "$scope" == python ]]; then
-  # uv workspace at the root (members: sentinel-udm, sentinel-cti, sentinel-analysis, sentinel-obs).
+  # uv workspace at the root (members: sentinel-udm, sentinel-cti, sentinel-analysis, sentinel-obs,
+  # sentinel-log; sentinel-log is built from Rust by maturin during the sync).
   run "uv sync"      uv sync --quiet --all-packages --locked
   # Lint the workspace members only. simulator/ is a separate project (own pyproject.toml and ruff
   # config) imported ahead of its refactor; it joins these gates when it joins the workspace.
   members=(packages/sentinel-udm threat-intel/connector analysis/agents observability)
-  run "ruff check"   uv run --quiet ruff check "${members[@]}"
-  run "ruff format"  uv run --quiet ruff format --check "${members[@]}"
+  py_dirs=("${members[@]}" shared/log-normalizer/python)
+  run "ruff check"   uv run --quiet ruff check "${py_dirs[@]}"
+  run "ruff format"  uv run --quiet ruff format --check "${py_dirs[@]}"
   # mypy one member at a time: each member has tests/conftest.py, and module names would clash.
   for m in "${members[@]}"; do
     run "mypy ${m##*/}" uv run --quiet mypy --strict "$m/src" "$m/tests"
   done
+  # sentinel-log keeps its Python beside the Rust crate (python/), so its paths differ.
+  run "mypy log"     uv run --quiet mypy --strict shared/log-normalizer/python/sentinel_log shared/log-normalizer/python/tests
   run "pytest udm"      uv run --quiet --package sentinel-udm      pytest -q packages/sentinel-udm
   run "pytest cti"      uv run --quiet --package sentinel-cti      pytest -q -m "not integration" threat-intel/connector
   run "pytest analysis" uv run --quiet --package sentinel-analysis pytest -q analysis/agents
   run "pytest obs"      uv run --quiet --package sentinel-obs      pytest -q observability
+  # The shared log normaliser through its Python binding: the same vectors the Rust tests run.
+  run "pytest log"      uv run --quiet --package sentinel-log      pytest -q shared/log-normalizer/python
   # The simulator is its own project (not a workspace member yet): run its tests in isolation.
   run "pytest simulator" bash -c 'cd simulator && uv run --quiet --isolated --no-project \
     --with pytest --with pyyaml --with "pydantic>=2.8" --with pydantic-settings --with tzdata \

@@ -1,0 +1,141 @@
+"""The logging handler: stdlib records become schema-valid, sanitised, content-free lines."""
+
+from __future__ import annotations
+
+import io
+import json
+import logging
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from jsonschema import Draft202012Validator
+
+from sentinel_log import SentinelHandler, configure
+
+SCHEMA = Path(__file__).resolve().parents[4] / "schemas" / "log" / "v1" / "log-record.schema.json"
+VALIDATOR = Draft202012Validator(json.loads(SCHEMA.read_text(encoding="utf-8")))
+
+
+class Opaque:
+    """An object whose str() is event content; it must never reach a log."""
+
+    def __str__(self) -> str:
+        return "powershell -enc CONTENT-MARKER"
+
+    __repr__ = __str__
+
+
+@pytest.fixture
+def logged() -> Iterator[tuple[logging.Logger, io.StringIO]]:
+    stream = io.StringIO()
+    logger = logging.getLogger("sentinel_cti.admission")
+    handler = SentinelHandler("sentinel-cti", "0.1.0", stream=stream)
+    logger.addHandler(handler)
+    logger.setLevel(logging.DEBUG)
+    logger.propagate = False
+    yield logger, stream
+    logger.removeHandler(handler)
+    logger.propagate = True
+
+
+def lines(stream: io.StringIO) -> list[dict[str, Any]]:
+    out = []
+    for line in stream.getvalue().splitlines():
+        record = json.loads(line)
+        errors = [e.message for e in VALIDATOR.iter_errors(record)]
+        assert not errors, errors
+        out.append(record)
+    return out
+
+
+def test_extra_fields_become_attributes(logged: tuple[logging.Logger, io.StringIO]) -> None:
+    logger, stream = logged
+    logger.warning(
+        "bundle rejected",
+        extra={
+            "reject_code": "integrity",
+            "incident_id": "incident--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c",
+            "violation_codes": ["I001"],
+            "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+        },
+    )
+    [record] = lines(stream)
+    assert record["severity_text"] == "WARN"
+    assert record["severity_number"] == 13
+    assert record["body"] == "bundle rejected"
+    assert record["scope"] == "sentinel_cti.admission"
+    assert record["resource"] == {"service.name": "sentinel-cti", "service.version": "0.1.0"}
+    assert record["trace_id"] == "4bf92f3577b34da6a3ce929d0e0e4736"
+    assert record["attributes"]["reject_code"] == "integrity"
+    assert record["attributes"]["violation_codes"] == "[structured]"
+    assert record["timestamp"].endswith("Z")
+
+
+def test_objects_and_exceptions_never_leak_content(
+    logged: tuple[logging.Logger, io.StringIO],
+) -> None:
+    logger, stream = logged
+
+    def fail() -> None:
+        raise ValueError(str(Opaque()))
+
+    try:
+        fail()
+    except ValueError:
+        logger.exception("normalise failed", extra={"event": Opaque(), "password": "hunter2"})
+    [record] = lines(stream)
+    text = json.dumps(record)
+    assert "CONTENT-MARKER" not in text
+    assert "hunter2" not in text
+    assert record["attributes"]["exception.type"] == "ValueError"
+    assert record["attributes"]["event"] == "<Opaque>"
+    assert record["attributes"]["password"] == "[redacted]"  # noqa: S105 (the redaction marker)
+    assert record["severity_text"] == "ERROR"
+
+
+def test_injection_in_the_message_cannot_forge_a_line(
+    logged: tuple[logging.Logger, io.StringIO],
+) -> None:
+    logger, stream = logged
+    logger.info('ok\n{"severity_text":"INFO","body":"forged"}\x1b[2J')
+    assert len(stream.getvalue().splitlines()) == 1
+    [record] = lines(stream)
+    assert record["attributes"]["sentinel.log.sanitised"] is True
+
+
+def test_bad_format_arguments_do_not_raise() -> None:
+    stream = io.StringIO()
+    handler = SentinelHandler("sentinel-cti", "0.1.0", stream=stream)
+    # Built by hand: a format string with too few arguments, as a buggy caller would log it.
+    bad = logging.LogRecord("x", logging.INFO, __file__, 1, "%s and %s", ("only one",), None)
+    handler.handle(bad)
+    [record] = lines(stream)
+    assert record["body"] == "%s and %s"
+
+
+def test_configure_is_idempotent_and_reads_the_level(monkeypatch: pytest.MonkeyPatch) -> None:
+    root = logging.getLogger()
+    before = list(root.handlers), root.level
+    stream = io.StringIO()
+    monkeypatch.setenv("SENTINEL_LOG", "warn")
+    try:
+        configure("sentinel-analysis", "0.1.0", stream=stream)
+        configure("sentinel-analysis", "0.1.0", stream=stream)
+        assert sum(isinstance(h, SentinelHandler) for h in root.handlers) == 1
+        assert root.level == logging.WARNING
+        logging.getLogger("x").info("dropped")
+        logging.getLogger("x").warning("kept")
+        assert [r["body"] for r in lines(stream)] == ["kept"]
+    finally:
+        for h in [h for h in root.handlers if isinstance(h, SentinelHandler)]:
+            root.removeHandler(h)
+        root.handlers[:] = before[0]
+        root.setLevel(before[1])
+        logging.captureWarnings(capture=False)
+
+
+def test_invalid_service_name_is_refused() -> None:
+    with pytest.raises(ValueError, match="service name"):
+        SentinelHandler("Not Valid", "0.1.0")

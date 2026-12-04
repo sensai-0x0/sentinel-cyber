@@ -5,6 +5,7 @@ paths:
   - "packages/*/pyproject.toml"
   - "threat-intel/connector/pyproject.toml"
   - "analysis/agents/pyproject.toml"
+  - "shared/*/pyproject.toml"
 ---
 
 # Python rules (uv workspace: sentinel-udm, sentinel-cti connector, sentinel-analysis agents)

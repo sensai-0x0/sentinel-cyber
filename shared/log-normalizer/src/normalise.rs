@@ -1,0 +1,451 @@
+//! The normaliser: one raw log event in, one sanitised [`LogRecord`] out. Infallible by design: a
+//! logger must never lose a line or crash its service, so every problem becomes a flag attribute.
+
+use std::collections::BTreeMap;
+
+use chrono::{DateTime, Datelike, SecondsFormat, Utc};
+use serde::Deserialize;
+use serde_json::{Map, Number, Value};
+
+use crate::record::{LOG_VERSION, LogRecord, Resource, Severity};
+
+/// Longest body kept, in characters. Longer bodies are cut on a character boundary.
+pub const MAX_BODY_CHARS: usize = 1024;
+/// Longest string attribute value kept, in characters.
+pub const MAX_VALUE_CHARS: usize = 256;
+/// Most caller attributes kept per record. The rest are dropped and counted.
+pub const MAX_ATTRIBUTES: usize = 32;
+/// Longest attribute key.
+pub const MAX_KEY_LEN: usize = 64;
+/// Longest scope (Rust target or Python logger name).
+pub const MAX_SCOPE_LEN: usize = 128;
+/// Largest JSON input accepted from another language. Larger input yields a fallback record.
+pub const MAX_INPUT_BYTES: usize = 64 * 1024;
+
+/// What replaces a secret or event-content value.
+pub const REDACTED: &str = "[redacted]";
+/// What replaces an array or object value: logs carry flat values only.
+pub const STRUCTURED: &str = "[structured]";
+const ELLIPSIS: char = '\u{2026}';
+const REPLACEMENT: char = '\u{FFFD}';
+
+/// Attribute keys the normaliser writes itself; callers cannot set them.
+pub mod flag {
+    pub const PREFIX: &str = "sentinel.log.";
+    pub const DROPPED_ATTRIBUTES: &str = "sentinel.log.dropped_attributes";
+    pub const TRUNCATED: &str = "sentinel.log.truncated";
+    pub const SANITISED: &str = "sentinel.log.sanitised";
+    pub const REDACTED: &str = "sentinel.log.redacted";
+    pub const TIME_INVALID: &str = "sentinel.log.time_invalid";
+    pub const LEVEL_INVALID: &str = "sentinel.log.level_invalid";
+    pub const TRACE_INVALID: &str = "sentinel.log.trace_invalid";
+    pub const INPUT_INVALID: &str = "sentinel.log.input_invalid";
+}
+
+/// One log event before normalisation, from either language. Python sends it as JSON.
+#[derive(Debug, Default, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RawLog {
+    /// Unix time in nanoseconds (integer) or an RFC 3339 string with a zone. Absent or invalid →
+    /// the observed time, flagged.
+    #[serde(default)]
+    pub time: Option<Value>,
+    /// A level name (`trace` … `fatal`, `warning`, `critical`) or a Python level number.
+    #[serde(default)]
+    pub level: Option<Value>,
+    #[serde(default)]
+    pub message: String,
+    /// Rust module target or Python logger name.
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default)]
+    pub attributes: Map<String, Value>,
+    #[serde(default)]
+    pub trace_id: Option<String>,
+    #[serde(default)]
+    pub span_id: Option<String>,
+}
+
+/// Normalise one raw log event. `observed` is when the normaliser saw it.
+#[must_use]
+pub fn normalise(raw: RawLog, resource: &Resource, observed: DateTime<Utc>) -> LogRecord {
+    let mut flags = Flags::default();
+
+    let observed = clamp_year(observed).unwrap_or(DateTime::UNIX_EPOCH);
+    let timestamp = raw.time.as_ref().and_then(parse_time).unwrap_or_else(|| {
+        flags.time_invalid = true;
+        observed
+    });
+    let severity = match raw.level.as_ref() {
+        None => Severity::Info,
+        Some(level) => Severity::from_level(level).unwrap_or_else(|| {
+            flags.level_invalid = true;
+            Severity::Info
+        }),
+    };
+    let body = clean_text(&raw.message, MAX_BODY_CHARS, &mut flags);
+    let scope = clean_scope(&raw.scope);
+    let attributes = clean_attributes(raw.attributes, &mut flags);
+    let trace_id = raw.trace_id.as_deref().and_then(|t| {
+        let ok = hex_id(t, 32);
+        flags.trace_invalid |= ok.is_none();
+        ok
+    });
+    let span_id = raw.span_id.as_deref().and_then(|s| {
+        let ok = hex_id(s, 16);
+        flags.trace_invalid |= ok.is_none();
+        ok
+    });
+
+    LogRecord {
+        log_version: LOG_VERSION,
+        timestamp: format_time(timestamp),
+        observed_timestamp: format_time(observed),
+        severity_number: severity.number(),
+        severity_text: severity.text(),
+        body,
+        scope,
+        resource: resource.clone(),
+        trace_id,
+        span_id,
+        attributes: flags.apply(attributes),
+    }
+}
+
+/// Normalise one JSON-encoded [`RawLog`] (the Python path). Never fails: input that is too large,
+/// not JSON or the wrong shape yields an ERROR record saying so, with no part of the input.
+#[must_use]
+pub fn normalise_json(input: &str, resource: &Resource, observed: DateTime<Utc>) -> LogRecord {
+    let parsed = if input.len() > MAX_INPUT_BYTES {
+        None
+    } else {
+        serde_json::from_str::<RawLog>(input).ok()
+    };
+    let Some(raw) = parsed else {
+        let raw = RawLog {
+            level: Some(Value::from("error")),
+            message: "log record could not be read (input withheld)".to_owned(),
+            scope: "sentinel_log".to_owned(),
+            ..RawLog::default()
+        };
+        let mut record = normalise(raw, resource, observed);
+        record
+            .attributes
+            .insert(flag::INPUT_INVALID.to_owned(), Value::Bool(true));
+        record
+            .attributes
+            .insert("input.bytes".to_owned(), Value::from(input.len()));
+        return record;
+    };
+    normalise(raw, resource, observed)
+}
+
+// Independent yes/no facts about one record, each written as its own attribute.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Default)]
+struct Flags {
+    dropped: u64,
+    truncated: bool,
+    sanitised: bool,
+    redacted: bool,
+    time_invalid: bool,
+    level_invalid: bool,
+    trace_invalid: bool,
+}
+
+impl Flags {
+    fn apply(self, mut attributes: BTreeMap<String, Value>) -> BTreeMap<String, Value> {
+        if self.dropped > 0 {
+            attributes.insert(
+                flag::DROPPED_ATTRIBUTES.to_owned(),
+                Value::from(self.dropped),
+            );
+        }
+        for (set, key) in [
+            (self.truncated, flag::TRUNCATED),
+            (self.sanitised, flag::SANITISED),
+            (self.redacted, flag::REDACTED),
+            (self.time_invalid, flag::TIME_INVALID),
+            (self.level_invalid, flag::LEVEL_INVALID),
+            (self.trace_invalid, flag::TRACE_INVALID),
+        ] {
+            if set {
+                attributes.insert(key.to_owned(), Value::Bool(true));
+            }
+        }
+        attributes
+    }
+}
+
+// --- time ----------------------------------------------------------------------------------
+
+fn parse_time(value: &Value) -> Option<DateTime<Utc>> {
+    let parsed = match value {
+        Value::Number(n) => {
+            let nanos = n.as_i64().filter(|n| *n >= 0)?;
+            Some(DateTime::from_timestamp_nanos(nanos))
+        }
+        // RFC 3339 requires a zone; an offset is converted to UTC.
+        Value::String(s) if s.len() <= 64 => DateTime::parse_from_rfc3339(s.trim())
+            .ok()
+            .map(|t| t.with_timezone(&Utc)),
+        _ => None,
+    };
+    parsed.and_then(clamp_year)
+}
+
+fn clamp_year(t: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    (1970..=9999).contains(&t.year()).then_some(t)
+}
+
+/// `YYYY-MM-DDTHH:MM:SS.ffffffZ`: always UTC, always six fraction digits.
+fn format_time(t: DateTime<Utc>) -> String {
+    t.to_rfc3339_opts(SecondsFormat::Micros, true)
+}
+
+// --- text ----------------------------------------------------------------------------------
+
+/// Characters that can forge lines, hide text or reorder it on a terminal.
+fn is_unsafe(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+}
+
+/// Replace unsafe characters (whitespace controls become a space) and cut to `max` characters.
+fn clean_text(s: &str, max: usize, flags: &mut Flags) -> String {
+    let mut out = String::with_capacity(s.len().min(max * 4));
+    for (n, c) in s.chars().enumerate() {
+        if n == max {
+            out.push(ELLIPSIS);
+            flags.truncated = true;
+            break;
+        }
+        if is_unsafe(c) {
+            flags.sanitised = true;
+            out.push(if matches!(c, '\t' | '\n' | '\r') {
+                ' '
+            } else {
+                REPLACEMENT
+            });
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn clean_scope(s: &str) -> String {
+    let cleaned: String = s
+        .chars()
+        .take(MAX_SCOPE_LEN)
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        "unknown".to_owned()
+    } else {
+        cleaned
+    }
+}
+
+// --- attributes ----------------------------------------------------------------------------
+
+fn valid_key(key: &str) -> bool {
+    key.len() <= MAX_KEY_LEN
+        && !key.starts_with(flag::PREFIX)
+        && key.split('.').all(|seg| {
+            let mut chars = seg.chars();
+            chars.next().is_some_and(|c| c.is_ascii_lowercase())
+                && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        })
+}
+
+/// Words that mark a secret anywhere in a key (split on `.` and `_`).
+const SECRET_WORDS: &[&str] = &[
+    "password",
+    "passwd",
+    "passphrase",
+    "secret",
+    "token",
+    "apikey",
+    "authorization",
+    "cookie",
+    "credential",
+    "credentials",
+    "privatekey",
+    "seed",
+    "bearer",
+];
+/// Word pairs that mark a secret (`api_key`, `private_key`, `session_id`, `access_key`).
+const SECRET_PAIRS: &[(&str, &str)] = &[
+    ("api", "key"),
+    ("private", "key"),
+    ("access", "key"),
+    ("session", "id"),
+    ("signing", "key"),
+];
+/// Whole key segments that name event content, which logs never carry (rules/security.md).
+const CONTENT_SEGMENTS: &[&str] = &[
+    "command_line",
+    "cmdline",
+    "raw",
+    "raw_data",
+    "payload",
+    "data",
+    "body",
+    "record",
+    "content",
+    "user_agent",
+    "query",
+    "event_data",
+    "data_base64",
+];
+
+fn redact_key(key: &str) -> bool {
+    let words: Vec<&str> = key.split(['.', '_']).collect();
+    words.iter().any(|w| SECRET_WORDS.contains(w))
+        || words
+            .windows(2)
+            .any(|w| SECRET_PAIRS.iter().any(|(a, b)| w == [*a, *b]))
+        || key.split('.').any(|seg| CONTENT_SEGMENTS.contains(&seg))
+}
+
+/// Values that look like a credential whatever their key.
+fn looks_secret(s: &str) -> bool {
+    let t = s.trim_start();
+    let lower_prefix = |p: &str| t.get(..p.len()).is_some_and(|h| h.eq_ignore_ascii_case(p));
+    lower_prefix("bearer ")
+        || lower_prefix("basic ")
+        || t.contains("-----BEGIN")
+        || (t.starts_with("eyJ") && t.matches('.').count() >= 2)
+        || ((t.starts_with("AKIA") || t.starts_with("ASIA"))
+            && t.len() >= 20
+            && t.chars()
+                .take(20)
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()))
+        || t.starts_with("ghp_")
+        || t.starts_with("github_pat_")
+        || t.starts_with("xoxb-")
+        || t.starts_with("xoxp-")
+        || (t.starts_with("sk-") && t.len() >= 23)
+}
+
+fn clean_attributes(input: Map<String, Value>, flags: &mut Flags) -> BTreeMap<String, Value> {
+    let mut out = BTreeMap::new();
+    for (key, value) in input {
+        if out.len() == MAX_ATTRIBUTES || !valid_key(&key) {
+            flags.dropped += 1;
+            continue;
+        }
+        let value = if redact_key(&key) {
+            flags.redacted = true;
+            Value::from(REDACTED)
+        } else {
+            clean_value(value, flags)
+        };
+        out.insert(key, value);
+    }
+    out
+}
+
+fn clean_value(value: Value, flags: &mut Flags) -> Value {
+    match value {
+        Value::Null | Value::Bool(_) => value,
+        Value::Number(ref n) if n.is_i64() || n.is_u64() => value,
+        Value::Number(n) => n
+            .as_f64()
+            .filter(|f| f.is_finite())
+            .and_then(Number::from_f64)
+            .map_or(Value::Null, Value::Number),
+        Value::String(s) => {
+            if looks_secret(&s) {
+                flags.redacted = true;
+                Value::from(REDACTED)
+            } else {
+                Value::String(clean_text(&s, MAX_VALUE_CHARS, flags))
+            }
+        }
+        Value::Array(_) | Value::Object(_) => Value::from(STRUCTURED),
+    }
+}
+
+/// A W3C Trace Context id: `len` hex digits, not all zero. Upper case is accepted and lowered.
+fn hex_id(s: &str, len: usize) -> Option<String> {
+    (s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit()) && s.bytes().any(|b| b != b'0'))
+        .then(|| s.to_ascii_lowercase())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_are_checked() {
+        assert!(valid_key("incident_id"));
+        assert!(valid_key("exception.type"));
+        assert!(!valid_key("Incident"));
+        assert!(!valid_key("a..b"));
+        assert!(!valid_key("1abc"));
+        assert!(!valid_key("sentinel.log.truncated"));
+        assert!(!valid_key(&"a".repeat(65)));
+    }
+
+    #[test]
+    fn secret_and_content_keys_are_redacted() {
+        for key in [
+            "password",
+            "db.password",
+            "api_key",
+            "auth_token",
+            "session_id",
+            "command_line",
+            "http.user_agent",
+            "seed",
+        ] {
+            assert!(redact_key(key), "{key}");
+        }
+        for key in [
+            "incident_id",
+            "retry_in_ms",
+            "reason",
+            "dead_lettered",
+            "trace_id",
+        ] {
+            assert!(!redact_key(key), "{key}");
+        }
+    }
+
+    #[test]
+    fn secret_values_are_redacted() {
+        // AWS's documented example access key id, assembled at run time: scripts/check_sensitive.py
+        // (rightly) refuses any literal with the shape of a key in a tracked file.
+        let aws_example = ["AKIA", "IOSFODNN7EXAMPLE"].concat();
+        for v in [
+            "Bearer abc",
+            "eyJhbGciOi.eyJzdWIi.sig",
+            aws_example.as_str(),
+            "-----BEGIN CERTIFICATE-----",
+            "ghp_x",
+        ] {
+            assert!(looks_secret(v), "{v}");
+        }
+        assert!(!looks_secret(
+            "incident--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c"
+        ));
+    }
+
+    #[test]
+    fn hex_ids() {
+        assert_eq!(
+            hex_id("4BF92F3577B34DA6A3CE929D0E0E4736", 32).as_deref(),
+            Some("4bf92f3577b34da6a3ce929d0e0e4736")
+        );
+        assert_eq!(hex_id(&"0".repeat(32), 32), None);
+        assert_eq!(hex_id("xyz", 3), None);
+    }
+}

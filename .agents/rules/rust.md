@@ -2,6 +2,8 @@
 paths:
   - "crates/**/*.rs"
   - "crates/**/Cargo.toml"
+  - "shared/**/*.rs"
+  - "shared/**/Cargo.toml"
   - "Cargo.toml"
 ---
 

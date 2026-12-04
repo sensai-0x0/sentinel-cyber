@@ -8,6 +8,7 @@ members = [
     "threat-intel/connector",  # sentinel_cti: OpenCTI connector (admission, STIX)
     "analysis/agents",         # sentinel_analysis: agent network (guardrails, runner)
     "observability",           # sentinel_obs: SQLite store of state, transactions and events
+    "shared/log-normalizer",   # sentinel_log: logging handler over the shared Rust log normaliser
 ]
 
 [dependency-groups]
@@ -34,6 +35,7 @@ include = [
     "analysis/agents/tests/**/*.py",
     "observability/src/**/*.py",
     "observability/tests/**/*.py",
+    "shared/log-normalizer/python/**/*.py",
     "scripts/data/**/*.py",  # dataset processing: held to the workspace standard
 ]
 
@@ -50,12 +52,12 @@ ignore = ["TRY003", "PLR0913"]
 "**/tests/**" = ["S101", "ANN", "PLR2004"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["sentinel_udm", "sentinel_cti", "sentinel_analysis", "sentinel_obs"]
+known-first-party = ["sentinel_udm", "sentinel_cti", "sentinel_analysis", "sentinel_obs", "sentinel_log"]
 
 # `uv run --package <member> pytest` from the root runs every member's tests (one shared venv after
 # `uv sync --all-packages`). `pytest <member dir>` uses that member's own config and tests only it.
 [tool.pytest.ini_options]
-testpaths = ["packages/sentinel-udm/tests", "threat-intel/connector/tests", "analysis/agents/tests", "observability/tests"]
+testpaths = ["packages/sentinel-udm/tests", "threat-intel/connector/tests", "analysis/agents/tests", "observability/tests", "shared/log-normalizer/python/tests"]
 addopts = "-ra --strict-markers --import-mode=importlib"
 markers = ["integration: requires a live OpenCTI instance (deselect with -m 'not integration')"]
 

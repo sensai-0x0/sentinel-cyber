@@ -48,6 +48,7 @@ ADR 0003 and ADR 0006 (the model), ADR 0005 (topology), and `.agents/rules/wire-
 | OpenCTI connector | Partly built | `threat-intel/connector/` | Admission only. No STIX mapper, no publishing. |
 | Agent network | Skeleton | `analysis/agents/` | Guardrails, sanitiser, runner. No model provider. |
 | Pipeline core (P1) | Built | `crates/sentinel-pipeline/` | Source and sink traits, batching, in-order merge, commit protocol, dead letters. In-memory source and sink only; no `sentineld` binary yet. |
+| Shared log normaliser | Built | `shared/log-normalizer/`, `schemas/log/v1/` | One JSON log line for Rust (`tracing` layer) and Python (`logging` handler via PyO3). No service binary calls `init` yet. |
 | Observability store | Built (first stage) | `observability/` | SQLite: principals (a UUID per org and user), transactions, events, state. No service writes to it yet. |
 | Fingerprints, correlation, scoring, `sentineld` | Planned | plan 0007 | No `fingerprints/` directory exists. |
 | Detection cascade S1 to S3 | Planned | ADR 0008, plan 0004 | |
