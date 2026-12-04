@@ -737,7 +737,11 @@ appears in any reason, log line, metric label or `Debug` output.
   `shutdown`, `opensearch`.
 - **The `opensearch` section** holds what `siem/config/opensearch.yaml` holds today: `indices` mapped
   to source types, paging, `cursor_field`, `settle_lag`, the checkpoint path and the channel capacity.
-  `sentineld` never reads that YAML file. The lead converts it to JSON or retires it.
+  `sentineld` never reads that YAML file. It was retired in phase L (2026-12-04); its values are
+  P9's starting defaults: page size 2000, PIT keep-alive 2 min, checkpoint file
+  `siem/processed/checkpoints.json`, channel capacity 10 000, TLS verification on, request timeout
+  30 s, and the `logs-sysmon-*` and `logs-windows-security-*` index patterns. Its sort
+  (`@timestamp`, `_shard_doc`) is replaced by the ingest-time cursor above.
   `siem/config/sources.yaml` stays documentation; the Rust registry is the authority for normalisers.
 - **Environment** holds endpoints and secrets only. The names match the connector's settings:
 
@@ -1109,7 +1113,10 @@ landed (suspect isolation with `Source::prefix_token`, a liveness watchdog, the 
 fallback, the routing check before normalise, 64-byte source types, 256-byte reasons and a byte
 budget), and so have the re-review's (M-a to M-c, L-a). Contract follow-up F5 has landed: the
 CloudEvents `type` segment is a bounded source type equal to `sentinelsourcetype`; open questions 14 to 17 come
-from that re-review. P0 and P2 to P11 are not started. Ahead of P2, `crates/sentinel-fingerprint` holds the
+from that re-review. Phase L is done (2026-12-04): the detection rule, agent, skill and team doc say rules are JSON, the
+`performance.md` and `detection-engineering.md` path lists name `sentinel-correlate` and `sentineld`,
+the `fingerprints` gate runs in `verify.sh data`, and `siem/config/opensearch.yaml` is retired.
+P0 and P2 to P11 are not started. Ahead of P2, `crates/sentinel-fingerprint` holds the
 known-threat stubs: the `KnownThreat` enum from `schemas/threats/known-threats.v1.json` with one fixed
 predicate per threat over a normalised OCSF event (no rule loader, no pipeline wiring, no benches).
 P2 replaces each stub with the JSON fingerprint of the same id and adds the criterion baseline. ADR 0009 is Accepted (2026-12-03). Open questions 1, 2,
