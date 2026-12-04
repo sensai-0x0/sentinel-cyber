@@ -1210,3 +1210,26 @@ def test_sources_without_a_contract_are_counted_by_source_type(tmp_path: Path) -
     too_long["sentinelsourcetype"] = LONG_NAME
     _, report, _ = _run(tmp_path, [*records, too_long])
     assert "for 2 source type(s) in 2 record(s)" in report
+
+
+# --- review 4 M1: a scenario ID with any separator, or none -------------------------------------
+_UUID = "-".join(("1234abcd", "5678", "9abc", "def0", "123456789abc"))  # made up, not a label
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "ref scn  " + _UUID.replace("-", " "),
+        "scn" + _UUID.replace("-", ""),
+        "scn-" + _UUID,
+        "scn.." + _UUID.replace("-", "."),
+        "scn//" + _UUID.replace("-", "/"),
+        "SCN::" + _UUID.upper().replace("-", ":"),
+    ],
+)
+def test_scenario_ids_match_with_any_separator(tmp_path: Path, value: str) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"]["winlog"]["event_data"]["Comment"] = value
+    code, _, clean = _run(tmp_path, [raw])
+    assert code == 0
+    assert clean[0]["data"]["winlog"]["event_data"]["Comment"] == pd.REDACTED

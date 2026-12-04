@@ -227,6 +227,9 @@ LABEL_ENTRY_NAME_FIELDS = frozenset({"key", "name", "k", "label", "tag"})
 SCENARIO_ID = re.compile(
     r"scn--[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.ASCII
 )
+# The same ID on the letters-and-digits-only string (`squash`), so no separator hides it: spaces,
+# one dash, dots, slashes or none at all (`scn  1234abcd 5678 ...`, `scn1234abcd5678...`).
+SCENARIO_ID_SQUASHED = re.compile(r"scn[0-9a-f]{32}", re.ASCII)
 REDACTED = "[redacted]"
 # A Scenario document (ground truth) is dropped whole. Canonical forms.
 GROUND_TRUTH_SHAPE = frozenset({"expectedincidents", "benignrefs"})
@@ -640,7 +643,10 @@ class Redactor:
     def _folded_value(self, folded: str) -> bool:
         if SCENARIO_ID.search(folded) or (self._names and self._names.search(folded)):
             return True
-        return bool(self._squashed and self._squashed.search(squash(folded)))
+        squashed = squash(folded)
+        if SCENARIO_ID_SQUASHED.search(squashed):
+            return True
+        return bool(self._squashed and self._squashed.search(squashed))
 
     def is_label_key(self, name: str, *, in_source: bool) -> bool:
         if self.value(name):  # a key that is a scenario ID or name is itself a label
