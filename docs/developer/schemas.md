@@ -9,6 +9,7 @@ examples. The meaning of each type is in [`data-model.md`](data-model.md). Read 
 |---|---|---|---|
 | `schemas/udm/v2/udm.schema.json` | JSON Schema 2020-12 | Every canonical-model type, one `$defs` entry each | The canonical model (AGENTS.md invariant 8) |
 | `schemas/bus-topology.v2.json` | Plain JSON (not a JSON Schema) | The RabbitMQ topology: vhost, exchanges, queues, routing keys, headers, dead-letter headers, users | The bus. Mirrored by `crates/sentinel-bus` and `sentinel_udm.bus` |
+| `schemas/udm/v2/entity-observable-types.json` | Plain JSON | The OCSF observable type (`type_id`, caption) of each entity type, and the observable names where a `type_id` is shared (ADR 0012) | Which entity type an observable names. Mirrored by `sentinel_core::udm::OBSERVABLE_TYPES` and `sentinel_udm.OBSERVABLE_TYPES`; read by `check_mappings.py` and the generators |
 | `data-model/v1/sources/<source>.schema.json` | JSON Schema 2020-12 | The input contract for one source: what the CloudEvent `data` must hold | That source's input only |
 | `data-model/v1/mappings/<source>.yaml` | `sentinel-mapping/v1` (YAML, defined in `data-model/v1/README.md`) | How each record kind of a source becomes OCSF | That source's mapping only |
 | `schemas/udm/v2/examples/*.json` | Canonical model | One valid example per type | Nothing. Generated; see section 5 |
@@ -170,7 +171,7 @@ The examples are generated. Never edit one by hand: change the generator and re-
 | `event-windows-service.json` | `ocsf.Event` 201004 / 1 Create | Security 7045 | `reference_scenario.py` |
 | `event-file-create.json` | `ocsf.Event` 1001 / 1 Create | Simulator-shaped record | `class_examples.py` |
 | `event-http.json` | `ocsf.Event` 4002 / 3 Get | Simulator-shaped record | `class_examples.py` |
-| `event-dns.json` | `ocsf.Event` 4003 / 2 Response | Simulator-shaped record | `class_examples.py` |
+| `event-dns.json` | `ocsf.Event` 4003 / 6 Traffic | Simulator-shaped record | `class_examples.py` |
 | `event-api-activity.json` | `ocsf.Event` 6003 / 1 Create | Simulator-shaped record | `class_examples.py` |
 | `event-datastore.json` | `ocsf.Event` 6005 / 4 Query | Simulator-shaped record | `class_examples.py` |
 | `event-file-hosting.json` | `ocsf.Event` 6006 / 2 Download | Simulator-shaped record | `class_examples.py` |
@@ -199,8 +200,8 @@ generator writes it. `events.ndjson` is the expected normalisation of `raw.ndjso
 | Tool | Checks | Against | Run by |
 |---|---|---|---|
 | `sentinel-eval validate` (Rust, `crates/sentinel-eval`) | Classifies each object by the dispatch rule; validates it against its `$def` with formats on; parses it into the Rust type; re-derives deterministic IDs (raw record from `subject`, event from `original_event_uid`); runs `check_integrity` on bundles and on the bundle inside an `IncidentMessage`; cross-checks scenario directories (listed files exist, no ID twice, references resolve) | `udm.schema.json`, compiled into the binary | gate `udm validate`; `.claude/hooks/validate-data.sh` on write |
-| `crates/sentinel-core/tests/udm_contract.rs` | Round trip and schema validation of every example and scenario line; open and closed objects; mutations | `udm.schema.json` | gate `cargo test` |
-| `packages/sentinel-udm/tests/` | Drift between Python models and the schema; round trip; IDs; integrity; bus | `udm.schema.json`, `bus-topology.v2.json` | gate `pytest udm` |
+| `crates/sentinel-core/tests/udm_contract.rs` | Round trip and schema validation of every example and scenario line; open and closed objects; mutations; the observable-type table | `udm.schema.json`, `entity-observable-types.json` | gate `cargo test` |
+| `packages/sentinel-udm/tests/` | Drift between Python models and the schema; round trip; IDs; integrity; bus; the observable-type table | `udm.schema.json`, `bus-topology.v2.json`, `entity-observable-types.json` | gate `pytest udm` |
 | `scripts/check_ocsf_profile.py` | Schema: every OCSF-backed `$def` names only real attributes, correct `class_uid`, enum subsets. Data: every OCSF object uses only attributes defined for its class (with profiles and the Windows extension), valid enum values, `type_uid` and `category_uid` arithmetic, real observable `type_id`s, `metadata.version` 1.10.0 | `.cache/ocsf/1.10.0/` | gate `ocsf drift` |
 | `scripts/data_model/check_vectors.py` | Every source has a contract, a mapping header and vectors (at least one realistic, edge, `Malformed` and `Unsupported` case); every input is a `RawRecord` for its source under 1 MiB; event and `Unsupported` cases pass the contract, `Malformed` ones fail it; a padded Oversized case can be built | `data-model/v1/sources/` | gate `data-model vectors` |
 | `scripts/data_model/check_mappings.py` | Every class, activity, `type_uid`, status, target path, profile, lookup value, transform and entity type in each mapping | `.cache/ocsf/1.10.0/` | gate `data-model mappings` |

@@ -8,6 +8,10 @@ them. Each example is built from a source-native record shaped like the simulato
 the pipeline derives them (log--, then evt--), `raw_data` is the record's compact JSON, and every
 field the illustration does not map is kept in `unmapped`.
 
+Observables use the observable type of their entity type and the observable names of the mappings,
+both from schemas/udm/v2/entity-observable-types.json (ADR 0012), and carry the normalised entity key
+as `value`.
+
 These show the shape of each class in the canonical profile. The mappings themselves are specified
 in data-model/v1/mappings/ (plan 0006, step B), which may refine field choices; when they do, these
 examples change with them. Names are reserved (*.example, *.corp.example), IPs are RFC 5737,
@@ -16,11 +20,13 @@ identifiers are fake. Event content is data, never instructions.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 from datetime import UTC, datetime
 from typing import Any
 
-from udm_ids import event_id_from_log, log_id
+from observable_types import observable
+from udm_ids import event_id_from_log, log_id, normalise_key
 
 OCSF = "1.10.0"
 LABEL = "origin:synthetic"
@@ -46,8 +52,56 @@ def _dt(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000, UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
-def _obs(name: str, type_id: int, type_name: str, value: str) -> dict[str, Any]:
-    return {"name": name, "type_id": type_id, "type": type_name, "value": value}
+def _obs(name: str, kind: str, key: str) -> dict[str, Any]:
+    """The observable at attribute `name` for the entity `kind`/`key` (ADR 0012 §2, §3)."""
+    return observable(name, kind, normalise_key(kind, key))
+
+
+def _sysmon_query_results(text: str) -> list[dict[str, str]]:
+    """`sysmon_query_results` (data-model/v1/mappings/sysmon.yaml): `;`-separated entries."""
+    rr_types = {"1": "A", "2": "NS", "5": "CNAME", "6": "SOA", "12": "PTR", "15": "MX"}
+    rr_types |= {"16": "TXT", "28": "AAAA", "33": "SRV"}
+    answers: list[dict[str, str]] = []
+    for raw in text.split(";"):
+        entry = raw.strip()
+        if not entry:
+            continue
+        mapped = entry.removeprefix("::ffff:")
+        if mapped != entry and _is_ipv4(mapped):
+            answers.append({"rdata": mapped, "type": "A"})
+            continue
+        try:
+            ipaddress.IPv6Address(entry)
+        except ValueError:
+            pass
+        else:
+            answers.append({"rdata": entry, "type": "AAAA"})
+            continue
+        if entry.startswith("type:"):
+            code, _, value = entry.removeprefix("type:").strip().partition(" ")
+            answer = {"rdata": value.strip()}
+            if code in rr_types:
+                answer["type"] = rr_types[code]
+            answers.append(answer)
+            continue
+        answers.append({"rdata": entry})
+    return answers
+
+
+def _is_ipv4(text: str) -> bool:
+    try:
+        ipaddress.IPv4Address(text)
+    except ValueError:
+        return False
+    return True
+
+
+def _is_ip(text: str) -> bool:
+    try:
+        ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    return True
 
 
 def _event(
@@ -125,11 +179,11 @@ HTTP = _event(
     profiles=["datetime", "security_control"],
     unmapped={},
     observables=[
-        _obs("actor.user", 4, "User Name", "jdoe@corp.example"),
-        _obs("src_endpoint.ip", 2, "IP Address", "192.0.2.42"),
-        _obs("dst_endpoint.ip", 2, "IP Address", "203.0.113.25"),
-        _obs("http_request.url.hostname", 1, "Hostname", "updates.vendor.example"),
-        _obs("http_request.url", 6, "URL String", _proxy["url"]),
+        _obs("actor.user", "user", _proxy["user"]),
+        _obs("src_endpoint.ip", "ip", _proxy["client_ip"]),
+        _obs("dst_endpoint.ip", "ip", _proxy["dest_ip"]),
+        _obs("http_request.url.hostname", "domain", _proxy["host"]),
+        _obs("http_request.url.url_string", "url", _proxy["url"]),
     ],
     actor={"user": {"name": "jdoe@corp.example"}},
     http_request={
@@ -175,25 +229,31 @@ _dns = {
         },
     },
 }
+# Follows sysmon.yaml `dns_query` in full (plan 0006 A8): activity 6 Traffic; src_endpoint.hostname
+# from winlog.computer_name (ADR 0011 §2); answers from sysmon_query_results; status and rcode from
+# QueryStatus; winlog.provider_name consumed by device.os (lookup sysmon_os), so not in unmapped.
+_dns_ed = _dns["winlog"]["event_data"]
+_dns_answers = _sysmon_query_results(_dns_ed["QueryResults"])
 DNS = _event(
     "sysmon",
     "sysmon-ws042-5104",
     _dns,
     time_ms=_ms(_dns_ts),
     cls=(4003, "DNS Activity", 4, "Network Activity"),
-    activity=(2, "Response"),
+    activity=(6, "Traffic"),
     profiles=["host", "datetime"],
     unmapped={
         "winlog.channel": "Microsoft-Windows-Sysmon/Operational",
-        "winlog.provider_name": "Microsoft-Windows-Sysmon",
         "winlog.record_id": 5104,
         "winlog.event_data.UtcTime": _dns_ts,
     },
     observables=[
-        _obs("device.hostname", 1, "Hostname", "ws042.corp.example"),
-        _obs("query.hostname", 1, "Hostname", "updates.vendor.example"),
+        _obs("device.hostname", "host", _dns["winlog"]["computer_name"]),
+        _obs("query.hostname", "domain", _dns_ed["QueryName"]),
+        *(_obs("answers.rdata", "ip", a["rdata"]) for a in _dns_answers if _is_ip(a["rdata"])),
     ],
     device={"type_id": 0, "type": "Unknown", "hostname": "ws042.corp.example", "os": WINDOWS},
+    src_endpoint={"hostname": _dns["winlog"]["computer_name"]},
     actor={
         "process": {
             "pid": 4312,
@@ -206,10 +266,12 @@ DNS = _event(
             },
         }
     },
-    query={"hostname": "updates.vendor.example"},
-    answers=[{"rdata": "::ffff:203.0.113.25"}],
+    query={"hostname": _dns_ed["QueryName"]},
+    answers=_dns_answers,
     rcode_id=0,
     rcode="NoError",
+    status_id=1,
+    status="Success",
 )
 DNS["metadata"]["event_code"] = "22"
 
@@ -263,9 +325,9 @@ API = _event(
         "properties.hierarchy": "corp",
     },
     observables=[
-        _obs("actor.user", 4, "User Name", "jdoe@corp.example"),
-        _obs("src_endpoint.ip", 2, "IP Address", "198.51.100.23"),
-        _obs("resources.uid", 10, "Resource UID", _resource.lower()),
+        _obs("actor.user", "user", "jdoe@corp.example"),
+        _obs("src_endpoint.ip", "ip", _azure["callerIpAddress"]),
+        _obs("resources[0].uid", "cloud_resource", _resource.lower()),
     ],
     actor={"user": {"name": "jdoe@corp.example", "uid": _upn_oid}},
     api={
@@ -307,9 +369,9 @@ DATASTORE = _event(
     profiles=["datetime"],
     unmapped={"pid": 22817, "backend_type": "client backend", "error_severity": "ERROR"},
     observables=[
-        _obs("actor.user", 4, "User Name", "jdoe@corp.example"),
-        _obs("src_endpoint.ip", 2, "IP Address", "192.0.2.42"),
-        _obs("dst_endpoint.hostname", 1, "Hostname", "db01.corp.example"),
+        _obs("actor.user", "user", "jdoe@corp.example"),
+        _obs("src_endpoint.ip", "ip", "192.0.2.42"),
+        _obs("dst_endpoint.hostname", "host", "db01.corp.example"),
     ],
     actor={
         "user": {"name": "jdoe@corp.example"},
@@ -361,11 +423,12 @@ FILE_HOSTING = _event(
         "Workload": "SharePoint",
     },
     observables=[
-        _obs("actor.user", 4, "User Name", "jdoe@corp.example"),
-        _obs("src_endpoint.ip", 2, "IP Address", "198.51.100.23"),
+        _obs("actor.user", "user", _m365["UserId"]),
+        _obs("src_endpoint.ip", "ip", _m365["ClientIP"]),
+        _obs("file.uri", "url", _m365["ObjectId"]),
     ],
     actor={"user": {"name": "jdoe@corp.example", "uid": _upn_oid}},
-    file={"name": "payroll-2026.xlsx", "path": _object, "type_id": 1, "type": "Regular File"},
+    file={"name": "payroll-2026.xlsx", "uri": _object, "type_id": 1, "type": "Regular File"},
     src_endpoint={"ip": "198.51.100.23"},
     status_id=1,
     status="Success",
@@ -431,8 +494,8 @@ ENTRA = _event(
         "properties.riskLevelDuringSignIn": "none",
     },
     observables=[
-        _obs("user", 4, "User Name", "jdoe@corp.example"),
-        _obs("src_endpoint.ip", 2, "IP Address", "203.0.113.77"),
+        _obs("user", "user", "jdoe@corp.example"),
+        _obs("src_endpoint.ip", "ip", "203.0.113.77"),
     ],
     device={
         "type_id": 0,
@@ -489,8 +552,8 @@ FILE_CREATE = _event(
         "winlog.event_data.UtcTime": _create_ts,
     },
     observables=[
-        _obs("device.hostname", 1, "Hostname", "ws042.corp.example"),
-        _obs("actor.user", 4, "User Name", "corp\\jdoe"),
+        _obs("device.hostname", "host", "ws042.corp.example"),
+        _obs("actor.user", "user", "corp\\jdoe"),
     ],
     device={"type_id": 0, "type": "Unknown", "hostname": "ws042.corp.example", "os": WINDOWS},
     actor={

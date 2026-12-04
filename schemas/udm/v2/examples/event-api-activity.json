@@ -43,7 +43,7 @@
       "value": "198.51.100.23"
     },
     {
-      "name": "resources.uid",
+      "name": "resources[0].uid",
       "type_id": 10,
       "type": "Resource UID",
       "value": "/subscriptions/0b5e7a1c-0000-4000-8000-00000000c0de/resourcegroups/rg-payroll/providers/microsoft.authorization/roleassignments/6f1d2c3b-0000-4000-8000-0000000000a1"

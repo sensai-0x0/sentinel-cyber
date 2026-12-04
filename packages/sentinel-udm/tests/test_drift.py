@@ -345,6 +345,10 @@ def _entry(def_name: str, path: tuple[str, ...] = ()) -> tuple[str, tuple[str, .
         ),
         ("AnalysisNote", lambda d: d["AnalysisNote"]["properties"]["claims"].pop("maxItems")),
         (
+            "AnalysisNote",
+            lambda d: d["AnalysisNote"]["properties"]["detection_loop"]["enum"].append("outer"),
+        ),
+        (
             "ocsf.SmbActivity.metadata",
             lambda d: d["ocsf.SmbActivity"]["allOf"][1]["properties"].pop("metadata"),
         ),

@@ -626,8 +626,9 @@ Verdicts go in the merge commits, as the original Review row says.
   - `check_vectors.py` gained the lineage check: the subject's index is `logs-<source>-YYYY.MM.DD`,
     dated by the record's `time`, and `id == log_id(index, document id)`.
   - A second `gen_vectors.py` run changes nothing. `scripts/verify.sh all` passed.
-- **Not started:** B part 2 (expected OCSF for each event vector), C2–C19 (the observable-type
-  contract change, the normalisers for the seven new sources and the `delta` changes), D (the
+- **Built, step C2 (2026-12-04):** on branch `feat/plan-0006-C2`. `schemas/udm/v2/entity-observable-types.json`, both mirrors' tables and `entity_type_of_observable` with drift tests, `check_mappings.py` refusing `pending` and non-deriving entries, the generators reading the file, four examples regenerated (DNS in full, A8), the five `pending` mapping `type_id`s set. Additive; `udm_version` stays 2. contract-guardian approved; `verify.sh all` passes.
+- **Not started:** B part 2 (expected OCSF for each event vector), C2b–C19 (the resolution
+  tightening, the normalisers for the seven new sources and the `delta` changes), D (the
   `data-model` gate), reviews.
 - **Designed, not built (2026-12-04):** the step C decisions and the work breakdown C1–C19 with
   C2b (see "Amendment (2026-12-04): step C decisions").

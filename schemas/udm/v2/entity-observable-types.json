@@ -1,0 +1,46 @@
+{
+  "$comment": "The OCSF observable type of each Sentinel entity type (ADR 0012 §1, §3, §5; plan 0006 decision 4). type_id and caption are OCSF 1.10.0 observable types: the dictionary types hostname_t (1), ip_t (2), username_t (4), url_t (6), file_hash_t (8), resource_uid_t (10), and the process object (25). An entity type absent here has no observable type yet (email_address, registry_key). Where entity types share a type_id, each lists the observable names (attribute paths, as written verbatim from the data-model/v1 mappings) that select it; those lists are disjoint. Derivation of an observable's entity type from (name, type_id): the entity types with that type_id; if exactly one, it (name not read); if several, the one whose names contain name; otherwise none. Readers: sentinel_core::udm::entity (OBSERVABLE_TYPES), sentinel_udm, scripts/data_model/check_mappings.py, scripts/synthetic/reference_scenario.py and class_examples.py. Each mirror's tests compare its table with this file. Changing a row is a contract change (/contract-change).",
+  "ocsf_version": "1.10.0",
+  "entity_types": {
+    "host": {
+      "type_id": 1,
+      "caption": "Hostname",
+      "names": ["device.hostname", "dst_endpoint.hostname"]
+    },
+    "domain": {
+      "type_id": 1,
+      "caption": "Hostname",
+      "names": ["query.hostname", "http_request.url.hostname"]
+    },
+    "ip": {
+      "type_id": 2,
+      "caption": "IP Address"
+    },
+    "user": {
+      "type_id": 4,
+      "caption": "User Name"
+    },
+    "url": {
+      "type_id": 6,
+      "caption": "URL String"
+    },
+    "file": {
+      "type_id": 8,
+      "caption": "Hash"
+    },
+    "service": {
+      "type_id": 10,
+      "caption": "Resource UID",
+      "names": ["win_service.name"]
+    },
+    "cloud_resource": {
+      "type_id": 10,
+      "caption": "Resource UID",
+      "names": ["resources[0].uid"]
+    },
+    "process": {
+      "type_id": 25,
+      "caption": "Process"
+    }
+  }
+}

@@ -39,6 +39,7 @@ include = [
     "scripts/data/**/*.py",  # dataset processing: held to the workspace standard
     "scripts/fingerprints/**/*.py",  # the fingerprints gate (plan 0007 phase L)
     "scripts/vocabulary/**/*.py",  # the loop-vocabulary gate (ADR 0010)
+    "scripts/toolchain/**/*.py",  # the Rust toolchain gate
 ]
 
 [tool.ruff.lint]

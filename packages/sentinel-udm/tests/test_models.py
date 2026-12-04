@@ -10,7 +10,14 @@ from typing import Any
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from sentinel_udm import AnalysisNote, DetectionFinding, IncidentBundle, Indicator, dump
+from sentinel_udm import (
+    AnalysisNote,
+    DetectionFinding,
+    DetectionLoop,
+    IncidentBundle,
+    Indicator,
+    dump,
+)
 from sentinel_udm.dispatch import parse
 from sentinel_udm.model import Scenario, TechniqueStep
 from sentinel_udm.ocsf import Attack, Event, Mitigation, SubTechnique, Tactic, Technique
@@ -417,3 +424,51 @@ def test_note_at_the_bounds_is_accepted(validate: Callable[[str, Any], list[str]
     note["hunt_queries"].append({"purpose": "p", "language": "ppl", "query": "x" * 8000})
     assert validate("AnalysisNote", note) == []
     AnalysisNote.model_validate(note)
+
+
+# ----------------------------------------------------------------------------- detection loops
+
+
+def test_detection_loops_match_schema(schema: dict[str, Any]) -> None:
+    """ADR 0010: the same three values, in the same order, as the schema and the Rust mirror."""
+    assert [member.value for member in DetectionLoop] == schema["$defs"]["DetectionLoop"]["enum"]
+    assert [str(member) for member in DetectionLoop] == ["inner", "middle", "outer"]
+
+
+@pytest.mark.parametrize(
+    ("value", "allowed"),
+    [("inner", True), ("middle", True), ("outer", False), ("Inner", False), ("fast", False)],
+)
+def test_analysis_notes_come_from_the_inner_or_middle_loop(value: str, allowed: bool) -> None:
+    """Stage S2 serves the inner and middle loops; the outer loop never annotates an incident."""
+    note = _example("analysis-note.json")
+    note["detection_loop"] = value
+    if allowed:
+        parsed = AnalysisNote.model_validate(note)
+        assert parsed.detection_loop is DetectionLoop(value)
+        assert dump(parsed)["detection_loop"] == value
+    else:
+        with pytest.raises(ValidationError):
+            AnalysisNote.model_validate(note)
+
+
+def test_detection_loop_is_optional_on_a_note() -> None:
+    note = _example("analysis-note.json")
+    note.pop("detection_loop", None)
+    parsed = AnalysisNote.model_validate(note)
+    assert parsed.detection_loop is None
+    assert "detection_loop" not in dump(parsed)
+
+
+def test_only_inner_and_middle_loops_may_annotate_incidents() -> None:
+    assert DetectionLoop.INNER.may_annotate_incidents
+    assert DetectionLoop.MIDDLE.may_annotate_incidents
+    assert not DetectionLoop.OUTER.may_annotate_incidents
+
+
+def test_detection_loop_null_is_refused_like_the_schema_and_rust() -> None:
+    """Absent means no loop; an explicit null is schema-invalid and Rust refuses it too."""
+    note = _example("analysis-note.json")
+    note["detection_loop"] = None
+    with pytest.raises(ValidationError):
+        AnalysisNote.model_validate(note)

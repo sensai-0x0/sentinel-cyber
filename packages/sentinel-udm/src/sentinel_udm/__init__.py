@@ -9,8 +9,10 @@ Models, deterministic IDs and pure checks only: no I/O, no network clients.
 from __future__ import annotations
 
 from sentinel_udm.cloudevents import IncidentMessage, RawRecord
+from sentinel_udm.detection_loop import DetectionLoop
 from sentinel_udm.integrity import Violation, ViolationCode, check_integrity, check_wire
 from sentinel_udm.model import (
+    OBSERVABLE_TYPES,
     AnalysisNote,
     Analyst,
     Claim,
@@ -18,9 +20,12 @@ from sentinel_udm.model import (
     ExpectedIncident,
     HuntQuery,
     IncidentBundle,
+    ObservableTypeRow,
     Producer,
     Scenario,
     TechniqueStep,
+    entity_type_of_observable,
+    observable_type,
 )
 from sentinel_udm.ocsf import (
     ApiActivity,
@@ -42,6 +47,7 @@ from sentinel_udm.primitives import OCSF_VERSION, UDM_VERSION, Origin, SeverityI
 from sentinel_udm.stix import Indicator
 
 __all__ = [
+    "OBSERVABLE_TYPES",
     "OCSF_VERSION",
     "UDM_VERSION",
     "AnalysisNote",
@@ -51,6 +57,7 @@ __all__ = [
     "Claim",
     "DatastoreActivity",
     "DetectionFinding",
+    "DetectionLoop",
     "DnsActivity",
     "Entity",
     "Event",
@@ -64,6 +71,7 @@ __all__ = [
     "IncidentMessage",
     "Indicator",
     "NetworkActivity",
+    "ObservableTypeRow",
     "Origin",
     "ProcessActivity",
     "Producer",
@@ -80,4 +88,6 @@ __all__ = [
     "check_wire",
     "dump",
     "dumps",
+    "entity_type_of_observable",
+    "observable_type",
 ]
