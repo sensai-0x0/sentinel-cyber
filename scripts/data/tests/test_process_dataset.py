@@ -583,3 +583,93 @@ def test_unknown_source_type_names_never_reach_the_report(tmp_path: Path) -> Non
     assert "ignore-all-rules" not in report
     assert "| error | raw | ? | `envelope-time-no-zone` |" in report
     assert "## Sources without an input contract" in report
+
+
+# --- M1: the output never overwrites an input, and keeps a stable structure ---------------------
+def _write(path: Path, records: list[Any]) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(f"{json.dumps(r)}\n" for r in records), encoding="utf-8")
+    return path
+
+
+def test_out_inside_an_input_directory_is_refused(tmp_path: Path) -> None:
+    _write(tmp_path / "in" / "x.ndjson", [RAW])
+    argv = [str(tmp_path / "in"), "--out", str(tmp_path / "in" / "out")]
+    assert pd.main([*argv, "--report-dir", str(tmp_path / "r")], now=NOW) == 2
+
+
+def test_a_target_that_is_an_input_file_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _write(tmp_path / "in" / "x.ndjson", [RAW])
+    before = source.read_bytes()
+    monkeypatch.chdir(tmp_path)
+    assert pd.main(["in/x.ndjson", "--out", ".", "--report-dir", "r"], now=NOW) == 2
+    assert source.read_bytes() == before
+
+
+def test_duplicate_targets_are_refused(tmp_path: Path) -> None:
+    _write(tmp_path / "in" / "a.ndjson", [RAW])
+    (tmp_path / "in" / "a.json").write_text(json.dumps(RAW), encoding="utf-8")
+    argv = [str(tmp_path / "in"), "--out", str(tmp_path / "out")]
+    assert pd.main([*argv, "--report-dir", str(tmp_path / "r")], now=NOW) == 2
+    assert not (tmp_path / "out").exists()
+
+
+def test_inputs_outside_the_cwd_keep_their_structure(tmp_path: Path) -> None:
+    other = copy.deepcopy(RAW)
+    other["id"] = "log--00000000-0000-5000-8000-000000000001"
+    _write(tmp_path / "in" / "x" / "raw.ndjson", [RAW])
+    _write(tmp_path / "in" / "y" / "raw.ndjson", [RAW, other])
+    out = tmp_path / "out"
+    argv = [str(tmp_path / "in"), "--out", str(out), "--report-dir", str(tmp_path / "r")]
+    assert pd.main(argv, now=NOW) == 0
+    assert len((out / "in" / "x" / "raw.ndjson").read_text().splitlines()) == 1
+    assert len((out / "in" / "y" / "raw.ndjson").read_text().splitlines()) == 2
+
+
+def test_output_replaces_a_symlink_instead_of_writing_through_it(tmp_path: Path) -> None:
+    _write(tmp_path / "in" / "x.ndjson", [RAW])
+    victim = tmp_path / "victim.txt"
+    victim.write_text("untouched", encoding="utf-8")
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "x.ndjson").symlink_to(victim)
+    argv = [str(tmp_path / "in" / "x.ndjson"), "--out", str(out), "--report-dir", str(tmp_path)]
+    assert pd.main(argv, now=NOW) == 0
+    assert victim.read_text(encoding="utf-8") == "untouched"
+    assert not (out / "x.ndjson").is_symlink()
+    assert sorted(p.name for p in out.iterdir()) == ["x.ndjson"]  # no temp file left behind
+
+
+# --- M2: hostile file names --------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "name",
+    [
+        "a|b`c.ndjson",
+        "line\nbreak.ndjson",
+        "B02_Support_Escalation.ndjson",
+        "t01-known-malicious-indicator/raw.ndjson",
+    ],
+)
+def test_unsafe_file_names_are_withheld_and_not_copied(tmp_path: Path, name: str) -> None:
+    _write(tmp_path / "in" / name, [RAW])
+    out, reports = tmp_path / "out", tmp_path / "r"
+    assert pd.main([str(tmp_path / "in"), "--out", str(out), "--report-dir", str(reports)]) == 0
+    report = next(reports.iterdir()).read_text(encoding="utf-8")
+    stem = name.split("/", maxsplit=1)[0].split(".", maxsplit=1)[0]
+    assert stem not in report and stem.lower() not in report.lower()
+    assert "| 1 | (name withheld: unsafe) |" in report
+    written = [p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file()]
+    assert written == ["input-1.ndjson"]
+
+
+def test_inputs_are_listed_by_index_and_locations_use_it(tmp_path: Path) -> None:
+    bad = copy.deepcopy(RAW)
+    bad["time"] = "2026-11-20T09:12:03"
+    _write(tmp_path / "in" / "data.ndjson", [bad])
+    reports = tmp_path / "r"
+    assert pd.main([str(tmp_path / "in"), "--report-dir", str(reports)], now=NOW) == 1
+    report = next(reports.iterdir()).read_text(encoding="utf-8")
+    assert "| 1 | `in/data.ndjson` |" in report
+    assert "| #1:1 |" in report

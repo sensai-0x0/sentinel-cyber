@@ -30,8 +30,12 @@ may carry label material.
     uv run python scripts/data/process_dataset.py INPUT... [--out DIR] [--report-dir DIR] [--strict]
 
 Inputs are `.ndjson`/`.jsonl` files (one JSON object per line), `.json` files (an object or an
-array) or directories of them. Without `--out` the files are only checked. Exit status: 0 clean,
-1 records rejected or (without `--out`) label material found, 2 usage error.
+array) or directories of them. Without `--out` the files are only checked. With it, each input is
+written (to a temp file, then renamed) under its path relative to the cwd, or, outside the cwd,
+`<directory argument name>/<path under it>`; an input whose name is unsafe to print is written as
+`input-<n>.ndjson`. `--out` may not be or lie inside an input directory, no output may be an input,
+and no two inputs may write the same file. Exit status: 0 clean, 1 records rejected or (without
+`--out`) label material found, 2 usage error.
 """
 
 from __future__ import annotations
@@ -40,8 +44,10 @@ import argparse
 import base64
 import binascii
 import json
+import os
 import re
 import sys
+import tempfile
 import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator
@@ -218,6 +224,7 @@ UTC_Z = re.compile(
 )
 DATETIME_LIKE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}", re.ASCII)
 SAFE_SEGMENT = re.compile(r"^[A-Za-z0-9_@$.-]{1,64}$", re.ASCII)
+SAFE_NAME = re.compile(r"^[A-Za-z0-9_@+=,.-]{1,128}$", re.ASCII)  # one part of an input name
 # Nesting deeper than this is not telemetry; it is rejected before any recursive walk.
 MAX_DEPTH = 128
 
@@ -806,28 +813,111 @@ def parse_json(text: str | bytes) -> Json:
 def refuse_restricted(path: Path) -> None:
     lowered = str(path.resolve()).lower().replace("-", "_")
     if "ground_truth" in lowered or "groundtruth" in lowered:
-        raise UsageError(f"{path}: ground truth is restricted; this tool never reads it")
+        raise UsageError(f"{display(path)}: ground truth is restricted; this tool never reads it")
 
 
-def refuse_overwrite(out: Path, files: list[Path]) -> None:
-    if any(out.resolve() == f.resolve().parent for f in files):
-        raise UsageError("--out must not be an input directory")
+@dataclass(frozen=True, slots=True)
+class Input:
+    """One input file. `label` is its relative name; it is input too (M2), so the report and the
+    output use it only if `safe`, and otherwise the index."""
+
+    index: int
+    path: Path
+    label: str
+    safe: bool
+
+    @property
+    def shown(self) -> str:
+        return f"`{self.label}`" if self.safe else "(name withheld: unsafe)"
+
+    def target(self, out: Path) -> Path:
+        if self.safe:
+            return out / Path(self.label).with_suffix(".ndjson")
+        return out / f"input-{self.index}.ndjson"
 
 
-def expand(inputs: list[Path]) -> list[Path]:
-    files: list[Path] = []
+def label_for(path: Path, root: Path | None, base: Path) -> str:
+    """A stable relative name: relative to the cwd when inside it, else `<dir name>/<path under
+    the directory argument>` (or the file name for a file argument)."""
+    try:
+        return path.resolve().relative_to(base.resolve()).as_posix()
+    except ValueError:
+        pass
+    if root is None:
+        return path.name
+    return f"{root.resolve().name or 'input'}/{path.relative_to(root).as_posix()}"
+
+
+def safe_name(label: str, is_label_value: Callable[[str], bool]) -> bool:
+    """A name safe to print and to copy into --out: plain ASCII parts, no control characters, no
+    `|` or backticks (Markdown), no `..`, and no part that matches a label value."""
+    parts = label.split("/")
+    return all(SAFE_NAME.match(part) and part not in {".", ".."} for part in parts) and not any(
+        is_label_value(part) for part in parts
+    )
+
+
+def expand(inputs: list[Path], *, base: Path, is_label_value: Callable[[str], bool]) -> list[Input]:
+    found: list[tuple[Path, Path | None]] = []
     for item in inputs:
         refuse_restricted(item)
         if item.is_dir():
-            found = sorted(p for p in item.rglob("*") if p.suffix in DATA_SUFFIXES and p.is_file())
-            for path in found:
+            files = sorted(p for p in item.rglob("*") if p.suffix in DATA_SUFFIXES and p.is_file())
+            for path in files:
                 refuse_restricted(path)
-            files.extend(found)
+            found.extend((path, item) for path in files)
         elif item.is_file():
-            files.append(item)
+            found.append((item, None))
         else:
-            raise UsageError(f"{item}: no such file or directory")
-    return files
+            raise UsageError(f"{display(item)}: no such file or directory")
+    result: list[Input] = []
+    for index, (path, root) in enumerate(found, start=1):
+        label = label_for(path, root, base)
+        result.append(Input(index, path, label, safe_name(label, is_label_value)))
+    return result
+
+
+def plan_outputs(inputs: list[Input], dirs: list[Path], out: Path) -> dict[int, Path]:
+    """Each input's output file. Refuses (M1) an --out that is or is inside an input directory,
+    a target that is an input file, and two inputs that would write the same file."""
+    out_resolved = out.resolve()
+    for directory in dirs:
+        if out_resolved.is_relative_to(directory.resolve()):
+            raise UsageError("--out must not be, or be inside, an input directory")
+    sources = {item.path.resolve() for item in inputs}
+    if any(out_resolved == source.parent for source in sources):
+        raise UsageError("--out must not be an input directory")
+    targets: dict[int, Path] = {}
+    seen: dict[str, int] = {}
+    for item in inputs:
+        target = item.target(out)
+        resolved = target.resolve()
+        if resolved in sources:
+            raise UsageError(f"input #{item.index}: its output would overwrite an input file")
+        key = str(resolved).casefold()  # case-insensitive file systems collide too
+        if key in seen:
+            raise UsageError(f"inputs #{seen[key]} and #{item.index} would write the same file")
+        seen[key] = item.index
+        targets[item.index] = target
+    return targets
+
+
+def write_atomic(target: Path, lines: list[str]) -> None:
+    """Write via a temp file in the same directory and rename: no partial file, and an existing
+    symlink at the target is replaced, never written through."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    handle, temp = tempfile.mkstemp(dir=target.parent, prefix=".process-dataset-", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.writelines(f"{line}\n" for line in lines)
+        Path(temp).replace(target)
+    finally:
+        Path(temp).unlink(missing_ok=True)
+
+
+def display(path: Path) -> str:
+    """A path for an error message: control characters escaped (it may be a hostile name)."""
+    return str(path).encode("unicode_escape").decode("ascii")
 
 
 def parse_line(data: bytes) -> Json:
@@ -859,22 +949,20 @@ def records(path: Path) -> Iterator[tuple[int, Json]]:
 
 # --- run ---------------------------------------------------------------------------------------
 def process(
-    files: list[Path],
+    inputs: list[Input],
     *,
-    out_dir: Path | None,
+    targets: dict[int, Path] | None,
     checker: Checker,
     redactor: Redactor,
     strict: bool,
-    base: Path,
 ) -> Report:
     report = Report()
-    for path in files:
-        label = relative(path, base)
-        report.files.append(label)
+    for item in inputs:
+        report.files.append(item.shown)
         clean: list[str] = []
-        for number, record in records(path):
+        for number, record in records(item.path):
             report.read += 1
-            where = f"{label}:{number}"
+            where = f"#{item.index}:{number}"
             if isinstance(record, Bad) or not isinstance(record, dict):
                 code = record.code if isinstance(record, Bad) else "record-not-a-json-object"
                 report.add(Finding(code, "error", "unknown", "?", "(root)"), where)
@@ -911,10 +999,8 @@ def process(
             else:
                 clean.append(line)
                 report.written += 1
-        if out_dir is not None and clean:
-            target = out_dir / Path(label).with_suffix(".ndjson")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text("".join(f"{line}\n" for line in clean), encoding="utf-8")
+        if targets is not None and clean:
+            write_atomic(targets[item.index], clean)
     return report
 
 
@@ -987,6 +1073,14 @@ def render(report: Report, *, now: datetime, out_dir: Path | None, strict: bool)
         "Records by kind: "
         + (", ".join(f"{k} {n}" for k, n in sorted(report.by_kind.items())) or "none"),
         "",
+        "## Inputs",
+        "Locations below are `#<input>:<line>`. A name that is not plain ASCII, holds Markdown or",
+        "control characters, or matches a label value is withheld (and not copied to --out).",
+        "",
+        "| # | File |",
+        "|---|---|",
+        *(f"| {index} | {shown} |" for index, shown in enumerate(report.files, start=1)),
+        "",
     ]
     order = {"error": 0, "inconsistency": 1, "fixed": 2}
     findings = sorted(
@@ -1057,27 +1151,28 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
     )
     args = parser.parse_args(argv)
     now = now or datetime.now(UTC)
-    try:
-        files = expand(args.inputs)
-        if args.out is not None:
-            refuse_restricted(args.out)
-            refuse_overwrite(args.out, files)
-    except UsageError as error:
-        sys.stderr.write(f"error: {error}\n")
-        return 2
     canonical = json.loads(CANONICAL.read_text(encoding="utf-8"))
     redactor = Redactor(
         catalogue_names(),
         contract_keys(args.source_schemas),
         known_keys(canonical, args.source_schemas),
     )
+    try:
+        inputs = expand(args.inputs, base=Path.cwd(), is_label_value=redactor.value)
+        targets = None
+        if args.out is not None:
+            refuse_restricted(args.out)
+            dirs = [item for item in args.inputs if item.is_dir()]
+            targets = plan_outputs(inputs, dirs, args.out)
+    except UsageError as error:
+        sys.stderr.write(f"error: {error}\n")
+        return 2
     report = process(
-        files,
-        out_dir=args.out,
+        inputs,
+        targets=targets,
         checker=Checker(canonical, args.source_schemas, redactor.paths),
         redactor=redactor,
         strict=args.strict,
-        base=Path.cwd(),
     )
     args.report_dir.mkdir(parents=True, exist_ok=True)
     report_path = (
