@@ -149,10 +149,8 @@ The full format is `data-model/v1/README.md`. A mapping (`sentinel-mapping/v1`) 
 Shared transforms (`copy`, `int`, `pid`, `port`, `ip`, `split_user`, `rfc3339_utc`, `naive_utc`,
 `pg_utc`, …) are defined once in the README.
 
-One mismatch between the spec text and the code: the README defines `rfc3339_utc` as "no `Z` is
-`Malformed`", but the existing Windows code reads `@timestamp` with `source_time` and
-`NaiveZone::Reject`, which converts an offset to UTC and rejects only a missing zone. Plan 0006
-describes the code's behaviour. The transform text should be updated in step C.
+`rfc3339_utc` accepts `Z` or a numeric offset and converts to UTC, as the Rust `source_time` with
+`NaiveZone::Reject` does; a missing zone is `Malformed`.
 
 ## 6. Vectors, and how they drive tests
 
@@ -222,7 +220,8 @@ cargo test -p sentinel-normalise
 ## 8. Open items
 
 - Step C (seven new sources, the new Sysmon and Windows Security kinds, the `delta` changes,
-  dispatch on record kind) and step D (the `data-model` gate) are not started.
+  dispatch on record kind) is not started. Step D is half done: the vectors are gated against their
+  contracts (`data-model vectors`, `data-model mappings`); the normalised-output half needs step C.
 - No criterion benchmarks exist for `sentinel-normalise` yet (plan 0002 follow-up;
   `performance.md` budgets).
 - The open questions in `data-model/v1/README.md` (missing required `actor` and `src_endpoint`,

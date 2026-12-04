@@ -134,7 +134,7 @@ Envelope attributes:
 | `specversion` | `"1.0"` |
 | `id` | `RawRecord`: a `log--` ID. `IncidentMessage`: an `inc--` ID. |
 | `source` | URI reference, not empty. |
-| `type` | `com.github.sensai-0x0.sentinel.<kind>.<name>.v2`. A raw record is `…sentinel.raw.<source type>.v2`. An incident message is exactly `…sentinel.incident.correlated.v2` or `…sentinel.incident.analysed.v2`. |
+| `type` | `com.github.sensai-0x0.sentinel.<segment>[.<segment>…].v2` (one or more segments). A raw record is `…sentinel.raw.<source type>.v2`. An incident message is exactly `…sentinel.incident.correlated.v2` or `…sentinel.incident.analysed.v2`. |
 | `time` | `Timestamp` (UTC). |
 | `subject` | Required on `RawRecord`. The schema says it is `<index>/<document id>`. See section 11 for the simulator difference. |
 | `datacontenttype` | `application/json` or `text/plain`. `IncidentMessage`: `application/json` only. |
@@ -220,8 +220,8 @@ Each class pins `class_uid`, `category_uid` and its `activity_id` enum. The exte
 Events carry `severity_id` 1 (Informational) unless the mapping says otherwise. Severity belongs
 to detection, not to normalisation.
 
-The six classes the reference scenario uses (1001, 1007, 3002, 4001, 4006, 201004) are the
-original v2 set. 4002, 4003, 6003, 6005 and 6006 were added additively by plan 0006 step A. The
+The original v2 set is six classes (1001, 1007, 3002, 4001, 4006, 201004); the reference scenario
+uses five of them (all but 1001). 4002, 4003, 6003, 6005 and 6006 were added additively by plan 0006 step A. The
 schema's `$comment` is the changelog.
 
 ### 4.6 Findings
@@ -318,7 +318,7 @@ input to the system under test (invariant 10, ADR 0005).
 |---|---|
 | `Scenario` | Closed. `id`, `udm_version`, `origin` (always `synthetic`), `name` (kebab case), `description`, `kind` (`attack`, `benign`, `mixed`, `adversarial`), `attack_version`, `ocsf_version`, `files`, `expected_incidents`, `benign_refs`. Optional: `author`, `atlas_version`. |
 | `files` | Closed. File names for `raw`, `events`, `entities`, `indicators` (NDJSON). At least `raw` or `events`. |
-| `ExpectedIncident` | Closed. `label`, `min_severity_id` (4 or 5), `techniques` (at least one), `ordered`, and `event_refs` or `raw_refs` (at least one of them), `entity_refs`. |
+| `ExpectedIncident` | Closed. `label`, `min_severity_id` (4 or 5), `techniques` (at least one), and `event_refs` or `raw_refs` (at least one of them). Optional: `ordered` (default false), `entity_refs`. |
 | `benign_refs` | `evt--` or `log--` IDs that must never be a member of a forwarded incident. |
 
 `raw_refs` resolve to events through `metadata.original_event_uid`.
@@ -522,16 +522,10 @@ Open questions recorded in `data-model/v1/README.md` ("Open questions"):
   absent or invalid.
 - No observable type yet for `domain`, `url` and `cloud_resource` entities.
 - The simulator's `subject` is a host, UPN or database host, not `<index>/<document id>`.
-
-Two further points, found while writing this guide:
-
-- Because of the `subject` difference, a simulator-shaped raw record (and every
-  `data-model/v1/vectors/` input) fails the lineage check in `sentinel-eval validate`
-  ("subject is not <index>/<document id>"). The vectors are not in any `sentinel-eval` gate today,
+- Lineage check on vectors: because of the `subject` difference, a simulator-shaped raw record
+  (and every `data-model/v1/vectors/` input) fails the lineage check in `sentinel-eval validate`
+  ("subject is not <index>/<document id>"). No gate runs `sentinel-eval validate` on the vectors,
   so nothing fails yet. Decide this before the emitter publishes.
-- The README's last open question ("`envelope.build()` sets no `sentinelsourcetype`") is out of
-  date: `simulator/emitter/envelope.py` now sets it, and `scripts/data_model/gen_vectors.py` asserts
-  it.
 
 ## 12. How to change the model safely
 
@@ -557,7 +551,8 @@ Use the `/contract-change` skill. It walks the same steps. In short:
    implementation, and a mutation test, on both sides.
 6. **Examples and generator.** Every type has a valid example in `schemas/udm/v2/examples/`. The
    examples are generated: edit `scripts/synthetic/reference_scenario.py` or
-   `scripts/synthetic/class_examples.py` and re-run it. Add the new file to the example lists in
+   `scripts/synthetic/class_examples.py`, then re-run `scripts/synthetic/reference_scenario.py`
+   (it writes every example; `class_examples.py` has no entry point). Add the new file to the example lists in
    `crates/sentinel-core/tests/udm_contract.rs` and `packages/sentinel-udm/tests/test_roundtrip.py`.
    If normalisation changes, `crates/sentinel-normalise` changes with it.
 7. **Normalisation layer.** If a mapping targets the new attribute, update the mapping in
