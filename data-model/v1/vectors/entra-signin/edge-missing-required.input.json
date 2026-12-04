@@ -1,0 +1,50 @@
+{
+  "data": {
+    "callerIpAddress": "192.0.2.76",
+    "category": "SignInLogs",
+    "correlationId": "79806934-8a0a-56d8-93d1-6a057bebe12c",
+    "identity": "user_0001@corp.example",
+    "operationName": "Sign-in activity",
+    "properties": {
+      "appDisplayName": "Office 365 Exchange Online",
+      "appId": "8b7a1ba5-fbcf-576a-886e-bfa8f37bcf96",
+      "authenticationRequirement": "multiFactorAuthentication",
+      "clientAppUsed": "Browser",
+      "conditionalAccessStatus": "success",
+      "createdDateTime": "2026-12-01T09:00:00.000Z",
+      "deviceDetail": {
+        "deviceId": "1c834d9c-1b08-5cd2-9de5-b33af9c21ac6",
+        "displayName": "au-sim-win-189",
+        "isCompliant": true,
+        "operatingSystem": "Windows",
+        "trustType": "Azure AD joined"
+      },
+      "id": "71e90448-1051-5e16-9ad0-b69c12257549",
+      "ipAddress": "192.0.2.76",
+      "isInteractive": true,
+      "location": {
+        "countryOrRegion": "AU"
+      },
+      "riskLevelDuringSignIn": "none",
+      "status": {
+        "errorCode": 0,
+        "failureReason": null
+      },
+      "userId": "a9286f95-9477-5687-b0a7-182e5929d089"
+    },
+    "resourceId": "/tenants/corp/providers/Microsoft.aadiam",
+    "resultDescription": "",
+    "resultType": "0",
+    "time": "2026-12-01T09:00:00.000Z"
+  },
+  "datacontenttype": "application/json",
+  "id": "log--80fb265f-a32c-5a68-bc47-ed8702660821",
+  "sentinelorigin": "synthetic",
+  "sentinelsourcetype": "entra-signin",
+  "source": "/sentinel/simulator/data-model-v1-vectors/entra-signin",
+  "specversion": "1.0",
+  "subject": "user_0001@corp.example",
+  "time": "2026-12-01T09:00:00.000Z",
+  "traceparent": "00-534802465b8f524f96558a8779e3a318-6671f2503d1758b5-01",
+  "type": "com.github.sensai-0x0.sentinel.raw.entra-signin.v2"
+}

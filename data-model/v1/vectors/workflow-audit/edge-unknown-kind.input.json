@@ -1,0 +1,24 @@
+{
+  "data": {
+    "action": "purchase_order.create",
+    "actor": "user_0001@corp.example",
+    "actor_department": "customer_operations",
+    "application": "unregistered-app",
+    "audit_id": "336e2300-7d3c-576c-8c15-790eabc9455f",
+    "client_ip": "192.0.2.76",
+    "object_id": "po_000412",
+    "object_type": "purchase_order",
+    "outcome": "success",
+    "timestamp": "2026-12-01T09:00:00.000Z"
+  },
+  "datacontenttype": "application/json",
+  "id": "log--d823d5e0-73f7-56cd-8816-8ee27c260f37",
+  "sentinelorigin": "synthetic",
+  "sentinelsourcetype": "workflow-audit",
+  "source": "/sentinel/simulator/data-model-v1-vectors/workflow-audit",
+  "specversion": "1.0",
+  "subject": "user_0001@corp.example",
+  "time": "2026-12-01T09:00:00.000Z",
+  "traceparent": "00-5b3acc71e0785753a7db36e99851c8b2-22316fdf5c3f5e15-01",
+  "type": "com.github.sensai-0x0.sentinel.raw.workflow-audit.v2"
+}

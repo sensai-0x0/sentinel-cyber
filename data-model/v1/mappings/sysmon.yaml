@@ -1,0 +1,238 @@
+# Sysmon (Windows and Linux), Winlogbeat shape -> OCSF 1.10.0.
+# Format: data-model/v1/README.md ("Mapping format"). Event content is hostile data.
+#
+# Rust: crates/sentinel-normalise/src/sysmon.rs implements kinds 1, 3 and 10 today
+# (`rust: existing`). Kinds 5, 11 and 22 are new (`rust: new`). Every `delta:` line is a change
+# step C makes to the existing code; nothing else about the existing kinds changes, so the
+# reference scenario's golden output stays byte for byte the same.
+format: sentinel-mapping/v1
+source: sysmon
+input_schema: ../sources/sysmon.schema.json
+ocsf_version: 1.10.0
+
+product: {name: Sysmon, vendor_name: Microsoft}
+profiles: [host, datetime]
+time: {from: "@timestamp", transform: rfc3339_utc}
+event_code: {from: winlog.event_id, transform: int_text}
+
+discriminator:
+  from: winlog.event_id
+  transform: int                 # JSON integer or a string of ASCII digits; anything else is Malformed
+  before_dispatch:               # read before the kind is known; a problem here is Malformed
+    - data must be a JSON object
+    - winlog must be a JSON object
+    - winlog.event_id (int)
+    - winlog.event_data must be present and a JSON object
+  kinds: {1: process_create, 3: network_connect, 5: process_terminate, 10: process_access, 11: file_create, 22: dns_query}
+  otherwise: Unsupported
+
+# Applied to every kind, after dispatch.
+common:
+  - {from: winlog.computer_name, to: device.hostname, transform: copy, required: true}
+  - {const: 0, to: device.type_id}
+  - {const: Unknown, to: device.type}
+  - from: winlog.provider_name
+    to: device.os
+    transform: lookup:sysmon_os
+    note: >-
+      delta: the existing code always writes Windows. Linux-Sysmon gives Linux; anything else,
+      or no provider_name, gives Windows. provider_name is consumed (not in unmapped).
+  - {from: winlog.channel, to: unmapped, required: true, note: "kept as unmapped[winlog.channel]"}
+  - {from: winlog.record_id, to: unmapped, required: true, note: "kept as unmapped[winlog.record_id]"}
+
+entities_common:
+  - {entity: host, observable: device.hostname, type_id: 1, key: lower(winlog.computer_name)}
+
+kinds:
+  process_create:
+    rust: existing (Sysmon1)
+    class: {uid: 1007, name: Process Activity, category_uid: 1, category_name: System Activity}
+    activity: {id: 1, name: Launch}
+    type_uid: 100701
+    status: none
+    fields:
+      - {from: winlog.event_data.ProcessId, to: process.pid, transform: pid, required: true}
+      - {from: winlog.event_data.ProcessGuid, to: process.uid, transform: truthy, note: "delta: optional (existing code requires it)"}
+      - {from: winlog.event_data.Image, to: process.name, transform: basename, required: true}
+      - {from: winlog.event_data.Image, to: process.file, transform: regular_file, required: true}
+      - {from: winlog.event_data.Hashes, to: process.file.hashes, transform: sysmon_hashes, note: "absent, null or empty: no hashes attribute"}
+      - {from: winlog.event_data.CommandLine, to: process.cmd_line, transform: copy, required: true}
+      - {from: "@timestamp", to: process.created_time, transform: rfc3339_utc}
+      - {from: winlog.event_data.User, to: process.user, transform: split_user, required: true}
+      - {from: winlog.event_data.User, to: actor.user, transform: split_user, required: true}
+      - {from: winlog.event_data.ParentProcessId, to: process.parent_process.pid, transform: pid, note: "delta: optional (existing code requires it)"}
+      - {from: winlog.event_data.ParentProcessGuid, to: process.parent_process.uid, transform: truthy, note: "delta: optional"}
+      - {from: winlog.event_data.ParentImage, to: process.parent_process.name, transform: basename, required: true}
+      - {from: winlog.event_data.ParentImage, to: process.parent_process.file, transform: regular_file, required: true}
+      - {from: winlog.event_data.ParentCommandLine, to: process.parent_process.cmd_line, transform: truthy, note: "delta: null means absent (existing code rejects null)"}
+      - {copy_of: process.parent_process, to: actor.process}
+    entities:
+      - {entity: user, observable: actor.user, type_id: 4, key: user_key(winlog.event_data.User)}
+      - {entity: process, observable: process, type_id: 25, key: process_key(winlog.computer_name, winlog.event_data.ProcessGuid), when: ProcessGuid present}
+      - {entity: process, observable: actor.process, type_id: 25, key: process_key(winlog.computer_name, winlog.event_data.ParentProcessGuid), when: ParentProcessGuid present}
+      - {entity: file, observable: process.file.hashes, type_id: 8, key: each SHA-256 value of process.file.hashes}
+    unmapped: default        # e.g. UtcTime, IntegrityLevel, CurrentDirectory, LogonId as winlog.event_data.<name>
+
+  network_connect:
+    rust: existing (Sysmon3)
+    class: {uid: 4001, name: Network Activity, category_uid: 4, category_name: Network Activity}
+    activity: {id: 1, name: Open}
+    type_uid: 400101
+    status: none
+    fields:
+      - {from: winlog.event_data.User, to: actor.user, transform: split_user, note: "delta: optional (the simulator emits no User for event 3)"}
+      - {from: winlog.event_data.ProcessId, to: actor.process.pid, transform: pid, required: true}
+      - {from: winlog.event_data.ProcessGuid, to: actor.process.uid, transform: truthy, note: "delta: optional"}
+      - {from: winlog.event_data.Image, to: actor.process.name, transform: basename, required: true}
+      - {from: winlog.event_data.Image, to: actor.process.file, transform: regular_file, required: true}
+      - {from: winlog.event_data.SourceIp, to: src_endpoint.ip, transform: ip, required: true}
+      - {from: winlog.event_data.SourcePort, to: src_endpoint.port, transform: port, required: true, note: "delta: a decimal string is accepted too"}
+      - {from: winlog.event_data.DestinationIp, to: dst_endpoint.ip, transform: ip, required: true}
+      - {from: winlog.event_data.DestinationPort, to: dst_endpoint.port, transform: port, required: true, note: "delta: a decimal string is accepted too"}
+      - {from: winlog.event_data.Protocol, to: connection_info.protocol_name, transform: copy, required: true}
+      - {from: winlog.event_data.Protocol, to: connection_info.protocol_num, transform: lookup:ip_protocol, required: true, note: "tcp or udp; anything else is Malformed (existing)"}
+      - {from: winlog.event_data.Initiated, to: connection_info.direction_id, transform: lookup:sysmon_direction, required: true}
+      - {from: winlog.event_data.Initiated, to: connection_info.direction, transform: lookup:sysmon_direction, required: true}
+    entities:
+      - {entity: user, observable: actor.user, type_id: 4, key: user_key(winlog.event_data.User), when: User present}
+      - {entity: process, observable: actor.process, type_id: 25, key: process_key(winlog.computer_name, winlog.event_data.ProcessGuid), when: ProcessGuid present}
+      - {entity: ip, observable: src_endpoint.ip, type_id: 2, key: winlog.event_data.SourceIp, when: valid IP}
+      - {entity: ip, observable: dst_endpoint.ip, type_id: 2, key: winlog.event_data.DestinationIp, when: valid IP}
+    unmapped: default        # e.g. SourceIsIpv6, DestinationHostname; an invalid SourceIp or DestinationIp
+
+  process_terminate:
+    rust: new
+    class: {uid: 1007, name: Process Activity, category_uid: 1, category_name: System Activity}
+    activity: {id: 2, name: Terminate}
+    type_uid: 100702
+    status: none
+    fields:
+      - {from: winlog.event_data.ProcessId, to: process.pid, transform: pid, required: true}
+      - {from: winlog.event_data.ProcessGuid, to: process.uid, transform: truthy}
+      - {from: winlog.event_data.Image, to: process.name, transform: basename, required: true}
+      - {from: winlog.event_data.Image, to: process.file, transform: regular_file, required: true}
+      - {from: "@timestamp", to: process.terminated_time, transform: rfc3339_utc}
+      - {from: winlog.event_data.User, to: process.user, transform: split_user}
+      - {from: winlog.event_data.User, to: actor.user, transform: split_user}
+      - {copy_of: process, without: [user], to: actor.process, note: "OCSF: an exiting process is both actor.process and process"}
+    entities:
+      - {entity: user, observable: actor.user, type_id: 4, key: user_key(winlog.event_data.User), when: User present}
+      - {entity: process, observable: process, type_id: 25, key: process_key(winlog.computer_name, winlog.event_data.ProcessGuid), when: ProcessGuid present}
+    unmapped: default
+
+  process_access:
+    rust: existing (Sysmon10)
+    class: {uid: 1007, name: Process Activity, category_uid: 1, category_name: System Activity}
+    activity: {id: 3, name: Open}
+    type_uid: 100703
+    status: none
+    fields:
+      - {from: winlog.event_data.SourceUser, to: actor.user, transform: split_user, required: true}
+      - {from: winlog.event_data.SourceProcessId, to: actor.process.pid, transform: pid, required: true}
+      - {from: winlog.event_data.SourceProcessGUID, to: actor.process.uid, transform: copy, required: true}
+      - {from: winlog.event_data.SourceImage, to: actor.process.name, transform: basename, required: true}
+      - {from: winlog.event_data.SourceImage, to: actor.process.file, transform: regular_file, required: true}
+      - {from: winlog.event_data.TargetProcessId, to: process.pid, transform: pid, required: true}
+      - {from: winlog.event_data.TargetProcessGUID, to: process.uid, transform: copy, required: true}
+      - {from: winlog.event_data.TargetImage, to: process.name, transform: basename, required: true}
+      - {from: winlog.event_data.TargetImage, to: process.file, transform: regular_file, required: true}
+      - {from: winlog.event_data.GrantedAccess, to: actual_permissions, transform: hex_int, required: true}
+    entities:
+      - {entity: user, observable: actor.user, type_id: 4, key: user_key(winlog.event_data.SourceUser)}
+      - {entity: process, observable: actor.process, type_id: 25, key: process_key(winlog.computer_name, winlog.event_data.SourceProcessGUID)}
+      - {entity: process, observable: process, type_id: 25, key: process_key(winlog.computer_name, winlog.event_data.TargetProcessGUID)}
+    unmapped: default        # e.g. SourceThreadId, CallTrace
+
+  file_create:
+    rust: new
+    class: {uid: 1001, name: File System Activity, category_uid: 1, category_name: System Activity}
+    activity: {id: 1, name: Create}
+    type_uid: 100101
+    status: none
+    fields:
+      - {from: winlog.event_data.TargetFilename, to: file, transform: regular_file, required: true}
+      - {from: winlog.event_data.ProcessId, to: actor.process.pid, transform: pid, required: true}
+      - {from: winlog.event_data.ProcessGuid, to: actor.process.uid, transform: truthy}
+      - {from: winlog.event_data.Image, to: actor.process.name, transform: basename, required: true}
+      - {from: winlog.event_data.Image, to: actor.process.file, transform: regular_file, required: true}
+      - {from: winlog.event_data.User, to: actor.user, transform: split_user}
+    entities:
+      - {entity: user, observable: actor.user, type_id: 4, key: user_key(winlog.event_data.User), when: User present}
+      - {entity: process, observable: actor.process, type_id: 25, key: process_key(winlog.computer_name, winlog.event_data.ProcessGuid), when: ProcessGuid present}
+    unmapped: default        # e.g. CreationUtcTime, UtcTime
+
+  dns_query:
+    rust: new
+    class: {uid: 4003, name: DNS Activity, category_uid: 4, category_name: Network Activity}
+    activity: {id: 6, name: Traffic}
+    note: >-
+      Sysmon 22 is written when the DnsQuery call returns, with the query and its results, so it
+      is Traffic (6, request and response), not Query (1) or Response (2).
+    type_uid: 400306
+    status:
+      from: winlog.event_data.QueryStatus
+      transform: lookup:dns_query_status_to_status
+      note: absent or null -> status_id not set
+    fields:
+      - {from: winlog.event_data.QueryName, to: query.hostname, transform: copy, required: true}
+      - {from: winlog.event_data.QueryStatus, to: rcode_id, transform: lookup:windows_dns_rcode}
+      - {from: winlog.event_data.QueryStatus, to: rcode, transform: lookup:windows_dns_rcode}
+      - {from: winlog.event_data.QueryResults, to: "answers[]", transform: sysmon_query_results, note: "absent, null or empty: no answers attribute"}
+      - {from: winlog.event_data.ProcessId, to: actor.process.pid, transform: pid, required: true}
+      - {from: winlog.event_data.ProcessGuid, to: actor.process.uid, transform: truthy}
+      - {from: winlog.event_data.Image, to: actor.process.name, transform: basename, required: true}
+      - {from: winlog.event_data.Image, to: actor.process.file, transform: regular_file, required: true}
+      - {from: winlog.event_data.User, to: actor.user, transform: split_user}
+    entities:
+      - {entity: domain, observable: query.hostname, type_id: pending, key: lower(winlog.event_data.QueryName)}
+      - {entity: ip, observable: "answers.rdata", type_id: 2, key: "each answers[].rdata that is a valid IP"}
+      - {entity: user, observable: actor.user, type_id: 4, key: user_key(winlog.event_data.User), when: User present}
+      - {entity: process, observable: actor.process, type_id: 25, key: process_key(winlog.computer_name, winlog.event_data.ProcessGuid), when: ProcessGuid present}
+    unmapped: default
+
+lookups:
+  sysmon_os:
+    Linux-Sysmon: {name: Linux, type_id: 200, type: Linux}
+    otherwise: {name: Windows, type_id: 100, type: Windows}
+  ip_protocol:
+    tcp: 6
+    udp: 17
+    otherwise: Malformed
+  sysmon_direction:
+    "true": {direction_id: 2, direction: Outbound}     # JSON true, or the string in any letter case
+    otherwise: {direction_id: 1, direction: Inbound}
+  windows_dns_rcode:                                   # QueryStatus is a Windows DNS status code
+    "0": {rcode_id: 0, rcode: NoError}
+    "9003": {rcode_id: 3, rcode: NXDomain}             # DNS_ERROR_RCODE_NAME_ERROR
+    otherwise: other                                   # rcode_id 99, rcode Other, value kept in unmapped
+  dns_query_status_to_status:
+    "0": {status_id: 1, status: Success}
+    otherwise: {status_id: 2, status: Failure}
+  dns_rr_type:                                         # for `type:  N value` entries of QueryResults
+    "1": A
+    "2": NS
+    "5": CNAME
+    "6": SOA
+    "12": PTR
+    "15": MX
+    "16": TXT
+    "28": AAAA
+    "33": SRV
+    otherwise: unset
+
+# Transforms used only here. The shared ones are defined in the README.
+transforms:
+  sysmon_hashes: >-
+    Split on `,`; each entry `ALGO=hex`. MD5 -> algorithm_id 1 "MD5" (32 hex), SHA1 -> 2 "SHA-1"
+    (40), SHA256 -> 3 "SHA-256" (64), IMPHASH -> 18 "Imphash" (32); the value is lower-cased.
+    An entry with an unknown algorithm, a wrong length, non-hex digits or no `=` is dropped,
+    and then the whole source value is kept in unmapped[winlog.event_data.Hashes]. (existing)
+  sysmon_query_results: >-
+    Split on `;`, trim, drop empty entries. An entry `::ffff:a.b.c.d` is rdata `a.b.c.d`, type A.
+    An entry that parses as an IPv6 address is rdata as written, type AAAA. An entry
+    `type: N value` (any spaces) is rdata `value`, type lookup:dns_rr_type(N). Any other entry is
+    rdata as written with no type.
+  pid: >-
+    A JSON integer, or a string of ASCII digits (an optional leading `-` on a JSON integer).
+    Beyond i64 is Malformed (out of range). (existing)
+  hex_int: Python int(value, 16) of a string, e.g. 0x1410 -> 5136. (existing)

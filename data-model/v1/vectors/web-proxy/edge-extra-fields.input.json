@@ -1,0 +1,40 @@
+{
+  "data": {
+    "action": "allowed",
+    "bytes_in": 75460,
+    "bytes_out": 1096,
+    "category": "business",
+    "client_ip": "192.0.2.76",
+    "dest_ip": "198.51.100.12",
+    "dest_port": 443,
+    "device": "au-sim-win-189",
+    "host": "teams.saas.example",
+    "method": "GET",
+    "request_id": "20266178-2808-52b7-ab37-59ad65d80b63",
+    "status": 200,
+    "timestamp": "2026-12-01T09:00:00.000Z",
+    "url": "https://teams.saas.example/api/v1/presence",
+    "user": "user_0001@corp.example",
+    "user_agent": "Mozilla/5.0 (X11; Linux x86_64)",
+    "x_collector": {
+      "x_vendor_extension": {
+        "flag": true,
+        "nested": [
+          1,
+          "two",
+          null
+        ]
+      }
+    }
+  },
+  "datacontenttype": "application/json",
+  "id": "log--42bd4686-36c0-5780-901e-827fb885563d",
+  "sentinelorigin": "synthetic",
+  "sentinelsourcetype": "web-proxy",
+  "source": "/sentinel/simulator/data-model-v1-vectors/web-proxy",
+  "specversion": "1.0",
+  "subject": "au-sim-win-189.corp.example",
+  "time": "2026-12-01T09:00:00.000Z",
+  "traceparent": "00-2430c170d7405d9298ece3bb1f017735-03e9e6a249055373-01",
+  "type": "com.github.sensai-0x0.sentinel.raw.web-proxy.v2"
+}

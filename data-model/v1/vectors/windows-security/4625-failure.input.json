@@ -1,0 +1,32 @@
+{
+  "data": {
+    "@timestamp": "2026-12-01T09:02:00.000Z",
+    "winlog": {
+      "channel": "Security",
+      "computer_name": "au-sim-win-189.corp.example",
+      "event_data": {
+        "AuthenticationPackageName": "Negotiate",
+        "IpAddress": "127.0.0.1",
+        "LogonType": 2,
+        "Status": "0xc000006d",
+        "SubStatus": "0xc000006a",
+        "TargetDomainName": "CORP",
+        "TargetUserName": "user_0001",
+        "WorkstationName": "AU-SIM-WIN-189"
+      },
+      "event_id": 4625,
+      "provider_name": "Microsoft-Windows-Security-Auditing",
+      "record_id": "cb47fa30-90fb-54a8-b608-7512c19172a2"
+    }
+  },
+  "datacontenttype": "application/json",
+  "id": "log--335fd872-ca61-5bbe-a692-c34882dd9e35",
+  "sentinelorigin": "synthetic",
+  "sentinelsourcetype": "windows-security",
+  "source": "/sentinel/simulator/data-model-v1-vectors/windows-security",
+  "specversion": "1.0",
+  "subject": "au-sim-win-189.corp.example",
+  "time": "2026-12-01T09:02:00.000Z",
+  "traceparent": "00-d2cebf61acdb576db5f7d60966412764-755fdf66da5f5eb6-01",
+  "type": "com.github.sensai-0x0.sentinel.raw.windows-security.v2"
+}

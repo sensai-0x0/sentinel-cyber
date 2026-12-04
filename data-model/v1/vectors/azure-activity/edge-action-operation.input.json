@@ -1,0 +1,38 @@
+{
+  "data": {
+    "callerIpAddress": "203.0.113.92",
+    "category": "Administrative",
+    "correlationId": "445bb1fe-15a5-53dc-91a6-5b4e7950ded2",
+    "identity": {
+      "authorization": {
+        "action": "MICROSOFT.RESOURCES/SUBSCRIPTIONS/RESOURCEGROUPS/READ",
+        "scope": "/subscriptions/45261cb8-02a8-538a-9d43-e0734a9fef60/resourceGroups/rg-app-01"
+      },
+      "claims": {
+        "http://schemas.microsoft.com/identity/claims/objectidentifier": "2e99f6a2-1387-5cb2-9380-a8620186b4d9",
+        "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn": "user_0291@corp.example"
+      }
+    },
+    "level": "Informational",
+    "operationName": "MICROSOFT.COMPUTE/VIRTUALMACHINES/RESTART/ACTION",
+    "properties": {
+      "entity": "/subscriptions/45261cb8-02a8-538a-9d43-e0734a9fef60/resourceGroups/rg-app-01",
+      "eventCategory": "Administrative",
+      "hierarchy": "corp"
+    },
+    "resourceId": "/SUBSCRIPTIONS/45261CB8-02A8-538A-9D43-E0734A9FEF60/RESOURCEGROUPS/RG-APP-01",
+    "resultSignature": "Succeeded.OK",
+    "resultType": "Succeeded",
+    "time": "2026-12-01T09:00:00.000Z"
+  },
+  "datacontenttype": "application/json",
+  "id": "log--a80e7326-967c-5d74-b5c9-c46d8d462850",
+  "sentinelorigin": "synthetic",
+  "sentinelsourcetype": "azure-activity",
+  "source": "/sentinel/simulator/data-model-v1-vectors/azure-activity",
+  "specversion": "1.0",
+  "subject": "user_0291@corp.example",
+  "time": "2026-12-01T09:00:00.000Z",
+  "traceparent": "00-c0bf473d45c45329a5ef26c089bf0926-b4ae427fcaf35371-01",
+  "type": "com.github.sensai-0x0.sentinel.raw.azure-activity.v2"
+}

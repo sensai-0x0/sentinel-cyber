@@ -1,0 +1,53 @@
+{
+  "data": {
+    "callerIpAddress": "192.0.2.1",
+    "category": "ManagedIdentitySignInLogs",
+    "correlationId": "773bed29-db44-55f5-a8e5-5de0e74b58cd",
+    "identity": "service_0001@corp.example",
+    "operationName": "Sign-in activity",
+    "properties": {
+      "appDisplayName": "Cloud Console",
+      "appId": "8f1c437d-b2a6-5c44-bd7a-19bb004a97a2",
+      "authenticationRequirement": "singleFactorAuthentication",
+      "clientAppUsed": "Mobile Apps and Desktop clients",
+      "conditionalAccessStatus": "success",
+      "createdDateTime": "2026-12-01T09:04:00.000Z",
+      "deviceDetail": {
+        "deviceId": "8464310f-0de4-5e82-b30e-652dbe4f6b95",
+        "displayName": "au-sim-lin-426",
+        "isCompliant": true,
+        "operatingSystem": "Linux",
+        "trustType": "Azure AD joined"
+      },
+      "id": "123f4a11-ea80-599c-b10f-0cc9725396b5",
+      "ipAddress": "192.0.2.1",
+      "isInteractive": false,
+      "location": {
+        "countryOrRegion": "AU"
+      },
+      "riskLevelDuringSignIn": "none",
+      "servicePrincipalId": "1bf2689e-da66-5585-bc75-f31dc00d4ed6",
+      "servicePrincipalName": "service_0001@corp.example",
+      "status": {
+        "errorCode": 0,
+        "failureReason": null
+      },
+      "userId": "1bf2689e-da66-5585-bc75-f31dc00d4ed6",
+      "userPrincipalName": "service_0001@corp.example"
+    },
+    "resourceId": "/tenants/corp/providers/Microsoft.aadiam",
+    "resultDescription": "",
+    "resultType": "0",
+    "time": "2026-12-01T09:04:00.000Z"
+  },
+  "datacontenttype": "application/json",
+  "id": "log--6d86147b-f6de-5484-b768-5d5872b586c2",
+  "sentinelorigin": "synthetic",
+  "sentinelsourcetype": "entra-signin",
+  "source": "/sentinel/simulator/data-model-v1-vectors/entra-signin",
+  "specversion": "1.0",
+  "subject": "service_0001@corp.example",
+  "time": "2026-12-01T09:04:00.000Z",
+  "traceparent": "00-de786184cfd056b7b46cdae29d8c9ef6-990edd02a5dd5157-01",
+  "type": "com.github.sensai-0x0.sentinel.raw.entra-signin.v2"
+}
