@@ -90,6 +90,10 @@ The working log (`docs/EVENTS.md`, `docs/progress/`), this ADR and the gate's ow
   outer-loop run, rejects a note that names another loop (`loop_mismatch`) and stamps a note that
   names none.
 - Not built: nothing produces middle-loop runs yet, and no outer-loop object carries the field.
+- Known limits (contract review, 2026-12-04): a note stored before this change carries no loop, so on
+  redelivery the runner stamps it and `apply_note` rejects the stamped copy as `note_id_conflict`. The
+  bundle passes through unchanged (fail open). Rust types still allow `Outer` on a note in memory;
+  parsing refuses it, and no Rust code writes notes yet. A Rust `NoteLoop` type is the follow-up.
 - **Gap:** the requirements pack gave the middle loop history retrieval from OpenSearch (related
   events by indicator, entity, time and behaviour). No plan covers it. Today's middle loop is
   correlation state in the pipeline and S2 chain reasoning, which only see what the pipeline has
