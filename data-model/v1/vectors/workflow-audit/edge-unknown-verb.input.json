@@ -17,7 +17,7 @@
   "sentinelsourcetype": "workflow-audit",
   "source": "/sentinel/simulator/data-model-v1-vectors/workflow-audit",
   "specversion": "1.0",
-  "subject": "user_0001@corp.example",
+  "subject": "logs-workflow-audit-2026.12.01/data-model-v1-vectors-000000000011",
   "time": "2026-12-01T09:00:00.000Z",
   "traceparent": "00-b771e1628b6b58ea82f7d9b08b75721b-63b4cff374e75de5-01",
   "type": "com.github.sensai-0x0.sentinel.raw.workflow-audit.v2"

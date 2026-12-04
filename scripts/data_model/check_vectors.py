@@ -28,6 +28,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+import uuid
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,10 @@ MAX_RECORD_BYTES = 4 << 20
 TYPE_PREFIX = "com.github.sensai-0x0.sentinel.raw."
 LOG_ID = re.compile(r"^log--[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 DEAD_LETTER_KINDS = {"Malformed", "Unsupported", "Oversized"}
+# The ADR 0006 namespace (scripts/synthetic/udm_ids.py, whose parity tests pin it). Copied, not
+# imported: this gate runs under `python3 -I` with no project on the path.
+ID_NAMESPACE = uuid.UUID("3319c3fd-aef2-48eb-aabd-2815186ad8d4")
+INDEX_DATE = re.compile(r"^\d{4}\.\d{2}\.\d{2}$")
 
 ANNOTATIONS = {"$schema", "$id", "$comment", "title", "description", "examples", "default"}
 SUPPORTED = {
@@ -266,10 +271,37 @@ def check_envelope(source: str, event: Any) -> Iterator[str]:
         "dataschema",
         "data",
     }
+    yield from check_lineage(source, event)
     if set(event) - allowed:
         yield "envelope has attributes a RawRecord does not allow"
     if not isinstance(event.get("data"), dict):
         yield "`data` is not a JSON object"
+
+
+def log_id(index: str, document_id: str) -> str:
+    return f"log--{uuid.uuid5(ID_NAMESPACE, f'log:{index}/{document_id}')}"
+
+
+def check_lineage(source: str, event: dict[str, Any]) -> Iterator[str]:
+    """Plan 0006 decision 5: `subject` is `<index>/<document id>` and `id` derives from both.
+
+    The index is `logs-<source type>-YYYY.MM.DD`, dated by the record's UTC `time`.
+    """
+    subject, time = event.get("subject"), event.get("time")
+    if not isinstance(subject, str) or not isinstance(time, str):
+        return
+    index, slash, document_id = subject.partition("/")
+    if not slash or not document_id:
+        yield "envelope `subject` is not `<index>/<document id>`"
+        return
+    prefix = f"logs-{source}-"
+    date = index.removeprefix(prefix)
+    if not index.startswith(prefix) or not INDEX_DATE.match(date):
+        yield f"envelope `subject` index is not `{prefix}YYYY.MM.DD`"
+    elif date != time[:10].replace("-", "."):
+        yield "envelope `subject` index date is not the date of `time`"
+    if event.get("id") != log_id(index, document_id):
+        yield "envelope `id` is not log_id(index, document id) from `subject`"
 
 
 def check_expect(expect: Any) -> tuple[str | None, list[str]]:

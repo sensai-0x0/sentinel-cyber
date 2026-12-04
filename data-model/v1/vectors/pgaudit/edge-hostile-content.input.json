@@ -19,7 +19,7 @@
   "sentinelsourcetype": "pgaudit",
   "source": "/sentinel/simulator/data-model-v1-vectors/pgaudit",
   "specversion": "1.0",
-  "subject": "crm-db.corp.example",
+  "subject": "logs-pgaudit-2026.12.01/data-model-v1-vectors-000000000012",
   "time": "2026-12-01T09:00:00.000Z",
   "traceparent": "00-f9e41d89d9a653509b723459ac280aee-90b29b71a71b5cae-01",
   "type": "com.github.sensai-0x0.sentinel.raw.pgaudit.v2"
