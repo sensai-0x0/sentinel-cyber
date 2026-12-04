@@ -62,7 +62,7 @@ import sys
 import tempfile
 import unicodedata
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -125,9 +125,12 @@ EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 #   - weak: exactly `scenario`, `malicious` or `verdict`. These words are also ordinary telemetry
 #     in some sources (a proxy's or an intel feed's own `malicious` flag or `verdict`, a workflow
 #     tool's `scenario`). Decision (L4): they are labels everywhere, failing closed, EXCEPT inside
-#     source-native content (`data`, `data_base64`, OCSF `raw_data` and `unmapped`) when a source
-#     input contract (`data-model/v1/sources`) declares that property: the contract is the
-#     reviewed statement that the source emits it as telemetry. No contract declares one today.
+#     source-native content (`data`, `data_base64`, OCSF `raw_data` and `unmapped`) when the input
+#     contract of the record's own source (`data-model/v1/sources/<sentinelsourcetype>`, for an
+#     event its `metadata.log_provider`) declares that property at that path (`Telemetry`): the
+#     contract is the reviewed statement that the source emits it as telemetry there. In free
+#     text a weak word is exempt if that source's contract declares it anywhere. No contract
+#     declares one today.
 #   - a namespaced key (`sentinel`, `simulator`, `sim` or `x` followed by a weak or strong key,
 #     e.g. `sentinelscenario`, `x-scenario-id`) is always strong.
 # Known limit: homoglyphs from other scripts (a Cyrillic es for a Latin c) are not folded.
@@ -446,12 +449,103 @@ class Paths:
         return "".join(out).replace(".[]", "[]") or "(root)"
 
 
-def known_keys(canonical: Json, source_dir: Path) -> frozenset[str]:
+def known_keys(canonical: Json, contracts: Iterable[Json]) -> frozenset[str]:
     """Key names the report may print (see `Paths`)."""
     keys = schema_keys(canonical) | set(CLOUDEVENTS_CONTEXT) | SENTINEL_EXTENSIONS | LABEL_KEYS
-    for path in sorted(source_dir.glob("*.schema.json")):
-        keys |= schema_keys(json.loads(path.read_text(encoding="utf-8")))
+    for contract in contracts:
+        keys |= schema_keys(contract)
     return frozenset(keys)
+
+
+def load_contracts(source_dir: Path, restricted: Restricted | None) -> dict[str, Json]:
+    """Every source input contract, by source type. Each file is refused, resolved, if it is or
+    lies under ground truth (a symlink or a hard link in an ordinary directory, L3): UsageError."""
+    contracts: dict[str, Json] = {}
+    for path in sorted(source_dir.glob("*.schema.json")):
+        refuse_restricted(path, restricted)
+        contracts[path.name.removesuffix(".schema.json")] = json.loads(
+            path.read_text(encoding="utf-8")
+        )
+    return contracts
+
+
+def canon_parts(name: str) -> tuple[str, ...]:
+    """A key as canonical parts: a dotted key (`winlog.event_data`) is several."""
+    parts = (canon(part) for part in KEY_PARTS.split(unicodedata.normalize("NFKC", name)))
+    return tuple(part for part in parts if part)
+
+
+def relative_parts(path: list[str | int]) -> tuple[str, ...]:
+    """A path under the source content (`data`, `raw_data`, ...) as canonical parts; array
+    indices are dropped, like `items` in a schema."""
+    return tuple(piece for part in path[1:] if isinstance(part, str) for piece in canon_parts(part))
+
+
+# Keywords whose subschemas describe the same instance location (`properties` adds a level).
+SCHEMA_IN_PLACE = (
+    "allOf",
+    "anyOf",
+    "oneOf",
+    "not",
+    "if",
+    "then",
+    "else",
+    "items",
+    "prefixItems",
+    "contains",
+    "additionalProperties",
+    "unevaluatedProperties",
+    "unevaluatedItems",
+)
+MAX_TELEMETRY_PATHS = 100_000  # a recursive `$ref` stops expanding here
+
+
+@dataclass(frozen=True, slots=True)
+class Telemetry:
+    """What one source's input contract declares as its telemetry, in canonical form: the
+    property paths under the source content, and their last names (for free text)."""
+
+    paths: frozenset[tuple[str, ...]] = frozenset()
+    names: frozenset[str] = frozenset()
+
+    @classmethod
+    def of(cls, contract: Json) -> Telemetry:
+        paths: set[tuple[str, ...]] = set()
+        _declared(contract, contract, (), paths, set())
+        return cls(frozenset(paths), frozenset(path[-1] for path in paths))
+
+
+def _declared(
+    node: Json,
+    root: Json,
+    prefix: tuple[str, ...],
+    out: set[tuple[str, ...]],
+    seen: set[tuple[str, tuple[str, ...]]],
+) -> None:
+    if isinstance(node, list):
+        for child in node:
+            _declared(child, root, prefix, out, seen)
+        return
+    if not isinstance(node, dict) or len(out) > MAX_TELEMETRY_PATHS or len(prefix) > MAX_DEPTH:
+        return
+    properties = node.get("properties")
+    if isinstance(properties, dict):
+        for name, child in properties.items():
+            here = (*prefix, *canon_parts(name))
+            if here != prefix:
+                out.add(here)
+            _declared(child, root, here, out, seen)
+    for keyword in SCHEMA_IN_PLACE:
+        if keyword in node:
+            _declared(node[keyword], root, prefix, out, seen)
+    ref = node.get("$ref")
+    if isinstance(ref, str) and ref.startswith("#/") and (ref, prefix) not in seen:
+        seen.add((ref, prefix))
+        target: Json = root
+        for escaped in ref[2:].split("/"):
+            token = escaped.replace("~1", "/").replace("~0", "~")
+            target = target.get(token) if isinstance(target, dict) else None
+        _declared(target, root, prefix, out, seen)
 
 
 def canon(name: str) -> str:
@@ -567,14 +661,6 @@ def canonical_classes(node: Json) -> frozenset[int]:
         for child in node:
             found |= canonical_classes(child)
     return frozenset(found)
-
-
-def contract_keys(source_dir: Path) -> frozenset[str]:
-    """Canonical forms of the properties the source input contracts declare."""
-    keys: set[str] = set()
-    for path in sorted(source_dir.glob("*.schema.json")):
-        keys |= schema_keys(json.loads(path.read_text(encoding="utf-8")))
-    return frozenset(canon(key) for key in keys)
 
 
 def catalogue_names(path: Path) -> tuple[str, ...]:
@@ -733,14 +819,14 @@ class Redactor:
     def __init__(
         self,
         names: tuple[str, ...],
-        telemetry: frozenset[str] = frozenset(),
+        telemetry: Mapping[str, Telemetry] | None = None,
         known: frozenset[str] = frozenset(),
     ) -> None:
         folded = sorted({fold_value(name) for name in names})
         self._names = re.compile("|".join(map(re.escape, folded))) if folded else None
         squashed = sorted({squash(name) for name in folded} - {""})
         self._squashed = re.compile("|".join(map(re.escape, squashed))) if squashed else None
-        self._telemetry = telemetry  # canonical keys a source contract declares (weak words)
+        self._telemetry = dict(telemetry or {})  # by source type (weak words)
         self.paths = Paths(known, self.value)
 
     def value(self, text: str) -> bool:
@@ -755,15 +841,25 @@ class Redactor:
             return True
         return bool(self._squashed and self._squashed.search(squashed))
 
-    def is_label_key(self, name: str, *, in_source: bool) -> bool:
+    def is_label_key(
+        self, name: str, path: list[str | int], telemetry: Telemetry | None = None
+    ) -> bool:
+        """Whether a key at `path` is a label. `telemetry` is the record's source contract
+        inside source content, else None: a weak word is exempt only where it declares it."""
         if self.value(name):  # a key that is a scenario ID or name is itself a label
             return True
-        return self._key_rule(name, in_source=in_source)
-
-    def _key_rule(self, name: str, *, in_source: bool) -> bool:
         rule = label_key(name)
-        if rule == "weak" and in_source:
-            return canon(name) not in self._telemetry
+        if rule == "weak" and telemetry is not None:
+            return (*relative_parts(path), *canon_parts(name)) not in telemetry.paths
+        return rule is not None
+
+    @staticmethod
+    def _token_rule(token: str, telemetry: Telemetry | None) -> bool:
+        """A key token in free text: a weak word is exempt if the source declares it anywhere."""
+        rule = label_key(token)
+        if rule == "weak" and telemetry is not None:
+            parts = canon_parts(token)
+            return not parts or parts[-1] not in telemetry.names
         return rule is not None
 
     def walk(
@@ -772,31 +868,36 @@ class Redactor:
         path: list[str | int],
         hits: list[tuple[str, str]],
         *,
-        in_source: bool = False,
+        telemetry: Telemetry | None = None,
     ) -> Json:
         if isinstance(node, dict):
             kept: dict[str, Any] = {}
             for name, child in node.items():
                 here = [*path, name]
-                if self.is_label_key(name, in_source=in_source):
+                if self.is_label_key(name, path, telemetry):
                     hits.append(("label-key", self.paths(here)))
                     continue
                 value = child
                 if isinstance(child, list) and is_metadata_labels(path, name):
                     value = self._entries(child, here, hits)
-                kept[name] = self.walk(value, here, hits, in_source=in_source)
+                kept[name] = self.walk(value, here, hits, telemetry=telemetry)
             return kept
         if isinstance(node, list):
             return [
-                self.walk(child, [*path, i], hits, in_source=in_source)
+                self.walk(child, [*path, i], hits, telemetry=telemetry)
                 for i, child in enumerate(node)
             ]
         if isinstance(node, str):
-            return self._string(node, path, hits, in_source=in_source)
+            return self._string(node, path, hits, telemetry=telemetry)
         return node
 
     def _string(
-        self, text: str, path: list[str | int], hits: list[tuple[str, str]], *, in_source: bool
+        self,
+        text: str,
+        path: list[str | int],
+        hits: list[tuple[str, str]],
+        *,
+        telemetry: Telemetry | None,
     ) -> Json:
         """A string. An embedded JSON object/array (after any BOM or whitespace) is parsed,
         redacted and re-serialised, only if something was removed, so clean `raw_data` stays byte
@@ -818,7 +919,7 @@ class Redactor:
             if isinstance(embedded, dict | list):
                 scan(embedded, len(path))  # depth counts from here: nesting stays bounded
                 inner: list[tuple[str, str]] = []
-                redacted = self.walk(embedded, path, inner, in_source=in_source)
+                redacted = self.walk(embedded, path, inner, telemetry=telemetry)
                 if inner:
                     hits.extend(inner)
                     return dump_line(redacted)
@@ -827,23 +928,26 @@ class Redactor:
         if self._folded_value(forms[0]):
             hits.append(("label-value", self.paths(path)))
             return REDACTED
-        if any(self._key_in_text(form, in_source=in_source) for form in forms):
+        if any(self._key_in_text(form, telemetry) for form in forms):
             hits.append(("label-key-in-text", self.paths(path)))
             return REDACTED
         return text
 
-    def _key_in_text(self, folded: str, *, in_source: bool) -> bool:
+    def _key_in_text(self, folded: str, telemetry: Telemetry | None) -> bool:
         tokens = (*KEY_IN_TEXT.findall(folded), *TAG_IN_TEXT.findall(folded))
-        if any(self._key_rule(token, in_source=in_source) for token in tokens):
+        if any(self._token_rule(token, telemetry) for token in tokens):
             return True
         squashed = squash(folded)
         if STEMS_ANYWHERE.search(squashed):
             return True
-        if "verdict" in squashed and not (in_source and "verdict" in self._telemetry):
+        declared = telemetry is not None and "verdict" in telemetry.names
+        if "verdict" in squashed and not declared:
             return True
         return "expected" in squashed and word_start_find(folded, "expected")
 
-    def _base64(self, text: Json, path: list[str | int], hits: list[tuple[str, str]]) -> Json:
+    def _base64(
+        self, text: Json, path: list[str | int], hits: list[tuple[str, str]], telemetry: Telemetry
+    ) -> Json:
         """CloudEvents `data_base64`: decoded and checked like `data`, or the record is refused."""
         if not isinstance(text, str):
             return text  # the schema check reports the type
@@ -858,7 +962,7 @@ class Redactor:
             # Valid UTF-8 with NULs is UTF-16 (or other binary) text: it cannot be checked either.
             raise RecordError("envelope-data-base64-uncheckable")
         inner: list[tuple[str, str]] = []
-        redacted = self._string(decoded, path, inner, in_source=True)
+        redacted = self._string(decoded, path, inner, telemetry=telemetry)
         if not inner:
             return text
         hits.extend(inner)
@@ -877,27 +981,50 @@ class Redactor:
         hits: list[tuple[str, str]] = []
         top: dict[str, Any] = {}
         source_content = SOURCE_CONTENT.get(kind, frozenset())
+        source = source_name(record, kind)
+        telemetry = self._telemetry.get(source, Telemetry()) if source else Telemetry()
         for name, child in record.items():
             key = canon(name)
             is_extension_label = key.startswith("sentinel") and key not in SENTINEL_EXTENSIONS
             if kind == "raw" and (is_extension_label or key in ENVELOPE_LABEL_KEYS):
                 hits.append(("label-extension", self.paths([name])))
                 continue
-            if self.is_label_key(name, in_source=False):
+            if self.is_label_key(name, []):
                 hits.append(("label-key", self.paths([name])))
                 continue
             if kind == "raw" and key == "database64":
-                top[name] = self._base64(child, [name], hits)
+                top[name] = self._base64(child, [name], hits, telemetry)
                 continue
-            top[name] = self.walk(child, [name], hits, in_source=key in source_content)
+            inside = telemetry if key in source_content else None
+            top[name] = self.walk(child, [name], hits, telemetry=inside)
         return top, hits
+
+
+def source_name(record: dict[str, Any], kind: str) -> str | None:
+    """The source type whose contract describes the record's source content: a raw record's
+    `sentinelsourcetype` (or the one in its `type`), an event's `metadata.log_provider`."""
+    if kind == "raw":
+        name = source_type_of(record)[0]
+    elif kind == "event":
+        metadata = record.get("metadata")
+        name = metadata.get("log_provider") if isinstance(metadata, dict) else None
+    else:
+        name = None
+    return name if isinstance(name, str) else None
 
 
 # --- checks ------------------------------------------------------------------------------------
 class Checker:
-    def __init__(self, canonical: dict[str, Any], source_dir: Path, paths: Paths) -> None:
+    def __init__(
+        self,
+        canonical: dict[str, Any],
+        source_dir: Path,
+        paths: Paths,
+        restricted: Restricted | None = None,
+    ) -> None:
         defs = canonical["$defs"]
         self.paths = paths
+        self._restricted = restricted
 
         def validator(ref: str) -> Draft202012Validator:
             schema = {"$schema": canonical["$schema"], "$ref": f"#/$defs/{ref}", "$defs": defs}
@@ -921,6 +1048,10 @@ class Checker:
         if name in self._sources:
             return self._sources[name]
         path = self._source_dir / f"{name}.schema.json"
+        try:
+            refuse_restricted(path, self._restricted)  # resolved, by name and by identity
+        except UsageError:
+            raise RecordError("record-source-contract-restricted") from None
         try:
             schema = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
         except OSError:
@@ -1715,6 +1846,7 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
         restricted = Restricted.scan(RESTRICTED_ROOTS)
         for path in (args.report_dir, args.scenario_catalogue, args.source_schemas):
             refuse_restricted(path, restricted)
+        contracts = load_contracts(args.source_schemas, restricted)
     except UsageError as error:
         sys.stderr.write(f"error: {error}\n")
         return 2
@@ -1732,8 +1864,8 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
     canonical = json.loads(CANONICAL.read_text(encoding="utf-8"))
     redactor = Redactor(
         names or (),
-        contract_keys(args.source_schemas),
-        known_keys(canonical, args.source_schemas),
+        {source: Telemetry.of(contract) for source, contract in contracts.items()},
+        known_keys(canonical, contracts.values()),
     )
     try:
         inputs, skipped = expand(
@@ -1750,7 +1882,7 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
     report = process(
         inputs,
         targets=targets,
-        checker=Checker(canonical, args.source_schemas, redactor.paths),
+        checker=Checker(canonical, args.source_schemas, redactor.paths, restricted),
         redactor=redactor,
         strict=args.strict,
     )

@@ -1016,7 +1016,7 @@ def test_ordinary_text_near_a_name_is_kept(tmp_path: Path) -> None:
 def test_the_free_text_key_scan_is_linear(text: str) -> None:
     redactor = pd.Redactor(())
     started = time.perf_counter()
-    assert redactor.walk(text, ["x"], [], in_source=True) == text
+    assert redactor.walk(text, ["x"], [], telemetry=pd.Telemetry()) == text
     assert time.perf_counter() - started < 2.0
 
 
@@ -1412,3 +1412,67 @@ def test_symlinks_in_an_input_directory_are_skipped(tmp_path: Path) -> None:
     assert "elsewhere-zz" not in report and "link.ndjson" not in report
     assert "linkdir" not in report
     assert [p.name for p in out.rglob("*.ndjson")] == ["a.ndjson"]
+
+
+# --- review 4 L3: contract files are refused under ground truth; exemptions are per source -----
+@pytest.mark.parametrize("how", ["symlink", "hardlink"])
+def test_a_contract_file_that_is_ground_truth_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    labels = _restricted(tmp_path, monkeypatch)
+    (labels / "made-up.schema.json").write_text('{"type": "object"}', encoding="utf-8")
+    sources = tmp_path / "sources"
+    sources.mkdir()
+    contract = sources / "sysmon.schema.json"
+    if how == "symlink":
+        contract.symlink_to(labels / "made-up.schema.json")
+    else:
+        contract.hardlink_to(labels / "made-up.schema.json")
+    data = _write(tmp_path / "in" / "data.ndjson", [RAW])
+    argv = [str(data), "--report-dir", str(tmp_path / "r"), "--source-schemas", str(sources)]
+    assert pd.main(argv, now=NOW) == 2
+    assert not (tmp_path / "r").exists()
+
+
+def _contracts(tmp_path: Path, **schemas: Any) -> Path:
+    sources = tmp_path / "sources"
+    sources.mkdir()
+    for name, schema in schemas.items():
+        (sources / f"{name}.schema.json").write_text(json.dumps(schema), encoding="utf-8")
+    return sources
+
+
+def test_a_weak_word_is_telemetry_only_for_the_source_that_declares_it(tmp_path: Path) -> None:
+    declared = {"type": "object", "properties": {"verdict": {"type": "string"}}}
+    sources = _contracts(tmp_path, sysmon={"type": "object"}, **{"web-proxy": declared})
+    raw = copy.deepcopy(RAW)  # a sysmon record: its contract does not declare `verdict`
+    raw["data"]["verdict"] = "allowed"
+    raw["data"]["winlog"]["event_data"]["Message"] = "action=block verdict=malware"
+    _, _, clean = _run(tmp_path, [raw], "--source-schemas", str(sources))
+    assert "verdict" not in clean[0]["data"]
+    assert clean[0]["data"]["winlog"]["event_data"]["Message"] == pd.REDACTED
+
+
+def test_a_weak_word_is_telemetry_only_where_the_contract_declares_it(tmp_path: Path) -> None:
+    result = {"type": "object", "properties": {"verdict": {"type": "string"}}}
+    sources = _contracts(
+        tmp_path,
+        sysmon={
+            "type": "object",
+            "properties": {"result": {"$ref": "#/$defs/r"}},
+            "$defs": {"r": result},
+        },
+    )
+    raw = copy.deepcopy(RAW)
+    raw["data"]["result"] = {"verdict": "allowed"}
+    raw["data"]["winlog"]["verdict"] = "allowed"
+    event = copy.deepcopy(EVENT)
+    inner = json.loads(event["raw_data"])
+    inner["result"] = {"verdict": "allowed"}
+    inner["verdict"] = "allowed"
+    event["raw_data"] = json.dumps(inner)
+    _, _, clean = _run(tmp_path, [raw, event], "--source-schemas", str(sources))
+    assert clean[0]["data"]["result"] == {"verdict": "allowed"}
+    assert "verdict" not in clean[0]["data"]["winlog"]
+    parsed = json.loads(clean[1]["raw_data"])
+    assert parsed["result"] == {"verdict": "allowed"} and "verdict" not in parsed
