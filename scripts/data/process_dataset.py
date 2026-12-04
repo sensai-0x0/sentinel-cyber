@@ -894,15 +894,15 @@ def check_raw(
 
     keep = envelope_time_to_utc(record, note)
     keep = envelope_source_type(record, in_type, too_long, note) and keep
-    for name in record:
-        if name not in CLOUDEVENTS_CONTEXT and name not in SENTINEL_EXTENSIONS:
+    for attribute in record:  # not `name`: that is the source type, used below
+        if attribute not in CLOUDEVENTS_CONTEXT and attribute not in SENTINEL_EXTENSIONS:
             # RawRecord is closed (`unevaluatedProperties: false`): any other attribute, even a
             # well-formed CloudEvents extension name, breaks the base and the record is rejected.
-            valid = EXTENSION_NAME.match(name)
+            valid = EXTENSION_NAME.match(attribute)
             note(
                 "envelope-unknown-extension" if valid else "envelope-invalid-attribute-name",
                 "error",
-                checker.paths([name]),
+                checker.paths([attribute]),
             )
             keep = False
     for error in checker.raw.iter_errors(record):

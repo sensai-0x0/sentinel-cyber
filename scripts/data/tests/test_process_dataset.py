@@ -1197,3 +1197,16 @@ def test_an_unreadable_source_contract_is_a_per_record_error(
     code, report, clean = _run(tmp_path, [RAW, RAW], "--source-schemas", str(sources))
     assert (code, clean) == (1, [])
     assert "record-source-contract-unreadable" in report
+
+
+def test_sources_without_a_contract_are_counted_by_source_type(tmp_path: Path) -> None:
+    records = []
+    for name in ("alpha-source", "beta-source"):
+        raw = copy.deepcopy(RAW)
+        raw["type"] = f"com.github.sensai-0x0.sentinel.raw.{name}.v2"
+        raw["sentinelsourcetype"] = name
+        records.append(raw)
+    too_long = copy.deepcopy(RAW)
+    too_long["sentinelsourcetype"] = LONG_NAME
+    _, report, _ = _run(tmp_path, [*records, too_long])
+    assert "for 2 source type(s) in 2 record(s)" in report
