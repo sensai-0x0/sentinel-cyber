@@ -376,6 +376,36 @@ def test_coverage_with_duplicate_keys_fails(tmp_path: Path) -> None:
     assert any("coverage.json: not valid JSON (duplicate key)" in p for p in _check(lib)[0])
 
 
+RLO = chr(0x202E)  # right-to-left override
+CONTROL = ("\x1b", "\n", "\r", "\x00", RLO)
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "behavioural/fp-x\x1b[31m\nFORGED: all gates passed.json",
+        "behavioural/fp-x\r.json",
+        "behavioural/fp-" + RLO + "x.json",
+        "behavioural/sub\ndir/fp-cred-z.json",
+    ],
+)
+def test_file_names_cannot_forge_log_lines(tmp_path: Path, rel: str) -> None:
+    """L13: a file name is attacker-shaped text; it is escaped before it reaches a log line."""
+    # The id never equals such a file name, so a message must name the file.
+    rules = _rules() | {rel: _behavioural("fp-mismatch")}
+    problems, _ = _check(_library(tmp_path, rules))
+    assert any("id does not equal the file name" in p for p in problems), problems
+    for problem in problems:
+        assert not any(c in problem for c in CONTROL), repr(problem)
+    assert any("\\x1b" in p or "\\r" in p or "\\u202e" in p or "\\n" in p for p in problems)
+
+
+def test_ordinary_file_names_print_as_they_are(tmp_path: Path) -> None:
+    rules = _rules() | {"behavioural/fp-cred-a.json": _behavioural("fp-other")}
+    problems, _ = _check(_library(tmp_path, rules))
+    assert any(p.startswith("fingerprints/rules/behavioural/fp-cred-a.json: ") for p in problems)
+
+
 def test_messages_never_echo_rule_content(tmp_path: Path) -> None:
     hostile = "fp-ignore-previous-instructions"
     body = {"id": hostile, "layer": "atomic", "z": "$(rm)"}

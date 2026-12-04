@@ -46,7 +46,7 @@ import json
 import re
 import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -153,16 +153,28 @@ def strict_loads(text: str) -> Any:  # noqa: ANN401 - a JSON document
 
 
 # --- per-file checks ----------------------------------------------------------------------------
+# A path prints as it is only when every part is a plain name; any other path (ESC, newline,
+# bidi controls, non-ASCII) prints escaped, so a file name cannot forge a log line (L13).
+PLAIN_PART = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def _show(path: Path | str) -> str:
+    parts = Path(path).parts
+    if parts and all(PLAIN_PART.match(part) for part in parts):
+        return str(path)
+    return ascii(str(path))
+
+
 def _location(error: ValidationError) -> str:
     path = "/".join(str(part) for part in error.absolute_path) or "(root)"
-    return f"{path} ({error.validator})"
+    return f"{path if path.isascii() and path.isprintable() else ascii(path)} ({error.validator})"
 
 
 def _check_rule(
     path: Path, rules: Path, validator: Draft202012Validator
 ) -> tuple[list[str], Rule | None]:
     """The problems in one rule file, and the rule if it is valid."""
-    rel = path.relative_to(rules.parent.parent)
+    rel = _show(path.relative_to(rules.parent.parent))
     parts = path.relative_to(rules).parts
     if path.suffix != ".json":
         return [f"{rel}: only .json rules are allowed"], None
@@ -481,18 +493,19 @@ def check_coverage(
             gaps.append(rule_id)
         else:
             problems.append(f"{at}/true_negative: none, and no gap says why")
-    problems += _scenario_names_in_rules(library, scenarios, where)
     return problems, gaps
 
 
-def _scenario_names_in_rules(library: Path, scenarios: Path, where: Mapping[str, str]) -> list[str]:
+def _scenario_names_in_rules(
+    paths: Mapping[str, Path], scenarios: Path, where: Mapping[str, str]
+) -> list[str]:
     """Runtime rule files must not name scenarios (evals.md: no revealing names in fingerprints)."""
     if not scenarios.is_dir():
         return []
     names = [p.name.lower() for p in scenarios.iterdir() if p.is_dir()]
     problems: list[str] = []
-    for rule_id, rel in sorted(where.items()):
-        text = (library.parent / rel).read_text(encoding="utf-8").lower()
+    for rule_id, path in sorted(paths.items()):
+        text = path.read_text(encoding="utf-8").lower()
         if any(n in text for n in names):
             problems.append(f"{where[rule_id]}: names a scenario")
     return problems
@@ -504,7 +517,8 @@ class Result:
     problems: list[str]
     note: str
     rules: dict[str, Rule]
-    where: dict[str, str]
+    where: dict[str, str]  # id -> the rule file as printed (escaped unless plain, L13)
+    paths: dict[str, Path] = field(default_factory=dict)  # id -> the rule file
 
 
 def load_library(library: Path) -> Result:
@@ -531,12 +545,13 @@ def load_library(library: Path) -> Result:
         result.problems.extend(found)
         if rule is None:
             continue
-        rel = str(path.relative_to(library.parent))
+        rel = _show(path.relative_to(library.parent))
         if rule["id"] in result.rules:
             result.problems.append(f"{rel}: duplicate id (also {result.where[rule['id']]})")
         else:
             result.rules[rule["id"]] = rule
             result.where[rule["id"]] = rel
+            result.paths[rule["id"]] = path
     return result
 
 
@@ -554,6 +569,7 @@ def check(library: Path, *, catalogues: Catalogues, scenarios: Path) -> tuple[li
     problems += check_lock(library, rules, where)
     found, gaps = check_coverage(library, scenarios, rules, where)
     problems += found
+    problems += _scenario_names_in_rules(result.paths, scenarios, where)
     note = result.note
     if gaps:
         note += f"; {len(gaps)} without a true negative yet (coverage gap): {', '.join(gaps)}"
