@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Map, Number, Value};
 
 use crate::record::{LOG_VERSION, LogRecord, Resource, Severity};
-use crate::secrets::secret_spans;
+use crate::secrets::{SECRET_STEMS, secret_spans};
 
 /// Longest body kept, in characters. Longer bodies are cut on a character boundary.
 pub const MAX_BODY_CHARS: usize = 1024;
@@ -347,7 +347,7 @@ fn clean_text(s: &str, max: usize, withhold: Withhold, flags: &mut Flags) -> Str
             chars.push(c);
         }
     }
-    let spans = secret_spans(&chars);
+    let spans = secret_spans(&chars, chars.len() >= max + SECRET_SCAN_SLACK);
     if !spans.is_empty() {
         flags.redacted = true;
         if withhold == Withhold::Value {
@@ -407,24 +407,6 @@ fn valid_key(key: &str) -> bool {
         })
 }
 
-/// Stems that mark a secret, matched as substrings of the key with `.` and `_` removed, so
-/// `accesstoken`, `pass_word`, `api_key` and `session_id` all match.
-const SECRET_STEMS: &[&str] = &[
-    "password",
-    "passwd",
-    "passphrase",
-    "secret",
-    "token",
-    "apikey",
-    "privatekey",
-    "accesskey",
-    "signingkey",
-    "sessionid",
-    "credential",
-    "cookie",
-    "bearer",
-    "authorization",
-];
 /// Short stems, matched as substrings of one `_`/`.` word only: across words they would match by
 /// accident (`ids_needed` holds `dsn`, `group_assignments` holds `pass`).
 const SHORT_SECRET_STEMS: &[&str] = &["pass", "pwd", "auth", "jwt", "dsn"];
