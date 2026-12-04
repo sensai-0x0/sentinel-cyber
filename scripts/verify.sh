@@ -20,6 +20,16 @@ run() {
 }
 
 if [[ "$scope" == all || "$scope" == rust ]]; then
+  # First: the rustc and cargo on PATH are the release rust-toolchain.toml pins. A different
+  # release (Homebrew's ignores the pin) brings different lints, so say that before clippy fails.
+  toolchain() {
+    uv run --quiet ruff check scripts/toolchain \
+      && uv run --quiet ruff format --check scripts/toolchain \
+      && uv run --quiet mypy --strict scripts/toolchain/check_toolchain.py scripts/toolchain/tests \
+      && uv run --quiet pytest -q -p no:cacheprovider scripts/toolchain/tests \
+      && python3 -I scripts/toolchain/check_toolchain.py
+  }
+  run "rust toolchain" toolchain
   run "cargo fmt"    cargo fmt --all --check
   run "cargo clippy" cargo clippy --locked --all-targets --quiet -- -D warnings
   run "cargo test"   cargo test --locked --quiet
