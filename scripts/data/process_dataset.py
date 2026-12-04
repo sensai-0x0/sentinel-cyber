@@ -69,6 +69,8 @@ from typing import Any, TextIO
 
 from jsonschema import Draft202012Validator
 
+from sentinel_udm.primitives import SOURCE_TYPE_MAX_LEN
+
 try:  # PyYAML is optional: without it the catalogue is read by a strict line parser.
     _yaml: Any = importlib.import_module("yaml")
 except ImportError:  # pragma: no cover - depends on the environment
@@ -246,7 +248,15 @@ CLOUDEVENTS_CONTEXT = frozenset(
         "tracestate",
     }
 )
-RAW_TYPE = re.compile(r"^com\.github\.sensai-0x0\.sentinel\.raw\.([a-z0-9-]+)\.v2$", re.ASCII)
+# The source type is input and names a file (`<source>.schema.json`): SourceType's 64-byte bound
+# (`maxLength` in the canonical schema) keeps it far below a path component's 255 bytes.
+RAW_TYPE = re.compile(
+    rf"^com\.github\.sensai-0x0\.sentinel\.raw\.([a-z0-9-]{{1,{SOURCE_TYPE_MAX_LEN}}})\.v2$",
+    re.ASCII,
+)
+RAW_TYPE_ANY_LENGTH = re.compile(
+    r"^com\.github\.sensai-0x0\.sentinel\.raw\.[a-z0-9-]+\.v2$", re.ASCII
+)
 # CloudEvents 1.0 extension names: lower-case alphanumerics.
 EXTENSION_NAME = re.compile(r"^[a-z0-9]{1,20}$", re.ASCII)
 SOURCE_TYPE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$", re.ASCII)  # the canonical SourceType
@@ -767,13 +777,19 @@ class Checker:
         self._sources: dict[str, Draft202012Validator | None] = {}
 
     def source(self, name: str) -> Draft202012Validator | None:
-        """The input contract for a source type, or None (also for a name that is not one)."""
-        if not SOURCE_TYPE.match(name):
-            return None
+        """The input contract for a source type, or None (also for a name that is not one).
+
+        Raises RecordError if the contract cannot be read: one record fails, not the run.
+        """
+        if len(name) > SOURCE_TYPE_MAX_LEN or not SOURCE_TYPE.match(name):
+            return None  # checked before any path is built: no ENAMETOOLONG
         if name in self._sources:
             return self._sources[name]
         path = self._source_dir / f"{name}.schema.json"
-        schema = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+        try:
+            schema = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+        except OSError:
+            raise RecordError("record-source-contract-unreadable") from None
         validator = Draft202012Validator(schema, format_checker=FORMAT_CHECKER) if schema else None
         # The name is input: cache contracts, but not an unbounded number of misses.
         if validator is not None or len(self._sources) < MAX_FINDINGS:
@@ -829,12 +845,46 @@ def envelope_time_to_utc(record: dict[str, Json], note: Callable[[str, str, str]
     return True
 
 
+def source_type_of(record: dict[str, Any]) -> tuple[object, str | None, str]:
+    """The record's source type, the one in its `type`, and where one was too long ("" if not).
+
+    A source type longer than SourceType allows is never returned: it would name a file.
+    """
+    event_type = str(record.get("type", ""))
+    match = RAW_TYPE.match(event_type)
+    in_type = match.group(1) if match else None
+    name = record.get("sentinelsourcetype") or in_type
+    if isinstance(name, str) and len(name.encode("utf-8")) > SOURCE_TYPE_MAX_LEN:
+        return None, in_type, "sentinelsourcetype"
+    if match is None and RAW_TYPE_ANY_LENGTH.match(event_type):
+        return name, None, "type"
+    return name, in_type, ""
+
+
+def envelope_source_type(
+    record: dict[str, Any],
+    in_type: str | None,
+    too_long: str,
+    note: Callable[[str, str, str], None],
+) -> bool:
+    """Check `sentinelsourcetype` against its bound and the `type`. False = reject."""
+    keep = True
+    if too_long:
+        note("envelope-sourcetype-too-long", "error", too_long)
+        keep = False
+    if in_type and record.get("sentinelsourcetype") is None:
+        note("envelope-missing-sentinelsourcetype", "inconsistency", "sentinelsourcetype")
+    elif in_type and record.get("sentinelsourcetype") != in_type:
+        note("envelope-sourcetype-disagrees-with-type", "error", "sentinelsourcetype")
+        keep = False
+    return keep
+
+
 def check_raw(
     record: dict[str, Any], checker: Checker, report: Report, where: str, *, strict: bool
 ) -> bool:
     """Normalise `time` to UTC, then check the envelope and the source data. True = keep."""
-    match = RAW_TYPE.match(str(record.get("type", "")))
-    name = record.get("sentinelsourcetype") or (match.group(1) if match else None)
+    name, in_type, too_long = source_type_of(record)
     validator = checker.source(name) if isinstance(name, str) else None
     # The source type is input: it is printed only if it names an input contract.
     source = name if validator is not None and isinstance(name, str) else "?"
@@ -843,11 +893,7 @@ def check_raw(
         report.add(Finding(code, severity, "raw", source, path), where)
 
     keep = envelope_time_to_utc(record, note)
-    if match and record.get("sentinelsourcetype") is None:
-        note("envelope-missing-sentinelsourcetype", "inconsistency", "sentinelsourcetype")
-    elif match and record.get("sentinelsourcetype") != match.group(1):
-        note("envelope-sourcetype-disagrees-with-type", "error", "sentinelsourcetype")
-        keep = False
+    keep = envelope_source_type(record, in_type, too_long, note) and keep
     for name in record:
         if name not in CLOUDEVENTS_CONTEXT and name not in SENTINEL_EXTENSIONS:
             # RawRecord is closed (`unevaluatedProperties: false`): any other attribute, even a
