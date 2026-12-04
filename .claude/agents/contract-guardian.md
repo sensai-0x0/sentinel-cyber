@@ -1,6 +1,6 @@
 ---
 name: contract-guardian
-description: Reviews any diff that touches the canonical model or the Rust→Python boundary - schemas/, crates/sentinel-core/src/udm, crates/sentinel-bus, crates/sentinel-normalise, packages/sentinel-udm. Verifies the schema and both mirrors agree, integrity rules and violation codes match on both sides, the version-bump decision is right, and old consumers will not silently drop data. Read-only.
+description: Reviews any diff that touches the canonical model or the Rust→Python boundary - schemas/, crates/sentinel-core/src/udm, crates/sentinel-bus, crates/sentinel-normalise, packages/sentinel-udm, and the config and log catalogues (schemas/config/, schemas/log/, crates/sentinel-config, packages/sentinel-config; ADR 0015). Verifies the schema and both mirrors agree, integrity rules and violation codes match on both sides, the version-bump decision is right, and old consumers will not silently drop data. Read-only.
 tools: Read, Grep, Glob, Bash
 model: inherit
 ---
@@ -31,6 +31,10 @@ table in plans/0002 first.
    producer.
 8. Wire: only `WireIncidentBundle`s (severity_id 4/5) can be published; `triage_reasons` stays non-empty.
 9. Bus topology: Rust constants, Python constants and `schemas/bus-topology.v2.json` agree.
+9a. Config (ADR 0015): `schemas/config/v1/flags.json` validates against `flags.schema.json`; the
+    `registry_version` bump follows its `$comment` rules; `crates/sentinel-config` and
+    `packages/sentinel-config` embed the same registry and pass every case in `vectors.json` with
+    findings in the same order and the same summary hash; no flag can disable S0.
 10. Normalisation: `crates/sentinel-normalise` reproduces the reference scenario's `events.ndjson`
     from `raw.ndjson`, and every source field survives (`unmapped`, `raw_data`).
    Quorum-queue argument changes need a migration (they can't change in place).

@@ -1,0 +1,6269 @@
+{
+  "$comment": "Parity vectors for the flag registry (ADR 0015 §6.3, §8, §9). Shape: vectors.schema.json. Values are placeholders; secret files are metadata only.",
+  "registry_version": 1,
+  "vectors": [
+    {
+      "id": "env-dev-clean-analysis",
+      "description": "dev with only SENTINEL_ENV set: defaults apply, unprefixed names such as PATH are ignored.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "PATH",
+              "value": "/usr/local/bin:/usr/bin"
+            },
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "HOME",
+              "value": "/home/analyst"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": [],
+        "summary": {
+          "environment": "dev",
+          "environment_source": "env",
+          "files": {},
+          "flags": {
+            "OPENCTI_DEFAULT_MARKING": "TLP:AMBER",
+            "SENTINEL_DEV_INSECURE_TLS": false,
+            "SENTINEL_ENV": "dev",
+            "SENTINEL_LLM_DATA_EGRESS_ACK": false,
+            "SENTINEL_LLM_EGRESS_ALLOWLIST": null,
+            "SENTINEL_LLM_MODEL": null,
+            "SENTINEL_LLM_PROXY_URL": null,
+            "SENTINEL_LOG": "info",
+            "SENTINEL_STAGE_S2": "off",
+            "SENTINEL_STAGE_S3": "off"
+          },
+          "registry_version": 1,
+          "secrets": {
+            "SENTINEL_LLM_API_KEY": "unset"
+          },
+          "service": "sentinel-analysis",
+          "snapshot": {
+            "raw_block": true
+          },
+          "stages": {
+            "S1": null,
+            "S2": "off",
+            "S3": "off"
+          }
+        },
+        "config_hash": "5f98b42aac8acd78c776b6ce3d7375d7a091eb20587e63d7d0d78f21b8a55262"
+      }
+    },
+    {
+      "id": "env-unset-is-prod",
+      "description": "SENTINEL_ENV unset behaves as prod with the warning env_defaulted.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "PATH",
+              "value": "/usr/bin"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": [
+          [
+            "warning",
+            "env_defaulted",
+            "SENTINEL_ENV",
+            null
+          ]
+        ],
+        "summary": {
+          "environment": "prod",
+          "environment_source": "default",
+          "files": {},
+          "flags": {
+            "OPENCTI_DEFAULT_MARKING": "TLP:AMBER",
+            "SENTINEL_DEV_INSECURE_TLS": null,
+            "SENTINEL_ENV": null,
+            "SENTINEL_LLM_DATA_EGRESS_ACK": false,
+            "SENTINEL_LLM_EGRESS_ALLOWLIST": null,
+            "SENTINEL_LLM_MODEL": null,
+            "SENTINEL_LLM_PROXY_URL": null,
+            "SENTINEL_LOG": "info",
+            "SENTINEL_STAGE_S2": "off",
+            "SENTINEL_STAGE_S3": "off"
+          },
+          "registry_version": 1,
+          "secrets": {
+            "SENTINEL_LLM_API_KEY": "unset"
+          },
+          "service": "sentinel-analysis",
+          "snapshot": {
+            "raw_block": true
+          },
+          "stages": {
+            "S1": null,
+            "S2": "off",
+            "S3": "off"
+          }
+        },
+        "config_hash": "2aa6d1f76780df12b948e9f4d28e6008b73059d22a02ba24333c46e0d9f3fb10"
+      }
+    },
+    {
+      "id": "env-empty-is-prod",
+      "description": "An empty SENTINEL_ENV counts as unset (Compose turns a missing host variable into an empty string).",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": ""
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": [
+          [
+            "warning",
+            "env_defaulted",
+            "SENTINEL_ENV",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "env-invalid-leading-space",
+      "description": "Values are never trimmed: ' prod' is invalid_env.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": " prod"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "invalid_env",
+            "SENTINEL_ENV",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "env-invalid-capitalised",
+      "description": "Values are case-sensitive: 'Prod' is invalid_env.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "Prod"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "invalid_env",
+            "SENTINEL_ENV",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "env-invalid-is-evaluated-as-prod",
+      "description": "'production' is invalid_env, and the rest of the snapshot is evaluated under prod rules.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "production"
+            },
+            {
+              "name": "SENTINEL_DEV_INSECURE_TLS",
+              "value": "true"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "forbidden_in_env",
+            "SENTINEL_DEV_INSECURE_TLS",
+            null
+          ],
+          [
+            "error",
+            "invalid_env",
+            "SENTINEL_ENV",
+            null
+          ]
+        ],
+        "summary": {
+          "environment": "prod",
+          "environment_source": "invalid",
+          "files": {},
+          "flags": {
+            "OPENCTI_DEFAULT_MARKING": "TLP:AMBER",
+            "SENTINEL_DEV_INSECURE_TLS": null,
+            "SENTINEL_ENV": null,
+            "SENTINEL_LLM_DATA_EGRESS_ACK": false,
+            "SENTINEL_LLM_EGRESS_ALLOWLIST": null,
+            "SENTINEL_LLM_MODEL": null,
+            "SENTINEL_LLM_PROXY_URL": null,
+            "SENTINEL_LOG": "info",
+            "SENTINEL_STAGE_S2": "off",
+            "SENTINEL_STAGE_S3": "off"
+          },
+          "registry_version": 1,
+          "secrets": {
+            "SENTINEL_LLM_API_KEY": "unset"
+          },
+          "service": "sentinel-analysis",
+          "snapshot": {
+            "raw_block": true
+          },
+          "stages": {
+            "S1": null,
+            "S2": "off",
+            "S3": "off"
+          }
+        },
+        "config_hash": "b5f4fca26a9b55ada9ed53f1f3dc933f1780be060cdd17ac3e8a7fec1005f534"
+      }
+    },
+    {
+      "id": "env-duplicate-is-evaluated-as-prod",
+      "description": "SENTINEL_ENV present twice is duplicate_env; the environment is then evaluated as prod.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "duplicate_env",
+            "SENTINEL_ENV",
+            null
+          ]
+        ],
+        "summary": {
+          "environment": "prod",
+          "environment_source": "invalid",
+          "files": {},
+          "flags": {
+            "OPENCTI_DEFAULT_MARKING": "TLP:AMBER",
+            "SENTINEL_DEV_INSECURE_TLS": null,
+            "SENTINEL_ENV": null,
+            "SENTINEL_LLM_DATA_EGRESS_ACK": false,
+            "SENTINEL_LLM_EGRESS_ALLOWLIST": null,
+            "SENTINEL_LLM_MODEL": null,
+            "SENTINEL_LLM_PROXY_URL": null,
+            "SENTINEL_LOG": "info",
+            "SENTINEL_STAGE_S2": "off",
+            "SENTINEL_STAGE_S3": "off"
+          },
+          "registry_version": 1,
+          "secrets": {
+            "SENTINEL_LLM_API_KEY": "unset"
+          },
+          "service": "sentinel-analysis",
+          "snapshot": {
+            "raw_block": true
+          },
+          "stages": {
+            "S1": null,
+            "S2": "off",
+            "S3": "off"
+          }
+        },
+        "config_hash": "b5f4fca26a9b55ada9ed53f1f3dc933f1780be060cdd17ac3e8a7fec1005f534"
+      }
+    },
+    {
+      "id": "duplicate-flag-name",
+      "description": "A flag present twice in the raw block is duplicate_env, even with equal values; its evaluation ends there.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "SENTINEL_LOG",
+              "value": "info"
+            },
+            {
+              "name": "SENTINEL_LOG",
+              "value": "info"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "duplicate_env",
+            "SENTINEL_LOG",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "simulator-refuses-prod",
+      "description": "The simulator may not run in prod, and its seed is forbidden there in either form.",
+      "input": {
+        "service": "simulator",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "prod"
+            },
+            {
+              "name": "SENTINEL_SIM_SEED_FILE",
+              "value": "/run/secrets/sim_seed"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/sim_seed": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          }
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "forbidden_in_env",
+            "SENTINEL_ENV",
+            null
+          ],
+          [
+            "error",
+            "forbidden_in_env",
+            "SENTINEL_SIM_SEED",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "simulator-refuses-unset-env",
+      "description": "Unset means prod, which the simulator refuses.",
+      "input": {
+        "service": "simulator",
+        "snapshot": {
+          "raw_block": true,
+          "vars": []
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "forbidden_in_env",
+            "SENTINEL_ENV",
+            null
+          ],
+          [
+            "warning",
+            "env_defaulted",
+            "SENTINEL_ENV",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "simulator-test-clean",
+      "description": "The simulator in test: plain secrets are allowed outside prod and a secret URL may carry credentials.",
+      "input": {
+        "service": "simulator",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "SENTINEL_SIM_SEED",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "SENTINEL_EMITTER_AMQP_URL",
+              "value": "amqps://sim:placeholder@rabbitmq.example:5671/sentinel"
+            },
+            {
+              "name": "SENTINEL_EMITTER_MAX_RETRIES",
+              "value": "0"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": [],
+        "summary": {
+          "environment": "test",
+          "environment_source": "env",
+          "files": {},
+          "flags": {
+            "SENTINEL_DEV_INSECURE_TLS": null,
+            "SENTINEL_EMITTER_CONFIRM_TIMEOUT_SECONDS": 30,
+            "SENTINEL_EMITTER_EXCHANGE": "sentinel.raw",
+            "SENTINEL_EMITTER_MAX_RETRIES": 0,
+            "SENTINEL_ENV": "test",
+            "SENTINEL_LOG": "info"
+          },
+          "registry_version": 1,
+          "secrets": {
+            "SENTINEL_EMITTER_AMQP_URL": "env",
+            "SENTINEL_SIM_SEED": "env"
+          },
+          "service": "simulator",
+          "snapshot": {
+            "raw_block": true
+          },
+          "stages": {
+            "S1": null,
+            "S2": null,
+            "S3": null
+          }
+        },
+        "config_hash": "2a6370195f29328bd63a594de00ef9fcf2a42d72f153bf7265d5edfeced690a9"
+      }
+    },
+    {
+      "id": "hash-non-ascii-value",
+      "description": "A non-ASCII value reaches the summary as raw UTF-8, so the hash covers its UTF-8 bytes.",
+      "input": {
+        "service": "simulator",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "SENTINEL_EMITTER_EXCHANGE",
+              "value": "sentinel.raw.ünïcödé"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": [],
+        "summary": {
+          "environment": "dev",
+          "environment_source": "env",
+          "files": {},
+          "flags": {
+            "SENTINEL_DEV_INSECURE_TLS": false,
+            "SENTINEL_EMITTER_CONFIRM_TIMEOUT_SECONDS": 30,
+            "SENTINEL_EMITTER_EXCHANGE": "sentinel.raw.ünïcödé",
+            "SENTINEL_EMITTER_MAX_RETRIES": 5,
+            "SENTINEL_ENV": "dev",
+            "SENTINEL_LOG": "info"
+          },
+          "registry_version": 1,
+          "secrets": {
+            "SENTINEL_EMITTER_AMQP_URL": "unset",
+            "SENTINEL_SIM_SEED": "unset"
+          },
+          "service": "simulator",
+          "snapshot": {
+            "raw_block": true
+          },
+          "stages": {
+            "S1": null,
+            "S2": null,
+            "S3": null
+          }
+        },
+        "config_hash": "12747ced1437c508bcf73365306b91504a7233997c2656ae2d46c5b63780ef86"
+      }
+    },
+    {
+      "id": "hash-quote-and-backslash",
+      "description": "A value holding \" and \\ is escaped in the canonical form exactly as RFC 8785 does.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "SENTINEL_LLM_MODEL",
+              "value": "model \"quoted\" \\ path"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": [],
+        "summary": {
+          "environment": "dev",
+          "environment_source": "env",
+          "files": {},
+          "flags": {
+            "OPENCTI_DEFAULT_MARKING": "TLP:AMBER",
+            "SENTINEL_DEV_INSECURE_TLS": false,
+            "SENTINEL_ENV": "dev",
+            "SENTINEL_LLM_DATA_EGRESS_ACK": false,
+            "SENTINEL_LLM_EGRESS_ALLOWLIST": null,
+            "SENTINEL_LLM_MODEL": "model \"quoted\" \\ path",
+            "SENTINEL_LLM_PROXY_URL": null,
+            "SENTINEL_LOG": "info",
+            "SENTINEL_STAGE_S2": "off",
+            "SENTINEL_STAGE_S3": "off"
+          },
+          "registry_version": 1,
+          "secrets": {
+            "SENTINEL_LLM_API_KEY": "unset"
+          },
+          "service": "sentinel-analysis",
+          "snapshot": {
+            "raw_block": true
+          },
+          "stages": {
+            "S1": null,
+            "S2": "off",
+            "S3": "off"
+          }
+        },
+        "config_hash": "1341a54ddade45c7a1ee7ad1e48b4c9282e1bf6109a68564e84f0ebd724c4267"
+      }
+    },
+    {
+      "id": "dev-insecure-transport-warning",
+      "description": "SENTINEL_DEV_INSECURE_TLS=true in dev is a warning and admits the plain amqp scheme.",
+      "input": {
+        "service": "simulator",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "SENTINEL_DEV_INSECURE_TLS",
+              "value": "true"
+            },
+            {
+              "name": "SENTINEL_EMITTER_AMQP_URL",
+              "value": "amqp://sim:placeholder@127.0.0.1:5672/sentinel"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": [
+          [
+            "warning",
+            "insecure_dev_transport",
+            "SENTINEL_DEV_INSECURE_TLS",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "insecure-scheme-without-dev-flag",
+      "description": "A plain scheme without the dev flag is url_unsafe, in dev too.",
+      "input": {
+        "service": "simulator",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "SENTINEL_EMITTER_AMQP_URL",
+              "value": "amqp://sim:placeholder@127.0.0.1:5672/sentinel"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "url_unsafe",
+            "SENTINEL_EMITTER_AMQP_URL",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "dev-flag-forbidden-in-test",
+      "description": "The dev flag is forbidden in test.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "SENTINEL_DEV_INSECURE_TLS",
+              "value": "true"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "forbidden_in_env",
+            "SENTINEL_DEV_INSECURE_TLS",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "dev-flag-false-forbidden-in-prod",
+      "description": "Forbidden means set at all: even SENTINEL_DEV_INSECURE_TLS=false is refused in prod.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "prod"
+            },
+            {
+              "name": "SENTINEL_DEV_INSECURE_TLS",
+              "value": "false"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "forbidden_in_env",
+            "SENTINEL_DEV_INSECURE_TLS",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "prefix-casing-variants-test",
+      "description": "An unregistered name with a registered prefix in any casing is unknown_prefixed in test.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "opencti_url",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "Sentinel_Log",
+              "value": "info"
+            },
+            {
+              "name": "SENTINEL_UNKNOWN_THING",
+              "value": "1"
+            },
+            {
+              "name": "connector_id",
+              "value": "placeholder"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "unknown_prefixed",
+            "SENTINEL_UNKNOWN_THING",
+            null
+          ],
+          [
+            "error",
+            "unknown_prefixed",
+            "Sentinel_Log",
+            null
+          ],
+          [
+            "error",
+            "unknown_prefixed",
+            "connector_id",
+            null
+          ],
+          [
+            "error",
+            "unknown_prefixed",
+            "opencti_url",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "prefix-casing-variant-dev",
+      "description": "unknown_prefixed is only a warning in dev.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "opencti_url",
+              "value": "https://opencti.example"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": [
+          [
+            "warning",
+            "unknown_prefixed",
+            "opencti_url",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "foreign-registered-flag-is-ignored",
+      "description": "A registered non-secret flag of another service is neither unknown nor an error.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "prod"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": []
+      }
+    },
+    {
+      "id": "ambient-denylist-prod",
+      "description": "Ambient variables are ambient_forbidden in prod: exact names, proxies in either case, OTEL_*, and unregistered *_API_KEY and *_BASE_URL.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "prod"
+            },
+            {
+              "name": "HTTPS_PROXY",
+              "value": "http://proxy.example:3128"
+            },
+            {
+              "name": "https_proxy",
+              "value": "http://proxy.example:3128"
+            },
+            {
+              "name": "SSLKEYLOGFILE",
+              "value": "/tmp/keys.log"
+            },
+            {
+              "name": "OPENSSL_CONF",
+              "value": "/etc/ssl/openssl.cnf"
+            },
+            {
+              "name": "OTEL_EXPORTER_OTLP_ENDPOINT",
+              "value": "https://collector.example"
+            },
+            {
+              "name": "OPENAI_API_KEY",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "ANTHROPIC_BASE_URL",
+              "value": "https://llm.provider.example"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "ambient_forbidden",
+            "ANTHROPIC_BASE_URL",
+            null
+          ],
+          [
+            "error",
+            "ambient_forbidden",
+            "HTTPS_PROXY",
+            null
+          ],
+          [
+            "error",
+            "ambient_forbidden",
+            "OPENAI_API_KEY",
+            null
+          ],
+          [
+            "error",
+            "ambient_forbidden",
+            "OPENSSL_CONF",
+            null
+          ],
+          [
+            "error",
+            "ambient_forbidden",
+            "OTEL_EXPORTER_OTLP_ENDPOINT",
+            null
+          ],
+          [
+            "error",
+            "ambient_forbidden",
+            "SSLKEYLOGFILE",
+            null
+          ],
+          [
+            "error",
+            "ambient_forbidden",
+            "https_proxy",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "ambient-wins-over-unknown-prefixed",
+      "description": "An unregistered name that is both prefixed and ambient gets one finding, ambient_forbidden.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "SENTINEL_FOO_BASE_URL",
+              "value": "https://llm.provider.example"
+            },
+            {
+              "name": "No_Proxy",
+              "value": "*"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "ambient_forbidden",
+            "No_Proxy",
+            null
+          ],
+          [
+            "error",
+            "ambient_forbidden",
+            "SENTINEL_FOO_BASE_URL",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "ambient-denylist-dev",
+      "description": "In dev an ambient variable is a warning.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "REQUESTS_CA_BUNDLE",
+              "value": "/etc/ssl/certs/ca.pem"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": [
+          [
+            "warning",
+            "ambient_forbidden",
+            "REQUESTS_CA_BUNDLE",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "snapshot-incomplete-test",
+      "description": "A snapshot that could not read the raw block is snapshot_incomplete in test.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": false,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "snapshot_incomplete",
+            "*",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "snapshot-incomplete-dev",
+      "description": "In dev it is a warning, and the summary records raw_block false.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": false,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": [
+          [
+            "warning",
+            "snapshot_incomplete",
+            "*",
+            null
+          ]
+        ],
+        "summary": {
+          "environment": "dev",
+          "environment_source": "env",
+          "files": {},
+          "flags": {
+            "OPENCTI_DEFAULT_MARKING": "TLP:AMBER",
+            "SENTINEL_DEV_INSECURE_TLS": false,
+            "SENTINEL_ENV": "dev",
+            "SENTINEL_LLM_DATA_EGRESS_ACK": false,
+            "SENTINEL_LLM_EGRESS_ALLOWLIST": null,
+            "SENTINEL_LLM_MODEL": null,
+            "SENTINEL_LLM_PROXY_URL": null,
+            "SENTINEL_LOG": "info",
+            "SENTINEL_STAGE_S2": "off",
+            "SENTINEL_STAGE_S3": "off"
+          },
+          "registry_version": 1,
+          "secrets": {
+            "SENTINEL_LLM_API_KEY": "unset"
+          },
+          "service": "sentinel-analysis",
+          "snapshot": {
+            "raw_block": false
+          },
+          "stages": {
+            "S1": null,
+            "S2": "off",
+            "S3": "off"
+          }
+        },
+        "config_hash": "282cd8d9caa868b193af1f9e2c8d2f47f73b02abd9e21231b194e4599b705654"
+      }
+    },
+    {
+      "id": "unregistered-request",
+      "description": "A service asking for a name the registry lacks, or one it does not own, gets unregistered.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            }
+          ]
+        },
+        "requests": [
+          "SENTINEL_NOT_A_FLAG",
+          "OPENCTI_URL",
+          "SENTINEL_LOG"
+        ]
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "unregistered",
+            "OPENCTI_URL",
+            null
+          ],
+          [
+            "error",
+            "unregistered",
+            "SENTINEL_NOT_A_FLAG",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "bool-is-exactly-true-or-false",
+      "description": "bool accepts exactly true or false: TRUE is type_error.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "SENTINEL_LLM_DATA_EGRESS_ACK",
+              "value": "TRUE"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "type_error",
+            "SENTINEL_LLM_DATA_EGRESS_ACK",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "enum-is-case-sensitive",
+      "description": "enum values are exact: ON is type_error, and a flag in error does not trigger its requires.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "prod"
+            },
+            {
+              "name": "SENTINEL_STAGE_S2",
+              "value": "ON"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "type_error",
+            "SENTINEL_STAGE_S2",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "value-not-utf8",
+      "description": "A value that is not valid UTF-8 is type_error on both sides.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "SENTINEL_LOG",
+              "value_base64": "aW5mb/8="
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "type_error",
+            "SENTINEL_LOG",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "name-not-utf8",
+      "description": "A variable name that is not UTF-8 is one type_error on the whole snapshot (Amendment 1).",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name_base64": "U0VOVElORUxf/0xPRw==",
+              "value": "info"
+            },
+            {
+              "name_base64": "/g==",
+              "value": "x"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "type_error",
+            "*",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "value-control-character",
+      "description": "A control character in any value is type_error.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "SENTINEL_LLM_MODEL",
+              "value": "model\tname"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "type_error",
+            "SENTINEL_LLM_MODEL",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "value-not-trimmed",
+      "description": "Nothing is trimmed: ' 5671' is not an int.",
+      "input": {
+        "service": "sentineld",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentineld"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "RABBITMQ_PORT",
+              "value": " 5671"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "type_error",
+            "RABBITMQ_PORT",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "int-outside-registry-bounds",
+      "description": "An int outside the entry's own bounds is type_error.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "OPENCTI_TOKEN",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "OPENCTI_MAX_MESSAGE_BYTES",
+              "value": "134217729"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "type_error",
+            "OPENCTI_MAX_MESSAGE_BYTES",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "int-at-2-53-minus-1-accepted",
+      "description": "2^53-1 is the largest int accepted, and it reaches the summary exactly.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "SENTINEL_VECTOR_COUNT",
+              "value": "9007199254740991"
+            }
+          ]
+        },
+        "registry_extra": [
+          {
+            "name": "SENTINEL_VECTOR_COUNT",
+            "type": "int",
+            "owners": [
+              "sentinel-analysis"
+            ],
+            "secret": false,
+            "env": {
+              "dev": {},
+              "test": {},
+              "prod": {}
+            },
+            "status": "active",
+            "description": "Vector-only entry."
+          }
+        ]
+      },
+      "expected": {
+        "exit": 0,
+        "findings": [],
+        "summary": {
+          "environment": "dev",
+          "environment_source": "env",
+          "files": {},
+          "flags": {
+            "OPENCTI_DEFAULT_MARKING": "TLP:AMBER",
+            "SENTINEL_DEV_INSECURE_TLS": false,
+            "SENTINEL_ENV": "dev",
+            "SENTINEL_LLM_DATA_EGRESS_ACK": false,
+            "SENTINEL_LLM_EGRESS_ALLOWLIST": null,
+            "SENTINEL_LLM_MODEL": null,
+            "SENTINEL_LLM_PROXY_URL": null,
+            "SENTINEL_LOG": "info",
+            "SENTINEL_STAGE_S2": "off",
+            "SENTINEL_STAGE_S3": "off",
+            "SENTINEL_VECTOR_COUNT": 9007199254740991
+          },
+          "registry_version": 1,
+          "secrets": {
+            "SENTINEL_LLM_API_KEY": "unset"
+          },
+          "service": "sentinel-analysis",
+          "snapshot": {
+            "raw_block": true
+          },
+          "stages": {
+            "S1": null,
+            "S2": "off",
+            "S3": "off"
+          }
+        },
+        "config_hash": "549d4612c90633d60844059d0ca95ae01b4063bfb8c7be5a3f88667b186a6d9f"
+      }
+    },
+    {
+      "id": "int-at-2-53-refused",
+      "description": "2^53 is outside the exact range and is type_error.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "SENTINEL_VECTOR_COUNT",
+              "value": "9007199254740992"
+            }
+          ]
+        },
+        "registry_extra": [
+          {
+            "name": "SENTINEL_VECTOR_COUNT",
+            "type": "int",
+            "owners": [
+              "sentinel-analysis"
+            ],
+            "secret": false,
+            "env": {
+              "dev": {},
+              "test": {},
+              "prod": {}
+            },
+            "status": "active",
+            "description": "Vector-only entry."
+          }
+        ]
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "type_error",
+            "SENTINEL_VECTOR_COUNT",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "int-negative-bound-accepted",
+      "description": "-(2^53-1) is accepted.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "SENTINEL_VECTOR_COUNT",
+              "value": "-9007199254740991"
+            }
+          ]
+        },
+        "registry_extra": [
+          {
+            "name": "SENTINEL_VECTOR_COUNT",
+            "type": "int",
+            "owners": [
+              "sentinel-analysis"
+            ],
+            "secret": false,
+            "env": {
+              "dev": {},
+              "test": {},
+              "prod": {}
+            },
+            "status": "active",
+            "description": "Vector-only entry."
+          }
+        ]
+      },
+      "expected": {
+        "exit": 0,
+        "findings": []
+      }
+    },
+    {
+      "id": "int-syntax-leading-zero",
+      "description": "int follows ^-?(0|[1-9][0-9]*)$, so '007' is type_error.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "SENTINEL_VECTOR_COUNT",
+              "value": "007"
+            }
+          ]
+        },
+        "registry_extra": [
+          {
+            "name": "SENTINEL_VECTOR_COUNT",
+            "type": "int",
+            "owners": [
+              "sentinel-analysis"
+            ],
+            "secret": false,
+            "env": {
+              "dev": {},
+              "test": {},
+              "prod": {}
+            },
+            "status": "active",
+            "description": "Vector-only entry."
+          }
+        ]
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "type_error",
+            "SENTINEL_VECTOR_COUNT",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "int-syntax-plus-sign",
+      "description": "int follows ^-?(0|[1-9][0-9]*)$, so '+1' is type_error.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "SENTINEL_VECTOR_COUNT",
+              "value": "+1"
+            }
+          ]
+        },
+        "registry_extra": [
+          {
+            "name": "SENTINEL_VECTOR_COUNT",
+            "type": "int",
+            "owners": [
+              "sentinel-analysis"
+            ],
+            "secret": false,
+            "env": {
+              "dev": {},
+              "test": {},
+              "prod": {}
+            },
+            "status": "active",
+            "description": "Vector-only entry."
+          }
+        ]
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "type_error",
+            "SENTINEL_VECTOR_COUNT",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "int-syntax-decimal-point",
+      "description": "int follows ^-?(0|[1-9][0-9]*)$, so '1.0' is type_error.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "SENTINEL_VECTOR_COUNT",
+              "value": "1.0"
+            }
+          ]
+        },
+        "registry_extra": [
+          {
+            "name": "SENTINEL_VECTOR_COUNT",
+            "type": "int",
+            "owners": [
+              "sentinel-analysis"
+            ],
+            "secret": false,
+            "env": {
+              "dev": {},
+              "test": {},
+              "prod": {}
+            },
+            "status": "active",
+            "description": "Vector-only entry."
+          }
+        ]
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "type_error",
+            "SENTINEL_VECTOR_COUNT",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "duration-at-one-day-accepted",
+      "description": "duration_ms accepts 0 to 86400000.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "SENTINEL_VECTOR_WAIT_MS",
+              "value": "86400000"
+            }
+          ]
+        },
+        "registry_extra": [
+          {
+            "name": "SENTINEL_VECTOR_WAIT_MS",
+            "type": "duration_ms",
+            "owners": [
+              "sentinel-analysis"
+            ],
+            "secret": false,
+            "env": {
+              "dev": {
+                "default": 1000
+              },
+              "test": {
+                "default": 1000
+              },
+              "prod": {
+                "default": 1000
+              }
+            },
+            "status": "active",
+            "description": "Vector-only entry."
+          }
+        ]
+      },
+      "expected": {
+        "exit": 0,
+        "findings": []
+      }
+    },
+    {
+      "id": "duration-over-one-day-refused",
+      "description": "duration_ms above 86400000 is type_error.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "SENTINEL_VECTOR_WAIT_MS",
+              "value": "86400001"
+            }
+          ]
+        },
+        "registry_extra": [
+          {
+            "name": "SENTINEL_VECTOR_WAIT_MS",
+            "type": "duration_ms",
+            "owners": [
+              "sentinel-analysis"
+            ],
+            "secret": false,
+            "env": {
+              "dev": {
+                "default": 1000
+              },
+              "test": {
+                "default": 1000
+              },
+              "prod": {
+                "default": 1000
+              }
+            },
+            "status": "active",
+            "description": "Vector-only entry."
+          }
+        ]
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "type_error",
+            "SENTINEL_VECTOR_WAIT_MS",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "list-items-are-strict",
+      "description": "A list item may not be empty, duplicated, padded or a wildcard host.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "SENTINEL_LLM_EGRESS_ALLOWLIST",
+              "value": "llm.provider.example, *.provider.example"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "type_error",
+            "SENTINEL_LLM_EGRESS_ALLOWLIST",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "list-duplicate-item",
+      "description": "A duplicated list item is type_error.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "OPENCTI_TOKEN",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "SENTINEL_TEST_OPENCTI_HOSTS",
+              "value": "opencti.example,opencti.example"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "type_error",
+            "SENTINEL_TEST_OPENCTI_HOSTS",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "sha256-hex-is-lower-case",
+      "description": "sha256_hex wants 64 lower-case hex digits.",
+      "input": {
+        "service": "sentineld",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentineld"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "SENTINEL_S1_MODEL_SHA256",
+              "value": "ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "type_error",
+            "SENTINEL_S1_MODEL_SHA256",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "path-must-be-absolute",
+      "description": "A path flag must be absolute.",
+      "input": {
+        "service": "sentineld",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentineld"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "SENTINEL_S1_MODEL_PATH",
+              "value": "models/s1.onnx"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "type_error",
+            "SENTINEL_S1_MODEL_PATH",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "empty-means-unset",
+      "description": "An empty value is unset, so an empty required secret is required_missing.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "OPENCTI_TOKEN",
+              "value": ""
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD",
+              "value": "placeholder-not-a-secret"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "required_missing",
+            "OPENCTI_TOKEN",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "url-userinfo-refused",
+      "description": "A non-secret URL with userinfo is url_unsafe.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://user:placeholder@opencti.example"
+            },
+            {
+              "name": "OPENCTI_TOKEN",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD",
+              "value": "placeholder-not-a-secret"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "url_unsafe",
+            "OPENCTI_URL",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "url-query-refused",
+      "description": "A non-secret URL with a query is url_unsafe.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example/?debug=1"
+            },
+            {
+              "name": "OPENCTI_TOKEN",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD",
+              "value": "placeholder-not-a-secret"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "url_unsafe",
+            "OPENCTI_URL",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "url-scheme-not-listed",
+      "description": "A scheme in neither list is type_error.",
+      "input": {
+        "service": "harness",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "SENTINEL_INGEST_TEST_TARGET",
+              "value": "ftp://127.0.0.1:2121"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "type_error",
+            "SENTINEL_INGEST_TEST_TARGET",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "harness-test-clean",
+      "description": "The harness in test with its loopback target.",
+      "input": {
+        "service": "harness",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "SENTINEL_INGEST_TEST_TARGET",
+              "value": "http://127.0.0.1:8080"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": [],
+        "summary": {
+          "environment": "test",
+          "environment_source": "env",
+          "files": {},
+          "flags": {
+            "SENTINEL_ENV": "test",
+            "SENTINEL_INGEST_TEST_TARGET": "http://127.0.0.1:8080"
+          },
+          "registry_version": 1,
+          "secrets": {},
+          "service": "harness",
+          "snapshot": {
+            "raw_block": true
+          },
+          "stages": {
+            "S1": null,
+            "S2": null,
+            "S3": null
+          }
+        },
+        "config_hash": "dc609fe295d257663c809ffdd13687ea67fac9acc29458b544326d2c09ec4dfd"
+      }
+    },
+    {
+      "id": "cti-prod-clean",
+      "description": "The connector in prod with secrets from files (mode 0440, owner root) and the default marking.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "prod"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "OPENCTI_TOKEN_FILE",
+              "value": "/run/secrets/opencti_token"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD_FILE",
+              "value": "/run/secrets/rabbitmq_password"
+            },
+            {
+              "name": "SENTINEL_LOG",
+              "value": "info"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/opencti_token": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          },
+          "/run/secrets/rabbitmq_password": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          }
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": [],
+        "summary": {
+          "environment": "prod",
+          "environment_source": "env",
+          "files": {},
+          "flags": {
+            "OPENCTI_ALLOW_SYNTHETIC": null,
+            "OPENCTI_DEFAULT_MARKING": "TLP:AMBER",
+            "OPENCTI_MAX_MESSAGE_BYTES": 8388608,
+            "OPENCTI_SSL_VERIFY": true,
+            "OPENCTI_URL": "https://opencti.example",
+            "RABBITMQ_CA_CERT": null,
+            "RABBITMQ_HOST": "rabbitmq.example",
+            "RABBITMQ_PORT": 5671,
+            "RABBITMQ_USERNAME": "sentinel-cti",
+            "RABBITMQ_USE_TLS": true,
+            "SENTINEL_DEV_INSECURE_TLS": null,
+            "SENTINEL_ENV": "prod",
+            "SENTINEL_LOG": "info",
+            "SENTINEL_TEST_OPENCTI_HOSTS": null
+          },
+          "registry_version": 1,
+          "secrets": {
+            "OPENCTI_TOKEN": "file",
+            "RABBITMQ_PASSWORD": "file"
+          },
+          "service": "sentinel-cti",
+          "snapshot": {
+            "raw_block": true
+          },
+          "stages": {
+            "S1": null,
+            "S2": null,
+            "S3": null
+          }
+        },
+        "config_hash": "4eaba1413998b3513901834d1848d89be480e9e9293ee1431ec4d0faf38e62d5"
+      }
+    },
+    {
+      "id": "tlp-green-refused-in-prod",
+      "description": "TLP:GREEN is below the prod marking floor: forbidden_value.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "prod"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "OPENCTI_TOKEN_FILE",
+              "value": "/run/secrets/opencti_token"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD_FILE",
+              "value": "/run/secrets/rabbitmq_password"
+            },
+            {
+              "name": "OPENCTI_DEFAULT_MARKING",
+              "value": "TLP:GREEN"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/opencti_token": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          },
+          "/run/secrets/rabbitmq_password": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          }
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "forbidden_value",
+            "OPENCTI_DEFAULT_MARKING",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "tlp-green-allowed-in-dev",
+      "description": "dev accepts every TLP marking and plain secrets.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "OPENCTI_TOKEN",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "OPENCTI_DEFAULT_MARKING",
+              "value": "TLP:GREEN"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": [],
+        "summary": {
+          "environment": "dev",
+          "environment_source": "env",
+          "files": {},
+          "flags": {
+            "OPENCTI_ALLOW_SYNTHETIC": false,
+            "OPENCTI_DEFAULT_MARKING": "TLP:GREEN",
+            "OPENCTI_MAX_MESSAGE_BYTES": 8388608,
+            "OPENCTI_SSL_VERIFY": true,
+            "OPENCTI_URL": "https://opencti.example",
+            "RABBITMQ_CA_CERT": null,
+            "RABBITMQ_HOST": "rabbitmq.example",
+            "RABBITMQ_PORT": 5671,
+            "RABBITMQ_USERNAME": "sentinel-cti",
+            "RABBITMQ_USE_TLS": true,
+            "SENTINEL_DEV_INSECURE_TLS": false,
+            "SENTINEL_ENV": "dev",
+            "SENTINEL_LOG": "info",
+            "SENTINEL_TEST_OPENCTI_HOSTS": null
+          },
+          "registry_version": 1,
+          "secrets": {
+            "OPENCTI_TOKEN": "env",
+            "RABBITMQ_PASSWORD": "env"
+          },
+          "service": "sentinel-cti",
+          "snapshot": {
+            "raw_block": true
+          },
+          "stages": {
+            "S1": null,
+            "S2": null,
+            "S3": null
+          }
+        },
+        "config_hash": "7067b57af923a04b5fdf13c4ce984f973e63fc002e0c29008b364d75dcdc1bdb"
+      }
+    },
+    {
+      "id": "ssl-verify-false-refused-in-test",
+      "description": "OPENCTI_SSL_VERIFY=false is outside the test allowed values.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "OPENCTI_TOKEN",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "OPENCTI_SSL_VERIFY",
+              "value": "false"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "forbidden_value",
+            "OPENCTI_SSL_VERIFY",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "synthetic-forbidden-in-prod",
+      "description": "OPENCTI_ALLOW_SYNTHETIC is forbidden in prod, whatever its value.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "prod"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "OPENCTI_TOKEN_FILE",
+              "value": "/run/secrets/opencti_token"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD_FILE",
+              "value": "/run/secrets/rabbitmq_password"
+            },
+            {
+              "name": "OPENCTI_ALLOW_SYNTHETIC",
+              "value": "false"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/opencti_token": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          },
+          "/run/secrets/rabbitmq_password": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          }
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "forbidden_in_env",
+            "OPENCTI_ALLOW_SYNTHETIC",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "synthetic-test-needs-host-list",
+      "description": "requires triggers on bool true: OPENCTI_ALLOW_SYNTHETIC=true in test needs SENTINEL_TEST_OPENCTI_HOSTS.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "OPENCTI_TOKEN",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "OPENCTI_ALLOW_SYNTHETIC",
+              "value": "true"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "requires_unmet",
+            "OPENCTI_ALLOW_SYNTHETIC",
+            "SENTINEL_TEST_OPENCTI_HOSTS"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "synthetic-false-does-not-trigger",
+      "description": "requires does not trigger on bool false.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "OPENCTI_TOKEN",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "OPENCTI_ALLOW_SYNTHETIC",
+              "value": "false"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": []
+      }
+    },
+    {
+      "id": "synthetic-host-unlisted",
+      "description": "Three keys in test: the OPENCTI_URL host must be on SENTINEL_TEST_OPENCTI_HOSTS.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "OPENCTI_TOKEN",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "OPENCTI_ALLOW_SYNTHETIC",
+              "value": "true"
+            },
+            {
+              "name": "SENTINEL_TEST_OPENCTI_HOSTS",
+              "value": "opencti-test.example"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "synthetic_host_unlisted",
+            "OPENCTI_ALLOW_SYNTHETIC",
+            "OPENCTI_URL"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "synthetic-host-listed",
+      "description": "All three keys present: synthetic publishing is allowed in test.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti-test.example"
+            },
+            {
+              "name": "OPENCTI_TOKEN",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "OPENCTI_ALLOW_SYNTHETIC",
+              "value": "true"
+            },
+            {
+              "name": "SENTINEL_TEST_OPENCTI_HOSTS",
+              "value": "opencti-test.example,opencti-ci.example"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": [],
+        "summary": {
+          "environment": "test",
+          "environment_source": "env",
+          "files": {},
+          "flags": {
+            "OPENCTI_ALLOW_SYNTHETIC": true,
+            "OPENCTI_DEFAULT_MARKING": "TLP:AMBER",
+            "OPENCTI_MAX_MESSAGE_BYTES": 8388608,
+            "OPENCTI_SSL_VERIFY": true,
+            "OPENCTI_URL": "https://opencti-test.example",
+            "RABBITMQ_CA_CERT": null,
+            "RABBITMQ_HOST": "localhost",
+            "RABBITMQ_PORT": 5671,
+            "RABBITMQ_USERNAME": "sentinel-cti",
+            "RABBITMQ_USE_TLS": true,
+            "SENTINEL_DEV_INSECURE_TLS": null,
+            "SENTINEL_ENV": "test",
+            "SENTINEL_LOG": "info",
+            "SENTINEL_TEST_OPENCTI_HOSTS": [
+              "opencti-ci.example",
+              "opencti-test.example"
+            ]
+          },
+          "registry_version": 1,
+          "secrets": {
+            "OPENCTI_TOKEN": "env",
+            "RABBITMQ_PASSWORD": "env"
+          },
+          "service": "sentinel-cti",
+          "snapshot": {
+            "raw_block": true
+          },
+          "stages": {
+            "S1": null,
+            "S2": null,
+            "S3": null
+          }
+        },
+        "config_hash": "9d43f85197f3249051136ae3b39877a2011aaf3c8469b98dc8654ebbf094f377"
+      }
+    },
+    {
+      "id": "synthetic-dev-has-no-three-key-rule",
+      "description": "dev allows synthetic publishing without the host list.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "OPENCTI_TOKEN",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "OPENCTI_ALLOW_SYNTHETIC",
+              "value": "true"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": []
+      }
+    },
+    {
+      "id": "secret-plain-in-prod",
+      "description": "prod accepts a secret only through <NAME>_FILE.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "prod"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "OPENCTI_TOKEN",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD_FILE",
+              "value": "/run/secrets/rabbitmq_password"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/opencti_token": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          },
+          "/run/secrets/rabbitmq_password": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          }
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "secret_plain_in_prod",
+            "OPENCTI_TOKEN",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "secret-both-sources",
+      "description": "A secret given both as a value and as a file is secret_both_sources in every environment.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "OPENCTI_TOKEN",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "OPENCTI_TOKEN_FILE",
+              "value": "/run/secrets/opencti_token"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/opencti_token": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          },
+          "/run/secrets/rabbitmq_password": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          }
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "secret_both_sources",
+            "OPENCTI_TOKEN",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "secret-file-fifo",
+      "description": "A FIFO is refused without blocking.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "prod"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD_FILE",
+              "value": "/run/secrets/rabbitmq_password"
+            },
+            {
+              "name": "OPENCTI_TOKEN_FILE",
+              "value": "/run/secrets/opencti_token"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/rabbitmq_password": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          },
+          "/run/secrets/opencti_token": {
+            "kind": "fifo"
+          }
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "secret_file_unsafe",
+            "OPENCTI_TOKEN",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "secret-file-char-device",
+      "description": "A character device such as /dev/zero is refused.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD_FILE",
+              "value": "/run/secrets/rabbitmq_password"
+            },
+            {
+              "name": "OPENCTI_TOKEN_FILE",
+              "value": "/dev/zero"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/rabbitmq_password": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          },
+          "/dev/zero": {
+            "kind": "char_device"
+          }
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "secret_file_unsafe",
+            "OPENCTI_TOKEN",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "secret-file-directory",
+      "description": "A directory is refused.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD_FILE",
+              "value": "/run/secrets/rabbitmq_password"
+            },
+            {
+              "name": "OPENCTI_TOKEN_FILE",
+              "value": "/run/secrets/opencti_token"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/rabbitmq_password": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          },
+          "/run/secrets/opencti_token": {
+            "kind": "dir"
+          }
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "secret_file_unsafe",
+            "OPENCTI_TOKEN",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "secret-file-missing",
+      "description": "A path that does not exist is refused.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD_FILE",
+              "value": "/run/secrets/rabbitmq_password"
+            },
+            {
+              "name": "OPENCTI_TOKEN_FILE",
+              "value": "/run/secrets/opencti_token"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/rabbitmq_password": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          }
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "secret_file_unsafe",
+            "OPENCTI_TOKEN",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "secret-file-oversize",
+      "description": "More than 64 KiB (65537 bytes read) is refused.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD_FILE",
+              "value": "/run/secrets/rabbitmq_password"
+            },
+            {
+              "name": "OPENCTI_TOKEN_FILE",
+              "value": "/run/secrets/opencti_token"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/rabbitmq_password": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          },
+          "/run/secrets/opencti_token": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 65537,
+            "content": "valid"
+          }
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "secret_file_unsafe",
+            "OPENCTI_TOKEN",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "secret-file-at-64-kib",
+      "description": "Exactly 65536 bytes is accepted.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD_FILE",
+              "value": "/run/secrets/rabbitmq_password"
+            },
+            {
+              "name": "OPENCTI_TOKEN_FILE",
+              "value": "/run/secrets/opencti_token"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/rabbitmq_password": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          },
+          "/run/secrets/opencti_token": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 65536,
+            "content": "valid"
+          }
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": []
+      }
+    },
+    {
+      "id": "secret-file-world-readable-prod",
+      "description": "In prod a secret file may have no world bits.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "prod"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD_FILE",
+              "value": "/run/secrets/rabbitmq_password"
+            },
+            {
+              "name": "OPENCTI_TOKEN_FILE",
+              "value": "/run/secrets/opencti_token"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/rabbitmq_password": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          },
+          "/run/secrets/opencti_token": {
+            "kind": "regular",
+            "mode": "0644",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          }
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "secret_file_unsafe",
+            "OPENCTI_TOKEN",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "secret-file-world-readable-test",
+      "description": "Test follows prod: a secret file may have no world bits in test either (Amendment 1).",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD_FILE",
+              "value": "/run/secrets/rabbitmq_password"
+            },
+            {
+              "name": "OPENCTI_TOKEN_FILE",
+              "value": "/run/secrets/opencti_token"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/rabbitmq_password": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          },
+          "/run/secrets/opencti_token": {
+            "kind": "regular",
+            "mode": "0644",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          }
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "secret_file_unsafe",
+            "OPENCTI_TOKEN",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "secret-file-foreign-owner-test",
+      "description": "Test follows prod: a secret file is owned by root or the effective uid (Amendment 1).",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD_FILE",
+              "value": "/run/secrets/rabbitmq_password"
+            },
+            {
+              "name": "OPENCTI_TOKEN_FILE",
+              "value": "/run/secrets/opencti_token"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/rabbitmq_password": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          },
+          "/run/secrets/opencti_token": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "other",
+            "size": 33,
+            "content": "valid"
+          }
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "secret_file_unsafe",
+            "OPENCTI_TOKEN",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "secret-file-loose-mode-dev",
+      "description": "Mode and owner are not checked in dev.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD_FILE",
+              "value": "/run/secrets/rabbitmq_password"
+            },
+            {
+              "name": "OPENCTI_TOKEN_FILE",
+              "value": "/run/secrets/opencti_token"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/rabbitmq_password": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          },
+          "/run/secrets/opencti_token": {
+            "kind": "regular",
+            "mode": "0644",
+            "owner": "other",
+            "size": 33,
+            "content": "valid"
+          }
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": []
+      }
+    },
+    {
+      "id": "secret-file-group-writable-prod",
+      "description": "In prod a secret file may not be group-writable.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "prod"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD_FILE",
+              "value": "/run/secrets/rabbitmq_password"
+            },
+            {
+              "name": "OPENCTI_TOKEN_FILE",
+              "value": "/run/secrets/opencti_token"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/rabbitmq_password": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          },
+          "/run/secrets/opencti_token": {
+            "kind": "regular",
+            "mode": "0460",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          }
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "secret_file_unsafe",
+            "OPENCTI_TOKEN",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "secret-file-foreign-owner-prod",
+      "description": "In prod a secret file is owned by root or the effective uid.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "prod"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD_FILE",
+              "value": "/run/secrets/rabbitmq_password"
+            },
+            {
+              "name": "OPENCTI_TOKEN_FILE",
+              "value": "/run/secrets/opencti_token"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/rabbitmq_password": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          },
+          "/run/secrets/opencti_token": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "other",
+            "size": 33,
+            "content": "valid"
+          }
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "secret_file_unsafe",
+            "OPENCTI_TOKEN",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "secret-file-effective-uid-prod",
+      "description": "The effective uid may own a secret file in prod.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "prod"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD_FILE",
+              "value": "/run/secrets/rabbitmq_password"
+            },
+            {
+              "name": "OPENCTI_TOKEN_FILE",
+              "value": "/run/secrets/opencti_token"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/rabbitmq_password": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          },
+          "/run/secrets/opencti_token": {
+            "kind": "regular",
+            "mode": "0400",
+            "owner": "effective_uid",
+            "size": 33,
+            "content": "valid"
+          }
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": []
+      }
+    },
+    {
+      "id": "secret-file-not-utf8",
+      "description": "Secret file content must be UTF-8.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD_FILE",
+              "value": "/run/secrets/rabbitmq_password"
+            },
+            {
+              "name": "OPENCTI_TOKEN_FILE",
+              "value": "/run/secrets/opencti_token"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/rabbitmq_password": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          },
+          "/run/secrets/opencti_token": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "not_utf8"
+          }
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "secret_file_unsafe",
+            "OPENCTI_TOKEN",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "secret-file-nul",
+      "description": "Secret file content may hold no NUL.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD_FILE",
+              "value": "/run/secrets/rabbitmq_password"
+            },
+            {
+              "name": "OPENCTI_TOKEN_FILE",
+              "value": "/run/secrets/opencti_token"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/rabbitmq_password": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          },
+          "/run/secrets/opencti_token": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "nul"
+          }
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "secret_file_unsafe",
+            "OPENCTI_TOKEN",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "secret-file-control-character",
+      "description": "Secret file content may hold no control character.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD_FILE",
+              "value": "/run/secrets/rabbitmq_password"
+            },
+            {
+              "name": "OPENCTI_TOKEN_FILE",
+              "value": "/run/secrets/opencti_token"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/rabbitmq_password": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          },
+          "/run/secrets/opencti_token": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "control_char"
+          }
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "secret_file_unsafe",
+            "OPENCTI_TOKEN",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "secret-file-empty",
+      "description": "An empty secret file is refused.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD_FILE",
+              "value": "/run/secrets/rabbitmq_password"
+            },
+            {
+              "name": "OPENCTI_TOKEN_FILE",
+              "value": "/run/secrets/opencti_token"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/rabbitmq_password": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          },
+          "/run/secrets/opencti_token": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 0,
+            "content": "empty"
+          }
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "secret_file_unsafe",
+            "OPENCTI_TOKEN",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "secret-file-only-newline",
+      "description": "A file holding one newline is empty once it is stripped.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD_FILE",
+              "value": "/run/secrets/rabbitmq_password"
+            },
+            {
+              "name": "OPENCTI_TOKEN_FILE",
+              "value": "/run/secrets/opencti_token"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/rabbitmq_password": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          },
+          "/run/secrets/opencti_token": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 1,
+            "content": "newline_only"
+          }
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "secret_file_unsafe",
+            "OPENCTI_TOKEN",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "secret-file-relative-path",
+      "description": "A <NAME>_FILE path must be absolute.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD_FILE",
+              "value": "/run/secrets/rabbitmq_password"
+            },
+            {
+              "name": "OPENCTI_TOKEN_FILE",
+              "value": "run/secrets/opencti_token"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/rabbitmq_password": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          }
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "secret_file_unsafe",
+            "OPENCTI_TOKEN",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "secret-file-symlink-followed",
+      "description": "The opener follows a symlink and checks what it opened.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "prod"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD_FILE",
+              "value": "/run/secrets/rabbitmq_password"
+            },
+            {
+              "name": "OPENCTI_TOKEN_FILE",
+              "value": "/run/secrets/opencti_token"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/rabbitmq_password": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          },
+          "/run/secrets/opencti_token": {
+            "kind": "symlink",
+            "target": "/run/secrets/..data/opencti_token"
+          },
+          "/run/secrets/..data/opencti_token": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          }
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": []
+      }
+    },
+    {
+      "id": "secret-file-restricted-path",
+      "description": "A <NAME>_FILE path under restricted_ground_truth is restricted_path before it is opened.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD_FILE",
+              "value": "/run/secrets/rabbitmq_password"
+            },
+            {
+              "name": "OPENCTI_TOKEN_FILE",
+              "value": "/data/restricted_ground_truth/opencti_token"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/rabbitmq_password": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          }
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "restricted_path",
+            "OPENCTI_TOKEN",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "secret-file-symlink-into-restricted",
+      "description": "A path that resolves under restricted_ground_truth is restricted_path too.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD_FILE",
+              "value": "/run/secrets/rabbitmq_password"
+            },
+            {
+              "name": "OPENCTI_TOKEN_FILE",
+              "value": "/run/secrets/opencti_token"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/rabbitmq_password": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          },
+          "/run/secrets/opencti_token": {
+            "kind": "symlink",
+            "target": "/data/restricted_ground_truth/opencti_token",
+            "resolves_under_restricted": true
+          }
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "restricted_path",
+            "OPENCTI_TOKEN",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "foreign-secret-prod",
+      "description": "Another service's secret, in either form, is foreign_secret in prod.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "prod"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD_FILE",
+              "value": "/run/secrets/rabbitmq_password"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/rabbitmq_password": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          }
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "foreign_secret",
+            "RABBITMQ_PASSWORD",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "foreign-secret-dev",
+      "description": "In dev a foreign secret is a warning.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "OPENCTI_TOKEN",
+              "value": "placeholder-not-a-secret"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": [
+          [
+            "warning",
+            "foreign_secret",
+            "OPENCTI_TOKEN",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "ca-file-group-writable",
+      "description": "A CA file that is group- or world-writable is ca_file_unsafe.",
+      "input": {
+        "service": "sentineld",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentineld"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "RABBITMQ_CA_CERT",
+              "value": "/etc/sentinel/ca.pem"
+            }
+          ]
+        },
+        "files": {
+          "/etc/sentinel/ca.pem": {
+            "kind": "regular",
+            "mode": "0664",
+            "owner": "root",
+            "size": 1200,
+            "content": "valid"
+          }
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "ca_file_unsafe",
+            "RABBITMQ_CA_CERT",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "ca-file-missing",
+      "description": "A CA path that does not name a regular file is ca_file_unsafe.",
+      "input": {
+        "service": "sentineld",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentineld"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "OPENSEARCH_CA_CERT",
+              "value": "/etc/sentinel/opensearch-ca.pem"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "ca_file_unsafe",
+            "OPENSEARCH_CA_CERT",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "ca-file-restricted-path",
+      "description": "A path flag under restricted_ground_truth is restricted_path.",
+      "input": {
+        "service": "sentineld",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "prod"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentineld"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD_FILE",
+              "value": "/run/secrets/rabbitmq_password"
+            },
+            {
+              "name": "RABBITMQ_CA_CERT",
+              "value": "/srv/restricted_ground_truth/ca.pem"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/rabbitmq_password": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          },
+          "/srv/restricted_ground_truth/ca.pem": {
+            "kind": "regular",
+            "mode": "0644",
+            "owner": "root",
+            "size": 1200,
+            "content": "valid"
+          }
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "restricted_path",
+            "RABBITMQ_CA_CERT",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "sentineld-prod-clean",
+      "description": "sentineld in prod with a safe CA file and S1 on with its model pinned.",
+      "input": {
+        "service": "sentineld",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "prod"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentineld"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD_FILE",
+              "value": "/run/secrets/rabbitmq_password"
+            },
+            {
+              "name": "RABBITMQ_CA_CERT",
+              "value": "/etc/sentinel/ca.pem"
+            },
+            {
+              "name": "SENTINEL_STAGE_S1",
+              "value": "on"
+            },
+            {
+              "name": "SENTINEL_S1_MODEL_PATH",
+              "value": "/opt/sentinel/models/s1.onnx"
+            },
+            {
+              "name": "SENTINEL_S1_MODEL_SHA256",
+              "value": "0000000000000000000000000000000000000000000000000000000000000000"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/rabbitmq_password": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          },
+          "/etc/sentinel/ca.pem": {
+            "kind": "regular",
+            "mode": "0644",
+            "owner": "root",
+            "size": 1200,
+            "content": "valid"
+          }
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": [],
+        "summary": {
+          "environment": "prod",
+          "environment_source": "env",
+          "files": {},
+          "flags": {
+            "OPENSEARCH_CA_CERT": null,
+            "OPENSEARCH_TLS_VERIFY": true,
+            "OPENSEARCH_URL": null,
+            "OPENSEARCH_USERNAME": null,
+            "RABBITMQ_CA_CERT": "/etc/sentinel/ca.pem",
+            "RABBITMQ_HOST": "rabbitmq.example",
+            "RABBITMQ_PORT": 5671,
+            "RABBITMQ_USERNAME": "sentineld",
+            "RABBITMQ_USE_TLS": true,
+            "SENTINEL_DEV_INSECURE_TLS": null,
+            "SENTINEL_ENV": "prod",
+            "SENTINEL_LOG": "info",
+            "SENTINEL_S1_MODEL_PATH": "/opt/sentinel/models/s1.onnx",
+            "SENTINEL_S1_MODEL_SHA256": "0000000000000000000000000000000000000000000000000000000000000000",
+            "SENTINEL_STAGE_S1": "on"
+          },
+          "registry_version": 1,
+          "secrets": {
+            "OPENSEARCH_PASSWORD": "unset",
+            "RABBITMQ_PASSWORD": "file"
+          },
+          "service": "sentineld",
+          "snapshot": {
+            "raw_block": true
+          },
+          "stages": {
+            "S1": "on",
+            "S2": null,
+            "S3": null
+          }
+        },
+        "config_hash": "82c50abd919ea457a451246bae31e85ccd9ba68d59794b2cd1d467b6a08eb68b"
+      }
+    },
+    {
+      "id": "s1-shadow-without-model-prod",
+      "description": "S1 shadow in prod needs the model path and its SHA-256.",
+      "input": {
+        "service": "sentineld",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "prod"
+            },
+            {
+              "name": "RABBITMQ_HOST",
+              "value": "rabbitmq.example"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentineld"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD_FILE",
+              "value": "/run/secrets/rabbitmq_password"
+            },
+            {
+              "name": "SENTINEL_STAGE_S1",
+              "value": "shadow"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/rabbitmq_password": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          }
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "requires_unmet",
+            "SENTINEL_STAGE_S1",
+            "SENTINEL_S1_MODEL_PATH"
+          ],
+          [
+            "error",
+            "requires_unmet",
+            "SENTINEL_STAGE_S1",
+            "SENTINEL_S1_MODEL_SHA256"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "log-info-prod",
+      "description": "A bare level is a directive.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "prod"
+            },
+            {
+              "name": "SENTINEL_LOG",
+              "value": "info"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": []
+      }
+    },
+    {
+      "id": "log-targets-prod",
+      "description": "Rust module paths and Python dotted logger names are both targets.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "prod"
+            },
+            {
+              "name": "SENTINEL_LOG",
+              "value": "warn,sentinel_pipeline::ingest=info,sentinel_cti.admission=error"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": []
+      }
+    },
+    {
+      "id": "log-debug-target-prod",
+      "description": "debug anywhere in prod is the warning log_level_debug.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "prod"
+            },
+            {
+              "name": "SENTINEL_LOG",
+              "value": "warn,x=debug"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": [
+          [
+            "warning",
+            "log_level_debug",
+            "SENTINEL_LOG",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "log-trace-target-prod",
+      "description": "trace in any directive, per-target included, is log_level_refused in prod.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "prod"
+            },
+            {
+              "name": "SENTINEL_LOG",
+              "value": "warn,x=trace"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "log_level_refused",
+            "SENTINEL_LOG",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "log-trace-target-dev",
+      "description": "trace is allowed in dev.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "SENTINEL_LOG",
+              "value": "warn,x=trace"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": []
+      }
+    },
+    {
+      "id": "log-trace-test",
+      "description": "trace is allowed in test.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "SENTINEL_LOG",
+              "value": "trace"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": []
+      }
+    },
+    {
+      "id": "log-debug-test",
+      "description": "debug is not a warning outside prod.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "SENTINEL_LOG",
+              "value": "debug"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": []
+      }
+    },
+    {
+      "id": "log-bare-target",
+      "description": "Outside the grammar is type_error: a bare target with no =level.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "SENTINEL_LOG",
+              "value": "x"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "type_error",
+            "SENTINEL_LOG",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "log-bare-target-after-level",
+      "description": "Outside the grammar is type_error: a bare target after a level.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "SENTINEL_LOG",
+              "value": "warn,sentinel_pipeline"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "type_error",
+            "SENTINEL_LOG",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "log-upper-case-level",
+      "description": "Outside the grammar is type_error: an upper-case level.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "SENTINEL_LOG",
+              "value": "x=TRACE"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "type_error",
+            "SENTINEL_LOG",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "log-mixed-case-level",
+      "description": "Outside the grammar is type_error: a mixed-case level.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "SENTINEL_LOG",
+              "value": "Info"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "type_error",
+            "SENTINEL_LOG",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "log-numeric-level",
+      "description": "Outside the grammar is type_error: a numeric level.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "SENTINEL_LOG",
+              "value": "x=5"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "type_error",
+            "SENTINEL_LOG",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "log-empty-directive",
+      "description": "Outside the grammar is type_error: an empty directive.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "SENTINEL_LOG",
+              "value": "info,,x=warn"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "type_error",
+            "SENTINEL_LOG",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "log-upper-case-target",
+      "description": "Outside the grammar is type_error: a target segment that is not lower case.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "SENTINEL_LOG",
+              "value": "Sentinel=info"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "type_error",
+            "SENTINEL_LOG",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "s2-on-prereqs-met-prod",
+      "description": "S2 on in prod with every prerequisite and the marking given explicitly; the allowlist is summarised sorted.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "prod"
+            },
+            {
+              "name": "SENTINEL_STAGE_S2",
+              "value": "on"
+            },
+            {
+              "name": "SENTINEL_LLM_EGRESS_ALLOWLIST",
+              "value": "llm.provider.example,backup.provider.example"
+            },
+            {
+              "name": "SENTINEL_LLM_PROXY_URL",
+              "value": "http://egress-proxy:3128"
+            },
+            {
+              "name": "SENTINEL_LLM_DATA_EGRESS_ACK",
+              "value": "true"
+            },
+            {
+              "name": "SENTINEL_LLM_API_KEY_FILE",
+              "value": "/run/secrets/llm_api_key"
+            },
+            {
+              "name": "SENTINEL_LLM_MODEL",
+              "value": "model-placeholder-2026-01"
+            },
+            {
+              "name": "OPENCTI_DEFAULT_MARKING",
+              "value": "TLP:AMBER+STRICT"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/llm_api_key": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          }
+        },
+        "config_files": {
+          "agents.yaml": "budgets:\n  global_tokens: 1000\n"
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": [],
+        "summary": {
+          "environment": "prod",
+          "environment_source": "env",
+          "files": {
+            "agents.yaml": "310c34f9181679d24dbb7b97e1a4be597442eb91ed8b835e94a64f991f78628b"
+          },
+          "flags": {
+            "OPENCTI_DEFAULT_MARKING": "TLP:AMBER+STRICT",
+            "SENTINEL_DEV_INSECURE_TLS": null,
+            "SENTINEL_ENV": "prod",
+            "SENTINEL_LLM_DATA_EGRESS_ACK": true,
+            "SENTINEL_LLM_EGRESS_ALLOWLIST": [
+              "backup.provider.example",
+              "llm.provider.example"
+            ],
+            "SENTINEL_LLM_MODEL": "model-placeholder-2026-01",
+            "SENTINEL_LLM_PROXY_URL": "http://egress-proxy:3128",
+            "SENTINEL_LOG": "info",
+            "SENTINEL_STAGE_S2": "on",
+            "SENTINEL_STAGE_S3": "off"
+          },
+          "registry_version": 1,
+          "secrets": {
+            "SENTINEL_LLM_API_KEY": "file"
+          },
+          "service": "sentinel-analysis",
+          "snapshot": {
+            "raw_block": true
+          },
+          "stages": {
+            "S1": null,
+            "S2": "on",
+            "S3": "off"
+          }
+        },
+        "config_hash": "f91495638b6e7d79c39ddc196f4253b25bc3fb2a4edea32ac8e5f7c78555c37f"
+      }
+    },
+    {
+      "id": "s2-shadow-red-marking",
+      "description": "TLP:RED never reaches an LLM provider: a RED marking with S2 shadow is requires_unmet.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "prod"
+            },
+            {
+              "name": "SENTINEL_STAGE_S2",
+              "value": "shadow"
+            },
+            {
+              "name": "SENTINEL_LLM_EGRESS_ALLOWLIST",
+              "value": "llm.provider.example"
+            },
+            {
+              "name": "SENTINEL_LLM_PROXY_URL",
+              "value": "http://egress-proxy:3128"
+            },
+            {
+              "name": "SENTINEL_LLM_DATA_EGRESS_ACK",
+              "value": "true"
+            },
+            {
+              "name": "SENTINEL_LLM_API_KEY_FILE",
+              "value": "/run/secrets/llm_api_key"
+            },
+            {
+              "name": "SENTINEL_LLM_MODEL",
+              "value": "model-placeholder-2026-01"
+            },
+            {
+              "name": "OPENCTI_DEFAULT_MARKING",
+              "value": "TLP:RED"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/llm_api_key": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          }
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "requires_unmet",
+            "SENTINEL_STAGE_S2",
+            "OPENCTI_DEFAULT_MARKING"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "s2-credential-plain-in-test",
+      "description": "S2 needs the provider credential from a file in test too: a plain value leaves {flag, source: file} unmet (Amendment 1).",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "SENTINEL_STAGE_S2",
+              "value": "shadow"
+            },
+            {
+              "name": "SENTINEL_LLM_EGRESS_ALLOWLIST",
+              "value": "llm.provider.example"
+            },
+            {
+              "name": "SENTINEL_LLM_PROXY_URL",
+              "value": "http://egress-proxy:3128"
+            },
+            {
+              "name": "SENTINEL_LLM_DATA_EGRESS_ACK",
+              "value": "true"
+            },
+            {
+              "name": "SENTINEL_LLM_MODEL",
+              "value": "model-placeholder-2026-01"
+            },
+            {
+              "name": "SENTINEL_LLM_API_KEY",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "OPENCTI_DEFAULT_MARKING",
+              "value": "TLP:AMBER"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "requires_unmet",
+            "SENTINEL_STAGE_S2",
+            "SENTINEL_LLM_API_KEY"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "s2-on-marking-unset-prod",
+      "description": "The analysis service must be given the marking: the registry default does not satisfy explicit.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "prod"
+            },
+            {
+              "name": "SENTINEL_STAGE_S2",
+              "value": "on"
+            },
+            {
+              "name": "SENTINEL_LLM_EGRESS_ALLOWLIST",
+              "value": "llm.provider.example"
+            },
+            {
+              "name": "SENTINEL_LLM_PROXY_URL",
+              "value": "http://egress-proxy:3128"
+            },
+            {
+              "name": "SENTINEL_LLM_DATA_EGRESS_ACK",
+              "value": "true"
+            },
+            {
+              "name": "SENTINEL_LLM_API_KEY_FILE",
+              "value": "/run/secrets/llm_api_key"
+            },
+            {
+              "name": "SENTINEL_LLM_MODEL",
+              "value": "model-placeholder-2026-01"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/llm_api_key": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          }
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "required_missing",
+            "OPENCTI_DEFAULT_MARKING",
+            "SENTINEL_STAGE_S2"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "s2-shadow-without-prerequisites-test",
+      "description": "requires triggers on an enum other than off: each missing prerequisite is one requires_unmet, the unset acknowledgement included because its default false is listed.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "SENTINEL_STAGE_S2",
+              "value": "shadow"
+            },
+            {
+              "name": "OPENCTI_DEFAULT_MARKING",
+              "value": "TLP:AMBER"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "requires_unmet",
+            "SENTINEL_STAGE_S2",
+            "SENTINEL_LLM_API_KEY"
+          ],
+          [
+            "error",
+            "requires_unmet",
+            "SENTINEL_STAGE_S2",
+            "SENTINEL_LLM_DATA_EGRESS_ACK"
+          ],
+          [
+            "error",
+            "requires_unmet",
+            "SENTINEL_STAGE_S2",
+            "SENTINEL_LLM_EGRESS_ALLOWLIST"
+          ],
+          [
+            "error",
+            "requires_unmet",
+            "SENTINEL_STAGE_S2",
+            "SENTINEL_LLM_MODEL"
+          ],
+          [
+            "error",
+            "requires_unmet",
+            "SENTINEL_STAGE_S2",
+            "SENTINEL_LLM_PROXY_URL"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "s2-off-needs-nothing-prod",
+      "description": "requires does not trigger on enum off.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "prod"
+            },
+            {
+              "name": "SENTINEL_STAGE_S2",
+              "value": "off"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": []
+      }
+    },
+    {
+      "id": "s2-dev-has-no-prerequisites",
+      "description": "The S2 prerequisites are test and prod rules.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "SENTINEL_STAGE_S2",
+              "value": "on"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": []
+      }
+    },
+    {
+      "id": "s2-proxy-host-not-listed",
+      "description": "The proxy host must be on egress_proxy_hosts.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "SENTINEL_LLM_PROXY_URL",
+              "value": "http://proxy.example:3128"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "url_unsafe",
+            "SENTINEL_LLM_PROXY_URL",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "s2-proxy-userinfo",
+      "description": "The proxy URL may carry no userinfo.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "SENTINEL_LLM_PROXY_URL",
+              "value": "http://user:placeholder@egress-proxy:3128"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "url_unsafe",
+            "SENTINEL_LLM_PROXY_URL",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "requires-int-zero-triggers",
+      "description": "requires triggers on any other type when set, 0 included.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "SENTINEL_VECTOR_LIMIT",
+              "value": "0"
+            }
+          ]
+        },
+        "registry_extra": [
+          {
+            "name": "SENTINEL_VECTOR_LIMIT",
+            "type": "int",
+            "owners": [
+              "sentinel-analysis"
+            ],
+            "secret": false,
+            "env": {
+              "dev": {
+                "default": 5
+              },
+              "test": {
+                "default": 5,
+                "requires": [
+                  "SENTINEL_VECTOR_PEER"
+                ]
+              },
+              "prod": {}
+            },
+            "status": "active",
+            "description": "Vector-only entry."
+          },
+          {
+            "name": "SENTINEL_VECTOR_PEER",
+            "type": "string",
+            "owners": [
+              "sentinel-analysis"
+            ],
+            "secret": false,
+            "env": {
+              "dev": {},
+              "test": {},
+              "prod": {}
+            },
+            "status": "active",
+            "description": "Vector-only entry."
+          }
+        ]
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "requires_unmet",
+            "SENTINEL_VECTOR_LIMIT",
+            "SENTINEL_VECTOR_PEER"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "requires-int-default-does-not-trigger",
+      "description": "A default is not set: an unset int with a default does not trigger requires.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            }
+          ]
+        },
+        "registry_extra": [
+          {
+            "name": "SENTINEL_VECTOR_LIMIT",
+            "type": "int",
+            "owners": [
+              "sentinel-analysis"
+            ],
+            "secret": false,
+            "env": {
+              "dev": {
+                "default": 5
+              },
+              "test": {
+                "default": 5,
+                "requires": [
+                  "SENTINEL_VECTOR_PEER"
+                ]
+              },
+              "prod": {}
+            },
+            "status": "active",
+            "description": "Vector-only entry."
+          },
+          {
+            "name": "SENTINEL_VECTOR_PEER",
+            "type": "string",
+            "owners": [
+              "sentinel-analysis"
+            ],
+            "secret": false,
+            "env": {
+              "dev": {},
+              "test": {},
+              "prod": {}
+            },
+            "status": "active",
+            "description": "Vector-only entry."
+          }
+        ]
+      },
+      "expected": {
+        "exit": 0,
+        "findings": []
+      }
+    },
+    {
+      "id": "deprecated-old-alone-dev",
+      "description": "The old name alone is deprecated_name, a warning in dev.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "SENTINEL_VECTOR_OLD",
+              "value": "alpha"
+            }
+          ]
+        },
+        "registry_extra": [
+          {
+            "name": "SENTINEL_VECTOR_NEW",
+            "type": "string",
+            "owners": [
+              "sentinel-analysis"
+            ],
+            "secret": false,
+            "env": {
+              "dev": {},
+              "test": {},
+              "prod": {}
+            },
+            "status": "active",
+            "description": "Vector-only entry."
+          },
+          {
+            "name": "SENTINEL_VECTOR_OLD",
+            "type": "string",
+            "owners": [
+              "sentinel-analysis"
+            ],
+            "secret": false,
+            "env": {
+              "dev": {},
+              "test": {},
+              "prod": {}
+            },
+            "status": "deprecated",
+            "replaced_by": "SENTINEL_VECTOR_NEW",
+            "remove_after": "vector only: never released",
+            "description": "Vector-only deprecated alias."
+          }
+        ]
+      },
+      "expected": {
+        "exit": 0,
+        "findings": [
+          [
+            "warning",
+            "deprecated_name",
+            "SENTINEL_VECTOR_OLD",
+            "SENTINEL_VECTOR_NEW"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "deprecated-old-alone-test",
+      "description": "The old name alone is deprecated_name, a warning in test.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "SENTINEL_VECTOR_OLD",
+              "value": "alpha"
+            }
+          ]
+        },
+        "registry_extra": [
+          {
+            "name": "SENTINEL_VECTOR_NEW",
+            "type": "string",
+            "owners": [
+              "sentinel-analysis"
+            ],
+            "secret": false,
+            "env": {
+              "dev": {},
+              "test": {},
+              "prod": {}
+            },
+            "status": "active",
+            "description": "Vector-only entry."
+          },
+          {
+            "name": "SENTINEL_VECTOR_OLD",
+            "type": "string",
+            "owners": [
+              "sentinel-analysis"
+            ],
+            "secret": false,
+            "env": {
+              "dev": {},
+              "test": {},
+              "prod": {}
+            },
+            "status": "deprecated",
+            "replaced_by": "SENTINEL_VECTOR_NEW",
+            "remove_after": "vector only: never released",
+            "description": "Vector-only deprecated alias."
+          }
+        ]
+      },
+      "expected": {
+        "exit": 0,
+        "findings": [
+          [
+            "warning",
+            "deprecated_name",
+            "SENTINEL_VECTOR_OLD",
+            "SENTINEL_VECTOR_NEW"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "deprecated-old-alone-prod",
+      "description": "The old name alone is deprecated_name, an error in prod.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "prod"
+            },
+            {
+              "name": "SENTINEL_VECTOR_OLD",
+              "value": "alpha"
+            }
+          ]
+        },
+        "registry_extra": [
+          {
+            "name": "SENTINEL_VECTOR_NEW",
+            "type": "string",
+            "owners": [
+              "sentinel-analysis"
+            ],
+            "secret": false,
+            "env": {
+              "dev": {},
+              "test": {},
+              "prod": {}
+            },
+            "status": "active",
+            "description": "Vector-only entry."
+          },
+          {
+            "name": "SENTINEL_VECTOR_OLD",
+            "type": "string",
+            "owners": [
+              "sentinel-analysis"
+            ],
+            "secret": false,
+            "env": {
+              "dev": {},
+              "test": {},
+              "prod": {}
+            },
+            "status": "deprecated",
+            "replaced_by": "SENTINEL_VECTOR_NEW",
+            "remove_after": "vector only: never released",
+            "description": "Vector-only deprecated alias."
+          }
+        ]
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "deprecated_name",
+            "SENTINEL_VECTOR_OLD",
+            "SENTINEL_VECTOR_NEW"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "deprecated-alias-same-value-prod",
+      "description": "Old and new names with the same value are the rollback-safe warning deprecated_alias, in prod too.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "prod"
+            },
+            {
+              "name": "SENTINEL_VECTOR_OLD",
+              "value": "alpha"
+            },
+            {
+              "name": "SENTINEL_VECTOR_NEW",
+              "value": "alpha"
+            }
+          ]
+        },
+        "registry_extra": [
+          {
+            "name": "SENTINEL_VECTOR_NEW",
+            "type": "string",
+            "owners": [
+              "sentinel-analysis"
+            ],
+            "secret": false,
+            "env": {
+              "dev": {},
+              "test": {},
+              "prod": {}
+            },
+            "status": "active",
+            "description": "Vector-only entry."
+          },
+          {
+            "name": "SENTINEL_VECTOR_OLD",
+            "type": "string",
+            "owners": [
+              "sentinel-analysis"
+            ],
+            "secret": false,
+            "env": {
+              "dev": {},
+              "test": {},
+              "prod": {}
+            },
+            "status": "deprecated",
+            "replaced_by": "SENTINEL_VECTOR_NEW",
+            "remove_after": "vector only: never released",
+            "description": "Vector-only deprecated alias."
+          }
+        ]
+      },
+      "expected": {
+        "exit": 0,
+        "findings": [
+          [
+            "warning",
+            "deprecated_alias",
+            "SENTINEL_VECTOR_OLD",
+            "SENTINEL_VECTOR_NEW"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "deprecated-conflict",
+      "description": "Old and new names with different values are deprecated_conflict.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "SENTINEL_VECTOR_NEW",
+              "value": "alpha"
+            },
+            {
+              "name": "SENTINEL_VECTOR_OLD",
+              "value": "beta"
+            }
+          ]
+        },
+        "registry_extra": [
+          {
+            "name": "SENTINEL_VECTOR_NEW",
+            "type": "string",
+            "owners": [
+              "sentinel-analysis"
+            ],
+            "secret": false,
+            "env": {
+              "dev": {},
+              "test": {},
+              "prod": {}
+            },
+            "status": "active",
+            "description": "Vector-only entry."
+          },
+          {
+            "name": "SENTINEL_VECTOR_OLD",
+            "type": "string",
+            "owners": [
+              "sentinel-analysis"
+            ],
+            "secret": false,
+            "env": {
+              "dev": {},
+              "test": {},
+              "prod": {}
+            },
+            "status": "deprecated",
+            "replaced_by": "SENTINEL_VECTOR_NEW",
+            "remove_after": "vector only: never released",
+            "description": "Vector-only deprecated alias."
+          }
+        ]
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "deprecated_conflict",
+            "SENTINEL_VECTOR_OLD",
+            "SENTINEL_VECTOR_NEW"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "explicit-met-by-accepted-alias",
+      "description": "A deprecated alias counts as its replacement for explicit when it is accepted (test: a warning).",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "SENTINEL_STAGE_S2",
+              "value": "on"
+            },
+            {
+              "name": "SENTINEL_LLM_EGRESS_ALLOWLIST",
+              "value": "llm.provider.example"
+            },
+            {
+              "name": "SENTINEL_LLM_PROXY_URL",
+              "value": "http://egress-proxy:3128"
+            },
+            {
+              "name": "SENTINEL_LLM_DATA_EGRESS_ACK",
+              "value": "true"
+            },
+            {
+              "name": "SENTINEL_LLM_API_KEY_FILE",
+              "value": "/run/secrets/llm_api_key"
+            },
+            {
+              "name": "SENTINEL_LLM_MODEL",
+              "value": "model-placeholder-2026-01"
+            },
+            {
+              "name": "SENTINEL_DEFAULT_MARKING",
+              "value": "TLP:AMBER"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/llm_api_key": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          }
+        },
+        "registry_extra": [
+          {
+            "name": "SENTINEL_DEFAULT_MARKING",
+            "type": "enum",
+            "values": [
+              "TLP:CLEAR",
+              "TLP:GREEN",
+              "TLP:AMBER",
+              "TLP:AMBER+STRICT",
+              "TLP:RED"
+            ],
+            "owners": [
+              "sentinel-analysis"
+            ],
+            "secret": false,
+            "env": {
+              "dev": {},
+              "test": {},
+              "prod": {}
+            },
+            "status": "deprecated",
+            "replaced_by": "OPENCTI_DEFAULT_MARKING",
+            "remove_after": "vector only: never released",
+            "description": "Vector-only deprecated alias."
+          }
+        ]
+      },
+      "expected": {
+        "exit": 0,
+        "findings": [
+          [
+            "warning",
+            "deprecated_name",
+            "SENTINEL_DEFAULT_MARKING",
+            "OPENCTI_DEFAULT_MARKING"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "explicit-not-met-by-refused-alias",
+      "description": "A deprecated alias that is refused (alone in prod) does not count, so explicit is also unmet.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "prod"
+            },
+            {
+              "name": "SENTINEL_STAGE_S2",
+              "value": "on"
+            },
+            {
+              "name": "SENTINEL_LLM_EGRESS_ALLOWLIST",
+              "value": "llm.provider.example"
+            },
+            {
+              "name": "SENTINEL_LLM_PROXY_URL",
+              "value": "http://egress-proxy:3128"
+            },
+            {
+              "name": "SENTINEL_LLM_DATA_EGRESS_ACK",
+              "value": "true"
+            },
+            {
+              "name": "SENTINEL_LLM_API_KEY_FILE",
+              "value": "/run/secrets/llm_api_key"
+            },
+            {
+              "name": "SENTINEL_LLM_MODEL",
+              "value": "model-placeholder-2026-01"
+            },
+            {
+              "name": "SENTINEL_DEFAULT_MARKING",
+              "value": "TLP:AMBER"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/llm_api_key": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          }
+        },
+        "registry_extra": [
+          {
+            "name": "SENTINEL_DEFAULT_MARKING",
+            "type": "enum",
+            "values": [
+              "TLP:CLEAR",
+              "TLP:GREEN",
+              "TLP:AMBER",
+              "TLP:AMBER+STRICT",
+              "TLP:RED"
+            ],
+            "owners": [
+              "sentinel-analysis"
+            ],
+            "secret": false,
+            "env": {
+              "dev": {},
+              "test": {},
+              "prod": {}
+            },
+            "status": "deprecated",
+            "replaced_by": "OPENCTI_DEFAULT_MARKING",
+            "remove_after": "vector only: never released",
+            "description": "Vector-only deprecated alias."
+          }
+        ]
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "deprecated_name",
+            "SENTINEL_DEFAULT_MARKING",
+            "OPENCTI_DEFAULT_MARKING"
+          ],
+          [
+            "error",
+            "required_missing",
+            "OPENCTI_DEFAULT_MARKING",
+            "SENTINEL_STAGE_S2"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "explicit-met-by-file-form",
+      "description": "A secret given as <NAME>_FILE is present in the snapshot, so it satisfies explicit.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "SENTINEL_VECTOR_FEATURE",
+              "value": "true"
+            },
+            {
+              "name": "SENTINEL_LLM_API_KEY_FILE",
+              "value": "/run/secrets/llm_api_key"
+            }
+          ]
+        },
+        "files": {
+          "/run/secrets/llm_api_key": {
+            "kind": "regular",
+            "mode": "0440",
+            "owner": "root",
+            "size": 33,
+            "content": "valid"
+          }
+        },
+        "registry_extra": [
+          {
+            "name": "SENTINEL_VECTOR_FEATURE",
+            "type": "bool",
+            "owners": [
+              "sentinel-analysis"
+            ],
+            "secret": false,
+            "env": {
+              "dev": {
+                "default": false
+              },
+              "test": {
+                "default": false,
+                "requires": [
+                  {
+                    "flag": "SENTINEL_LLM_API_KEY",
+                    "explicit": true
+                  }
+                ]
+              },
+              "prod": {
+                "default": false
+              }
+            },
+            "status": "active",
+            "description": "Vector-only entry."
+          }
+        ]
+      },
+      "expected": {
+        "exit": 0,
+        "findings": []
+      }
+    },
+    {
+      "id": "explicit-unmet-is-required-missing",
+      "description": "An unmet explicit requirement is required_missing on the required flag, related to the requiring one.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "SENTINEL_VECTOR_FEATURE",
+              "value": "true"
+            }
+          ]
+        },
+        "registry_extra": [
+          {
+            "name": "SENTINEL_VECTOR_FEATURE",
+            "type": "bool",
+            "owners": [
+              "sentinel-analysis"
+            ],
+            "secret": false,
+            "env": {
+              "dev": {
+                "default": false
+              },
+              "test": {
+                "default": false,
+                "requires": [
+                  {
+                    "flag": "SENTINEL_LLM_API_KEY",
+                    "explicit": true
+                  }
+                ]
+              },
+              "prod": {
+                "default": false
+              }
+            },
+            "status": "active",
+            "description": "Vector-only entry."
+          }
+        ]
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "required_missing",
+            "SENTINEL_LLM_API_KEY",
+            "SENTINEL_VECTOR_FEATURE"
+          ]
+        ]
+      }
+    }
+  ]
+}

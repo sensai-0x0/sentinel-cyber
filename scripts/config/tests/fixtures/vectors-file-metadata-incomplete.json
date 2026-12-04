@@ -1,0 +1,66 @@
+{
+  "schema": "vectors",
+  "why": "A regular fake file states mode, owner, size and content.",
+  "append_to": "vectors",
+  "valid": {
+    "id": "fixture-config-file",
+    "description": "A loaded config file is summarised under its logical name.",
+    "input": {
+      "service": "sentinel-analysis",
+      "snapshot": {
+        "raw_block": true,
+        "vars": [
+          {
+            "name": "SENTINEL_ENV",
+            "value": "dev"
+          }
+        ]
+      },
+      "config_files": {
+        "agents.yaml": "budgets: {}\n"
+      },
+      "files": {
+        "/run/secrets/x": {
+          "kind": "regular",
+          "mode": "0440",
+          "owner": "root",
+          "size": 3,
+          "content": "valid"
+        }
+      }
+    },
+    "expected": {
+      "exit": 0,
+      "findings": []
+    }
+  },
+  "invalid": {
+    "id": "fixture-config-file",
+    "description": "A loaded config file is summarised under its logical name.",
+    "input": {
+      "service": "sentinel-analysis",
+      "snapshot": {
+        "raw_block": true,
+        "vars": [
+          {
+            "name": "SENTINEL_ENV",
+            "value": "dev"
+          }
+        ]
+      },
+      "config_files": {
+        "agents.yaml": "budgets: {}\n"
+      },
+      "files": {
+        "/run/secrets/x": {
+          "kind": "regular",
+          "mode": "0440"
+        }
+      }
+    },
+    "expected": {
+      "exit": 0,
+      "findings": []
+    }
+  }
+}

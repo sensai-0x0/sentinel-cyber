@@ -21,6 +21,19 @@ This is security tooling. It will be attacked, and it processes attacker-control
 - TLS verification stays on. `ssl_verify=False` / `danger_accept_invalid_certs` only behind an
   explicit dev-only flag that is off by default.
 
+## Configuration (ADR 0015)
+- `SENTINEL_ENV` is `dev`, `test` or `prod`; unset or empty means `prod`. Every service checks its
+  configuration at startup and refuses to start (exit 78) on any `test`/`prod` violation. Insecure
+  transport (`SENTINEL_DEV_INSECURE_TLS`) works in `dev` only.
+- Read configuration only through `sentinel-config` (Rust crate, Python package). Every name a
+  service reads is registered in `schemas/config/v1/flags.json`; an unregistered read fails the gate.
+- Secrets come as `<NAME>` or `<NAME>_FILE`; `prod` accepts files only, never both forms at once.
+  Never log, hash or echo a secret value; findings name the variable and rule, never the value.
+- Ambient variables that libraries read themselves (CA overrides, proxies, `SSLKEYLOGFILE`,
+  `OPENSSL_CONF`, unregistered `*_API_KEY`/`*_BASE_URL`, `RUST_LOG`, `OTEL_*`) are refused in
+  `test`/`prod`. Pass CA, proxy and keys to clients explicitly.
+- S0 (the deterministic floor) has no flag. S1/S2 flags never lower severity or suppress a Critical.
+
 ## Labels are secrets too
 - Ground truth, the simulator seed, exact scenario times and planted indicators are label material.
   Treat them like credentials: never in a tracked file, a fixture, a log or a bus message.

@@ -40,6 +40,7 @@ include = [
     "scripts/fingerprints/**/*.py",  # the fingerprints gate (plan 0007 phase L)
     "scripts/vocabulary/**/*.py",  # the loop-vocabulary gate (ADR 0010)
     "scripts/toolchain/**/*.py",  # the Rust toolchain gate
+    "scripts/config/**/*.py",  # the flags gate (ADR 0015, plan 0008 C2)
 ]
 
 [tool.ruff.lint]

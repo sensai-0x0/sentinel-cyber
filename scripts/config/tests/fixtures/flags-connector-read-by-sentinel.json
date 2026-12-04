@@ -1,0 +1,37 @@
+{
+  "schema": "flags",
+  "why": "CONNECTOR_* read by Sentinel is refused.",
+  "append_to": "flags",
+  "valid": {
+    "name": "CONNECTOR_LOG_LEVEL",
+    "type": "string",
+    "owners": [
+      "sentinel-cti"
+    ],
+    "secret": false,
+    "read_by": "third_party",
+    "env": {
+      "dev": {},
+      "test": {},
+      "prod": {}
+    },
+    "status": "active",
+    "description": "Fixture entry."
+  },
+  "invalid": {
+    "name": "CONNECTOR_LOG_LEVEL",
+    "type": "string",
+    "owners": [
+      "sentinel-cti"
+    ],
+    "secret": false,
+    "read_by": "sentinel",
+    "env": {
+      "dev": {},
+      "test": {},
+      "prod": {}
+    },
+    "status": "active",
+    "description": "Fixture entry."
+  }
+}

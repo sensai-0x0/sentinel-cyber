@@ -1,0 +1,1384 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/sensai-0x0/sentinel/schemas/config/v1/flags.schema.json",
+  "title": "Sentinel flag registry v1",
+  "$comment": "Shape of flags.json, the flag registry (ADR 0015 §6). Closed at every level. VERSIONING. registry_version is a const; it changes only with a new directory. Bump rules (ADR 0015 §6.1): a new flag, or a new optional field, stays in v1. A new or stricter test/prod rule is a tightening and stays in v1 only under the wire-contract rule (.agents/rules/wire-contract.md): every in-repository deployment config already satisfies it, with that evidence in this changelog. A rename, a removal, a type change or a loosened rule goes to schemas/config/v2/, read alongside v1 during rollout. Renaming a reserved entry is not a contract change. CHANGELOG. 2026-12-04: v1 created (plan 0008 C1): entries, ambient denylist, egress-proxy hosts, services, the legacy-log-init exemption. 2026-12-04 (C1/C2 review, ADR 0015 Amendment 1, before any reader exists): requires gains {flag, source: file}; dir_0700 leaves the check enum (re-adding it is additive); exemptions gain scope settings_prefix (paths whose pydantic settings still use env_prefix, each removed by a named plan phase); SENTINEL_STAGE_S2 requires SENTINEL_LLM_API_KEY from a file in test and prod. Evidence: no deployment config exists in the repository yet (deploy/ is absent), so every one already satisfies it. Beyond the ADR's field list, v1 adds: `check` values log_filter (SENTINEL_LOG, §6.6 grammar), egress_proxy (url host on egress_proxy_hosts, else url_unsafe), hostname (every list item a lower-case DNS name, no wildcard, else type_error) and sha256_hex (64 lower-case hex digits, else type_error); `minimum`/`maximum` (the registry bounds of §6.3 for int); `insecure_schemes` (plain schemes accepted only in dev with SENTINEL_DEV_INSECURE_TLS=true, else url_unsafe); `services` (the environments each service may run in; outside them, forbidden_in_env on SENTINEL_ENV); `exemptions`. dir_0700 (ADR 0015 §6.2) is not in v1: its failure has no code in the closed set. SAFETY. No field can disable S0, lower a severity, change the OpenCTI admission threshold or override a guardrail: the schema has no such field, and a name holding S0, SEVERITY, ADMISSION, GUARDRAIL or BYPASS as a word does not validate. Defaults are typed JSON literals and never secret: a secret has no default anywhere. Integers stay within +-(2^53-1) so they are exact under RFC 8785; floats do not exist. Cross-entry rules the schema cannot express (sorted unique names, references, enum defaults within values, bounds order) are checked by scripts/config/check_flags.py.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "registry_version",
+    "services",
+    "ambient",
+    "egress_proxy_hosts",
+    "exemptions",
+    "flags"
+  ],
+  "properties": {
+    "$comment": {
+      "type": "string"
+    },
+    "registry_version": {
+      "const": 1
+    },
+    "services": {
+      "$comment": "The environments each service may run in. A service evaluated outside them gets forbidden_in_env on SENTINEL_ENV (ADR 0015 §2: the simulator refuses prod).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sentineld",
+        "sentinel-cti",
+        "sentinel-analysis",
+        "simulator",
+        "harness"
+      ],
+      "properties": {
+        "sentineld": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "environments"
+          ],
+          "properties": {
+            "environments": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "dev",
+                  "test",
+                  "prod"
+                ]
+              }
+            }
+          }
+        },
+        "sentinel-cti": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "environments"
+          ],
+          "properties": {
+            "environments": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "dev",
+                  "test",
+                  "prod"
+                ]
+              }
+            }
+          }
+        },
+        "sentinel-analysis": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "environments"
+          ],
+          "properties": {
+            "environments": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "dev",
+                  "test",
+                  "prod"
+                ]
+              }
+            }
+          }
+        },
+        "simulator": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "environments"
+          ],
+          "properties": {
+            "environments": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "dev",
+                  "test",
+                  "prod"
+                ]
+              }
+            }
+          }
+        },
+        "harness": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "environments"
+          ],
+          "properties": {
+            "environments": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "dev",
+                  "test",
+                  "prod"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "ambient": {
+      "$ref": "#/$defs/Ambient"
+    },
+    "egress_proxy_hosts": {
+      "$comment": "The fixed hosts SENTINEL_LLM_PROXY_URL may name (check egress_proxy): the ADR 0005 egress proxy service.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/Hostname"
+      }
+    },
+    "exemptions": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/Exemption"
+      }
+    },
+    "flags": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/Flag"
+      }
+    }
+  },
+  "$defs": {
+    "SafeInt": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    },
+    "FlagName": {
+      "$comment": "ADR 0015 §6.2. CONNECTOR_* and OPENCTI_* names Sentinel does not read are third_party only (see Flag). A name ending _FILE would collide with a secret's file form; a name holding S0 or a severity, admission, guardrail or bypass word could only weaken a safeguard.",
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^(SENTINEL|OPENCTI|RABBITMQ|OPENSEARCH|CONNECTOR)_[A-Z0-9_]*[A-Z0-9]$",
+      "not": {
+        "anyOf": [
+          {
+            "pattern": "_FILE$"
+          },
+          {
+            "pattern": "(^|_)(S0|SEVERITY|ADMISSION|GUARDRAILS?|BYPASS)(_|$)"
+          }
+        ]
+      }
+    },
+    "Hostname": {
+      "type": "string",
+      "maxLength": 253,
+      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$"
+    },
+    "AmbientName": {
+      "type": "string",
+      "pattern": "^[A-Z_][A-Z0-9_]*$"
+    },
+    "Ambient": {
+      "$comment": "ADR 0015 §5: variables third-party code reads by itself. Present in test or prod: ambient_forbidden; in dev: a warning. exact: the name as written. any_case: the name in any letter case. prefixes: any name starting so. suffixes_unregistered: any name ending so that is not a registered flag.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "exact",
+        "any_case",
+        "prefixes",
+        "suffixes_unregistered"
+      ],
+      "properties": {
+        "exact": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/AmbientName"
+          }
+        },
+        "any_case": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/AmbientName"
+          }
+        },
+        "prefixes": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/AmbientName"
+          }
+        },
+        "suffixes_unregistered": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/AmbientName"
+          }
+        }
+      }
+    },
+    "Exemption": {
+      "$comment": "A named, time-boxed exception, recorded as a deprecation with the two-release window. scope env_access: readers that may read flag themselves (ADR 0015 §6.5). scope settings_prefix: paths whose pydantic settings may still use a literal env_prefix instead of a full validation_alias per field (ADR 0015 §9); the gate derives their reads, and fails once a path no longer needs the exemption.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "scope",
+        "status",
+        "remove_after",
+        "description"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+        },
+        "scope": {
+          "enum": [
+            "env_access",
+            "settings_prefix"
+          ]
+        },
+        "flag": {
+          "$ref": "#/$defs/FlagName"
+        },
+        "readers": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          }
+        },
+        "paths": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*\\.py$"
+          }
+        },
+        "status": {
+          "const": "deprecated"
+        },
+        "remove_after": {
+          "$ref": "#/$defs/Release"
+        },
+        "description": {
+          "$ref": "#/$defs/Sentence"
+        }
+      },
+      "if": {
+        "properties": {
+          "scope": {
+            "const": "env_access"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "flag",
+          "readers"
+        ],
+        "not": {
+          "required": [
+            "paths"
+          ]
+        }
+      },
+      "else": {
+        "required": [
+          "paths"
+        ],
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "flag"
+              ]
+            },
+            {
+              "required": [
+                "readers"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "Release": {
+      "$comment": "Names the develop->main release that removes it (ADR 0015 §6.4).",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    },
+    "Sentence": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 400,
+      "pattern": "^[^\\n]+$"
+    },
+    "Requirement": {
+      "$comment": "A flag name: unmet when that flag has no effective value (unset and no default). {flag, not_values}: unmet when that flag's effective value is listed. {flag, explicit: true}: met only by a value present in the snapshot under the name, its _FILE form (secrets) or an accepted deprecated alias, never by a default; unmet is required_missing on that flag with the requiring flag as the related name (ADR 0015 §6.3). {flag, source: file}: that secret flag is given through <NAME>_FILE and read without error; unset or a plain value leaves it unmet (Amendment 1). The others are requires_unmet on the requiring flag, related to the named one.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/FlagName"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "flag",
+            "not_values"
+          ],
+          "properties": {
+            "flag": {
+              "$ref": "#/$defs/FlagName"
+            },
+            "not_values": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": [
+                  "string",
+                  "boolean",
+                  "integer"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "flag",
+            "explicit"
+          ],
+          "properties": {
+            "flag": {
+              "$ref": "#/$defs/FlagName"
+            },
+            "explicit": {
+              "const": true
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "flag",
+            "source"
+          ],
+          "properties": {
+            "flag": {
+              "$ref": "#/$defs/FlagName"
+            },
+            "source": {
+              "const": "file"
+            }
+          }
+        }
+      ]
+    },
+    "EnvRule": {
+      "$comment": "Per-environment rule. forbidden: set at all (any value) is forbidden_in_env. required: unset is required_missing. allowed_values: a parsed value outside the list is forbidden_value. requires: checked when this flag triggers (bool true; enum other than off; any other type when set, 0 included).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "default": true,
+        "required": {
+          "const": true
+        },
+        "forbidden": {
+          "const": true
+        },
+        "allowed_values": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "requires": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/Requirement"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "forbidden"
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "default"
+                  ]
+                },
+                {
+                  "required": [
+                    "required"
+                  ]
+                },
+                {
+                  "required": [
+                    "allowed_values"
+                  ]
+                },
+                {
+                  "required": [
+                    "requires"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "required"
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "default"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "Scheme": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9+.-]*$"
+    },
+    "Flag": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "type",
+        "owners",
+        "secret",
+        "env",
+        "status",
+        "description"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/FlagName"
+        },
+        "type": {
+          "enum": [
+            "bool",
+            "int",
+            "duration_ms",
+            "string",
+            "enum",
+            "url",
+            "path",
+            "list"
+          ]
+        },
+        "values": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9:+._-]*$"
+          }
+        },
+        "schemes": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/Scheme"
+          }
+        },
+        "insecure_schemes": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/Scheme"
+          }
+        },
+        "check": {
+          "enum": [
+            "ca_file",
+            "log_filter",
+            "sha256_hex",
+            "egress_proxy",
+            "hostname"
+          ]
+        },
+        "minimum": {
+          "$ref": "#/$defs/SafeInt"
+        },
+        "maximum": {
+          "$ref": "#/$defs/SafeInt"
+        },
+        "owners": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "sentineld",
+              "sentinel-cti",
+              "sentinel-analysis",
+              "simulator",
+              "harness"
+            ]
+          }
+        },
+        "secret": {
+          "type": "boolean"
+        },
+        "read_by": {
+          "enum": [
+            "sentinel",
+            "third_party"
+          ]
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "dev",
+            "test",
+            "prod"
+          ],
+          "properties": {
+            "dev": {
+              "$ref": "#/$defs/EnvRule"
+            },
+            "test": {
+              "$ref": "#/$defs/EnvRule"
+            },
+            "prod": {
+              "$ref": "#/$defs/EnvRule"
+            }
+          }
+        },
+        "status": {
+          "enum": [
+            "active",
+            "reserved",
+            "deprecated"
+          ]
+        },
+        "replaced_by": {
+          "$ref": "#/$defs/FlagName"
+        },
+        "remove_after": {
+          "$ref": "#/$defs/Release"
+        },
+        "stage": {
+          "enum": [
+            "S1",
+            "S2",
+            "S3"
+          ]
+        },
+        "description": {
+          "$ref": "#/$defs/Sentence"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "bool"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "env": {
+                "properties": {
+                  "dev": {
+                    "properties": {
+                      "default": {
+                        "type": "boolean"
+                      },
+                      "allowed_values": {
+                        "items": {
+                          "type": "boolean"
+                        }
+                      },
+                      "requires": true
+                    }
+                  },
+                  "test": {
+                    "properties": {
+                      "default": {
+                        "type": "boolean"
+                      },
+                      "allowed_values": {
+                        "items": {
+                          "type": "boolean"
+                        }
+                      },
+                      "requires": true
+                    }
+                  },
+                  "prod": {
+                    "properties": {
+                      "default": {
+                        "type": "boolean"
+                      },
+                      "allowed_values": {
+                        "items": {
+                          "type": "boolean"
+                        }
+                      },
+                      "requires": true
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "int"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "env": {
+                "properties": {
+                  "dev": {
+                    "properties": {
+                      "default": {
+                        "$ref": "#/$defs/SafeInt"
+                      },
+                      "allowed_values": {
+                        "items": {
+                          "$ref": "#/$defs/SafeInt"
+                        }
+                      },
+                      "requires": true
+                    }
+                  },
+                  "test": {
+                    "properties": {
+                      "default": {
+                        "$ref": "#/$defs/SafeInt"
+                      },
+                      "allowed_values": {
+                        "items": {
+                          "$ref": "#/$defs/SafeInt"
+                        }
+                      },
+                      "requires": true
+                    }
+                  },
+                  "prod": {
+                    "properties": {
+                      "default": {
+                        "$ref": "#/$defs/SafeInt"
+                      },
+                      "allowed_values": {
+                        "items": {
+                          "$ref": "#/$defs/SafeInt"
+                        }
+                      },
+                      "requires": true
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "duration_ms"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "env": {
+                "properties": {
+                  "dev": {
+                    "properties": {
+                      "default": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 86400000
+                      },
+                      "allowed_values": {
+                        "items": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 86400000
+                        }
+                      },
+                      "requires": true
+                    }
+                  },
+                  "test": {
+                    "properties": {
+                      "default": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 86400000
+                      },
+                      "allowed_values": {
+                        "items": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 86400000
+                        }
+                      },
+                      "requires": true
+                    }
+                  },
+                  "prod": {
+                    "properties": {
+                      "default": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 86400000
+                      },
+                      "allowed_values": {
+                        "items": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 86400000
+                        }
+                      },
+                      "requires": true
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "string",
+                  "enum",
+                  "url",
+                  "path"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "env": {
+                "properties": {
+                  "dev": {
+                    "properties": {
+                      "default": {
+                        "type": "string",
+                        "minLength": 1,
+                        "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                      },
+                      "allowed_values": {
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                        }
+                      },
+                      "requires": true
+                    }
+                  },
+                  "test": {
+                    "properties": {
+                      "default": {
+                        "type": "string",
+                        "minLength": 1,
+                        "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                      },
+                      "allowed_values": {
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                        }
+                      },
+                      "requires": true
+                    }
+                  },
+                  "prod": {
+                    "properties": {
+                      "default": {
+                        "type": "string",
+                        "minLength": 1,
+                        "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                      },
+                      "allowed_values": {
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                        }
+                      },
+                      "requires": true
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "list"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "env": {
+                "properties": {
+                  "dev": {
+                    "properties": {
+                      "default": {
+                        "type": "array",
+                        "minItems": 1,
+                        "uniqueItems": true,
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                        }
+                      },
+                      "allowed_values": {
+                        "items": {
+                          "type": "array",
+                          "minItems": 1,
+                          "uniqueItems": true,
+                          "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                          }
+                        }
+                      },
+                      "requires": true
+                    }
+                  },
+                  "test": {
+                    "properties": {
+                      "default": {
+                        "type": "array",
+                        "minItems": 1,
+                        "uniqueItems": true,
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                        }
+                      },
+                      "allowed_values": {
+                        "items": {
+                          "type": "array",
+                          "minItems": 1,
+                          "uniqueItems": true,
+                          "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                          }
+                        }
+                      },
+                      "requires": true
+                    }
+                  },
+                  "prod": {
+                    "properties": {
+                      "default": {
+                        "type": "array",
+                        "minItems": 1,
+                        "uniqueItems": true,
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                        }
+                      },
+                      "allowed_values": {
+                        "items": {
+                          "type": "array",
+                          "minItems": 1,
+                          "uniqueItems": true,
+                          "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                          }
+                        }
+                      },
+                      "requires": true
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "enum"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "values"
+            ]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "values"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "url"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "schemes"
+            ]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "schemes"
+                  ]
+                },
+                {
+                  "required": [
+                    "insecure_schemes"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "int",
+                  "duration_ms"
+                ]
+              }
+            }
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "minimum"
+                  ]
+                },
+                {
+                  "required": [
+                    "maximum"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "duration_ms"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "minimum": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 86400000
+              },
+              "maximum": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 86400000
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "check"
+            ]
+          },
+          "then": {
+            "anyOf": [
+              {
+                "properties": {
+                  "type": {
+                    "const": "path"
+                  },
+                  "check": {
+                    "const": "ca_file"
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "type": {
+                    "const": "string"
+                  },
+                  "check": {
+                    "enum": [
+                      "log_filter",
+                      "sha256_hex"
+                    ]
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "type": {
+                    "const": "url"
+                  },
+                  "check": {
+                    "const": "egress_proxy"
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "type": {
+                    "const": "list"
+                  },
+                  "check": {
+                    "const": "hostname"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "secret": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "string",
+                  "url"
+                ]
+              },
+              "env": {
+                "properties": {
+                  "dev": {
+                    "not": {
+                      "anyOf": [
+                        {
+                          "required": [
+                            "default"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "allowed_values"
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  "test": {
+                    "not": {
+                      "anyOf": [
+                        {
+                          "required": [
+                            "default"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "allowed_values"
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  "prod": {
+                    "not": {
+                      "anyOf": [
+                        {
+                          "required": [
+                            "default"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "allowed_values"
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "name": {
+                "pattern": "^CONNECTOR_"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "read_by"
+            ],
+            "properties": {
+              "read_by": {
+                "const": "third_party"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "name": {
+                "pattern": "^OPENCTI_",
+                "not": {
+                  "enum": [
+                    "OPENCTI_ALLOW_SYNTHETIC",
+                    "OPENCTI_DEFAULT_MARKING",
+                    "OPENCTI_MAX_MESSAGE_BYTES",
+                    "OPENCTI_SSL_VERIFY",
+                    "OPENCTI_TOKEN",
+                    "OPENCTI_URL"
+                  ]
+                }
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "read_by"
+            ],
+            "properties": {
+              "read_by": {
+                "const": "third_party"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "read_by": {
+                "const": "third_party"
+              }
+            },
+            "required": [
+              "read_by"
+            ]
+          },
+          "then": {
+            "properties": {
+              "name": {
+                "pattern": "^(CONNECTOR|OPENCTI)_"
+              },
+              "secret": {
+                "const": false
+              }
+            },
+            "not": {
+              "required": [
+                "stage"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "deprecated"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "replaced_by",
+              "remove_after"
+            ]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "replaced_by"
+                  ]
+                },
+                {
+                  "required": [
+                    "remove_after"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "name": {
+                "pattern": "^SENTINEL_STAGE_"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "stage",
+              "values"
+            ],
+            "properties": {
+              "name": {
+                "enum": [
+                  "SENTINEL_STAGE_S1",
+                  "SENTINEL_STAGE_S2",
+                  "SENTINEL_STAGE_S3"
+                ]
+              },
+              "type": {
+                "const": "enum"
+              },
+              "values": {
+                "contains": {
+                  "const": "off"
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

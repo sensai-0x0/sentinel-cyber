@@ -1,0 +1,41 @@
+{
+  "schema": "flags",
+  "why": "A name ending _FILE would collide with a secret's file form.",
+  "append_to": "flags",
+  "valid": {
+    "name": "SENTINEL_VECTOR_PROXY_URL",
+    "type": "url",
+    "schemes": [
+      "http"
+    ],
+    "owners": [
+      "sentinel-analysis"
+    ],
+    "secret": false,
+    "env": {
+      "dev": {},
+      "test": {},
+      "prod": {}
+    },
+    "status": "active",
+    "description": "Fixture entry."
+  },
+  "invalid": {
+    "name": "SENTINEL_VECTOR_PROXY_FILE",
+    "type": "url",
+    "schemes": [
+      "http"
+    ],
+    "owners": [
+      "sentinel-analysis"
+    ],
+    "secret": false,
+    "env": {
+      "dev": {},
+      "test": {},
+      "prod": {}
+    },
+    "status": "active",
+    "description": "Fixture entry."
+  }
+}
