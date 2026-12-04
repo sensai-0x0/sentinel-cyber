@@ -1,3 +1,6 @@
+# Pinned, not "stable": a new stable release brings new clippy lints, and `clippy -D warnings`
+# then fails on unchanged code (Rust 1.100 did exactly that on 2026-12-04). Bump deliberately,
+# in its own commit, with the lint fixes it needs.
 [toolchain]
-channel = "stable"
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]
