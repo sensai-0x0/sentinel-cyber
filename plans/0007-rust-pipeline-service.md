@@ -141,9 +141,10 @@ pub enum CommitToken { Amqp { generation: u64, delivery_tag: u64 }, OpenSearch(C
      → the record is marked **suspect** and processed in isolation (§5.3).
 
   `classify` is a pure function in `sentinel-pipeline`, so it is unit-tested without a broker.
-- After parse, the routing key must equal `raw.<sentinelsourcetype>` (`sentinel_bus::raw_routing_key`).
-  A mismatch is `malformed`, with the reason "routing key does not match source type". It is a
-  spoofing or bug signal.
+- `classify` refuses a routing key that is not `raw.` followed by a valid source type (at most 64
+  bytes). After the envelope parse and before any normaliser runs (`Registry::normalise_slice_routed`,
+  no second parse), the routed source type must equal `sentinelsourcetype`. A mismatch is `malformed`
+  (`NormaliseError::SourceTypeMismatch`). It is a spoofing or bug signal.
 - Commit: `basic.ack(delivery_tag, multiple = true)`, only if the token's `generation` equals the
   current channel generation. After a reconnect, the stale tags are void. The broker redelivers
   those messages, and they upsert.
@@ -671,6 +672,7 @@ OpenCTI.
 | `oversized` | over `max_record_bytes` (default 4 MiB) | no |
 | `poison` | a suspect record (last delivery) failed in isolation | inspect |
 | `internal_error` | a caught panic in normalise or S0 for this record | yes, after a fix |
+| `unpublishable` | the sink refused the original dead letter permanently; this reduced one keeps the original kind in its reason, stage and body | inspect |
 
 The reason text comes from typed errors whose `Display` names kinds, field paths, sizes and IDs.
 A test feeds records carrying a marker string in every field and asserts that the marker never
@@ -1091,8 +1093,10 @@ In progress, 2026-12-04. P1 is built: `crates/sentinel-pipeline` (source and sin
 source and sink, classify, dead-letter reasons, micro-batching, in-order merge, the epoch commit
 protocol, `Pipeline::run`; 54 tests). Its maker's notes: bus constants reach it through
 `ClassifyPolicy` to avoid a dependency cycle; `SourceBatch.seq` was dropped; merge has a semaphore
-of 4 x workers; `sentineld` will need a content-free panic hook. A security review of P1 is under
-way. P0 and P2 to P11 are not started. Ahead of P2, `crates/sentinel-fingerprint` holds the
+of 4 x workers; `sentineld` will need a content-free panic hook. The P1 security review's fixes have
+landed (suspect isolation with `Source::prefix_token`, a liveness watchdog, the `unpublishable`
+fallback, the routing check before normalise, 64-byte source types, 256-byte reasons and a byte
+budget); a re-review is under way. P0 and P2 to P11 are not started. Ahead of P2, `crates/sentinel-fingerprint` holds the
 known-threat stubs: the `KnownThreat` enum from `schemas/threats/known-threats.v1.json` with one fixed
 predicate per threat over a normalised OCSF event (no rule loader, no pipeline wiring, no benches).
 P2 replaces each stub with the JSON fingerprint of the same id and adds the criterion baseline. ADR 0009 is Accepted (2026-12-03). Open questions 1, 2,

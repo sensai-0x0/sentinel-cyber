@@ -169,6 +169,13 @@ exchange (`sentinel.raw.dlx`) with the original body and these headers:
 - `x-sentinel-dead-letter-reason`, the content-free reason text;
 - `x-sentinel-stage`.
 
+Amendment (2026-12-04, P1 security review): a seventh kind, `unpublishable`, is added. When the
+sink refuses a dead letter permanently, the pipeline publishes a reduced dead letter of kind
+`unpublishable` (reason `unpublishable: <original kind>`, the original stage and body kept), once.
+If even that is refused, or the refused item is not a dead letter, the run stops with a fault and
+commits nothing from that epoch on, so the broker redelivers. The decision above is otherwise
+unchanged.
+
 After the dead-letter publish is confirmed, the original is acked in the epoch commit. Records read
 from OpenSearch are dead-lettered the same way.
 
