@@ -107,8 +107,11 @@ EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 # `scenarioId`, `Scenario ID`, `scenario.id` and `scen<ZWSP>ario_id` are all `scenarioid`. A
 # dotted key (`attack.labels.scenario_id`, a flattened OCSF `unmapped` key) is also checked part
 # by part. Rules, on the canonical form of the whole key and of each part:
-#   - strong: starts with scenario<more>, groundtruth, expected or planted; contains verdict or
-#     groundtruth; or is one of LABEL_WORDS. Removed everywhere.
+#   - strong: contains scenario, groundtruth or verdict anywhere (`attackscenarioid`,
+#     `emulationscenario`, `threatverdict`); starts with expected, planted, redteam or isredteam;
+#     has `red` `team` as words anywhere (`is_red_team`, `opRedTeam`; words split at separators
+#     and case changes, so `sharedTeam`, `securedTeamId` and `credTeam` stay telemetry); or is one
+#     of LABEL_WORDS, with or without a plural `s` (`attacklabels`). Removed everywhere.
 #   - weak: exactly `scenario`, `malicious` or `verdict`. These words are also ordinary telemetry
 #     in some sources (a proxy's or an intel feed's own `malicious` flag or `verdict`, a workflow
 #     tool's `scenario`). Decision (L4): they are labels everywhere, failing closed, EXCEPT inside
@@ -118,8 +121,11 @@ EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 #   - a namespaced key (`sentinel`, `simulator`, `sim` or `x` followed by a weak or strong key,
 #     e.g. `sentinelscenario`, `x-scenario-id`) is always strong.
 # Known limit: homoglyphs from other scripts (a Cyrillic es for a Latin c) are not folded.
-LABEL_PREFIXES = ("groundtruth", "expected", "planted")
-LABEL_INFIXES = ("verdict", "groundtruth")
+LABEL_PREFIXES = ("expected", "planted", "redteam", "isredteam")
+LABEL_INFIXES = ("scenario", "groundtruth", "verdict")
+# Words a key is split into (`red_team`, `opRedTeam`), and the stem matched only at a word start.
+KEY_WORD_BREAK = re.compile(r"[^0-9A-Za-z]+|(?<=[a-z0-9])(?=[A-Z])")
+LABEL_WORD_STEMS = ("redteam",)
 LABEL_WORDS = frozenset(
     {
         "gtlabel",
@@ -130,7 +136,7 @@ LABEL_WORDS = frozenset(
         "attacklabel",
         "maliciousindicator",
         "injectedby",
-        "redteam",
+        "truelabel",
     }
 )
 WEAK_LABEL_WORDS = frozenset({"scenario", "malicious", "verdict"})
@@ -189,6 +195,7 @@ LABEL_KEYS = frozenset(
         "malicious_indicator",
         "injected_by",
         "red_team",
+        "true_label",
     }
 )
 # CloudEvents extensions Sentinel defines. Any other `sentinel*` extension is not in the contract
@@ -436,7 +443,7 @@ def label_rule(key: str) -> str | None:
         return "weak"
     if (
         key in LABEL_WORDS
-        or (key.startswith("scenario") and key != "scenario")
+        or (key.endswith("s") and key[:-1] in LABEL_WORDS)
         or key.startswith(LABEL_PREFIXES)
         or any(infix in key for infix in LABEL_INFIXES)
     ):
@@ -452,10 +459,31 @@ def label_key(name: str) -> str | None:
     found: str | None = None
     for part in {name, *KEY_PARTS.split(unicodedata.normalize("NFKC", name))}:
         rule = label_rule(canon(part))
-        if rule == "strong":
-            return rule
+        if rule == "strong" or stem_at_word_start(part):
+            return "strong"
         found = found or rule
     return found
+
+
+def stem_at_word_start(name: str) -> bool:
+    """Whether a LABEL_WORD_STEMS stem starts at a word of the key (see KEY_WORD_BREAK)."""
+    pieces: list[str] = []
+    starts: set[int] = set()
+    length = 0
+    for word in KEY_WORD_BREAK.split(unicodedata.normalize("NFKC", name)):
+        piece = canon(word)
+        if piece:
+            starts.add(length)
+            pieces.append(piece)
+            length += len(piece)
+    joined = "".join(pieces)
+    for stem in LABEL_WORD_STEMS:
+        at = joined.find(stem)
+        while at != -1:
+            if at in starts:
+                return True
+            at = joined.find(stem, at + 1)
+    return False
 
 
 def is_metadata_labels(path: list[str | int], name: str) -> bool:

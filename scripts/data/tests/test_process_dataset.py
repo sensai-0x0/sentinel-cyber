@@ -1264,3 +1264,44 @@ def test_data_base64_holding_nul_is_uncheckable(tmp_path: Path) -> None:
     code, report, clean = _run(tmp_path, [raw, RAW])
     assert (code, len(clean)) == (1, 1)
     assert "envelope-data-base64-uncheckable" in report
+
+
+# --- review 4 M5: label stems anywhere in a key, plurals, true_label ----------------------------
+REVIEW4_LABEL_KEYS = [
+    "attack_scenario_id",
+    "emulationScenario",
+    "is_red_team",
+    "redTeamOp",
+    "attack_labels",
+    "malicious_indicators",
+    "gt_labels",
+    "true_label",
+    "isGroundTruthFlag",
+]
+
+
+@pytest.mark.parametrize("key", REVIEW4_LABEL_KEYS)
+def test_label_stems_anywhere_in_a_key_are_removed(tmp_path: Path, key: str) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"][key] = "x1"
+    raw["data"]["winlog"]["event_data"][key] = "x1"
+    raw["data"]["winlog"]["event_data"]["Message"] = "op=7 " + key + "=x1"
+    event = copy.deepcopy(EVENT)
+    event[key] = "x1"
+    event["unmapped"][key] = "x1"
+    code, report, clean = _run(tmp_path, [raw, event])
+    assert code == 0, report
+    assert key not in json.dumps(clean, ensure_ascii=False)
+    assert clean[0]["data"]["winlog"]["event_data"]["Message"] == pd.REDACTED
+
+
+def test_benign_keys_near_the_new_stems_are_kept(tmp_path: Path) -> None:
+    raw = copy.deepcopy(RAW)
+    kept = {"credTeamId": 1, "maliciousScore": 0, "labelsCount": 2, "teamName": "red"}
+    raw["data"].update(kept)
+    raw["data"]["winlog"]["event_data"]["Message"] = "labelsCount=2 credTeamId=1"
+    code, _, clean = _run(tmp_path, [raw])
+    assert code == 0
+    for key, value in kept.items():
+        assert clean[0]["data"][key] == value
+    assert clean[0]["data"]["winlog"]["event_data"]["Message"] == "labelsCount=2 credTeamId=1"
