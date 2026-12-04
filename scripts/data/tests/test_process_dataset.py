@@ -1012,7 +1012,17 @@ def test_ordinary_text_near_a_name_is_kept(tmp_path: Path) -> None:
 
 
 # --- the free-text key scan stays linear (a long token run must not be quadratic) --------------
-@pytest.mark.parametrize("text", ["a" * 1_000_000, "a-" * 500_000, "a " * 500_000 + "x"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a" * 1_000_000,
+        "a-" * 500_000,
+        "a " * 500_000 + "x",
+        "\\" * 1_000_000,
+        "a" + "\\" * 1_000_000,
+        "&" * 1_000_000,
+    ],
+)
 def test_the_free_text_key_scan_is_linear(text: str) -> None:
     redactor = pd.Redactor(())
     started = time.perf_counter()
@@ -1586,3 +1596,50 @@ def test_a_record_with_duplicate_keys_is_rejected(tmp_path: Path) -> None:
     assert (code, len(written)) == (1, 1)
     assert "record-duplicate-key" in report
     assert "dup-1" not in report
+
+
+# --- review 5 N2: escaped quotes, entities and strong words in any syntax -----------------------
+@pytest.mark.parametrize(
+    "text",
+    [
+        'k8s log: {\\"is_malicious\\":true}',
+        'twice escaped: {\\\\\\"is_malicious\\\\\\":true}',
+        "html: {&quot;is_malicious&quot;:true}",
+        "html: {&#34;is_malicious&#34;: true}",
+        "HTML: {&QUOT;Is_Malicious&QUOT; : true}",
+        'csv: "{""is_malicious"":true}"',
+        "unicode escaped: {\\u0022is_malicious\\u0022:true}",
+        "tag: &lt;groundtruth&gt;1&lt;/groundtruth&gt;",
+        "is malicious yes",
+        "gt label -> 1",
+        "true label benign",
+        "attack label 7",
+        "injected by made-up-cell",
+        "benign refs 42 43",
+    ],
+)
+def test_label_keys_behind_escapes_and_bare_strong_words_are_redacted(
+    tmp_path: Path, text: str
+) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"]["winlog"]["event_data"]["Message"] = text
+    code, report, clean = _run(tmp_path, [raw])
+    assert code == 0, report
+    assert clean[0]["data"]["winlog"]["event_data"]["Message"] == pd.REDACTED
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "this malicious-looking file was blocked",
+        "string label set on the widget",
+        'path=\\"C:\\Program Files\\" code=0',
+        "a &amp; b &lt; c",
+        "process injected code into a thread",
+    ],
+)
+def test_ordinary_text_near_the_escapes_and_strong_words_is_kept(tmp_path: Path, text: str) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"]["winlog"]["event_data"]["Message"] = text
+    _, _, clean = _run(tmp_path, [raw])
+    assert clean[0]["data"]["winlog"]["event_data"]["Message"] == text

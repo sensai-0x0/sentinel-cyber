@@ -81,10 +81,13 @@ The "Redactions" table names what was removed or replaced, and where:
   `[redacted]`.
 - `label-key-in-text`: a string that is not JSON but contains a label key followed by `:` or `=`
   (e.g. a syslog line ending `verdict_label=benign`, or `scenario:t02` in a `labels` array outside
-  `metadata`), a label key as an XML tag (`<GroundTruth>`), or a strong label stem in any syntax
-  once only letters and digits are kept (`groundtruth`, `scenario` followed by more, `expected` at
-  the start of a word, `verdict` unless the source's contract declares it), as in a Python repr
-  `{'ground truth': ...}` or `Expected outcome: detected`. Invisible characters (controls, format
+  `metadata`), a label key behind escaped or doubled quotes (`{\"is_malicious\":true}`,
+  `&quot;is_malicious&quot;:`, CSV `""is_malicious"":`), a label key as an XML tag
+  (`<GroundTruth>`), or a strong label stem in any syntax once only letters and digits are kept
+  (`groundtruth`, `scenario` followed by more, `verdict` unless the source's contract declares it,
+  and, at the start of a word, `expected` or a strong label word: `is malicious`, `is benign`,
+  `gt label`, `true label`, `attack label`, `malicious indicator`, `injected by`, `benign ref`),
+  as in a Python repr `{'ground truth': ...}` or `Expected outcome: detected`. Invisible characters (controls, format
   characters, combining marks) are dropped first. The whole string is replaced by `[redacted]`.
   This fails closed: ordinary text such as `Expected: 3` or `scenario 4 passed` is replaced too.
 - `unparsed-json`: a string that starts like a JSON object or array (`{"`, `{'`, `["`, `[{`, ...)
@@ -97,5 +100,6 @@ The "Redactions" table names what was removed or replaced, and where:
 - `ground-truth-document`: a whole ground-truth record, dropped.
 
 Label text that is encoded (base64, URL encoding other than `%2D`/`%5F`), reversed, written with
-look-alike letters, or a label key followed by neither `:` nor `=` is not detected. The tool's
+look-alike letters, or a weak or bare label key (`malicious`, `label`) followed by neither `:`
+nor `=` is not detected. The tool's
 module docstring lists these limits.

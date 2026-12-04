@@ -14,17 +14,19 @@ A dataset is passed along (to the pipeline, a replay, another team) only after t
    declares that property at that path.
    Strings are checked too, after dropping invisible characters (Cc, Cf, Mn, Me): a scenario ID
    or catalogue name in any case, with any separator or none at all; a label key written as
-   `key=value`, `"key":` or `<key>`; or a strong label stem (`groundtruth`, `scenario...`,
-   `expected...`, `verdict`) in any syntax (a Python repr, XML, prose) redacts the whole string.
+   `key=value`, `"key":` or `<key>` (quotes may be escaped, `\\"`, `&quot;`, `\\u0022`, or
+   doubled); or a strong label stem (`groundtruth`, `scenario...`, `verdict`, and `expected` or a
+   strong label word such as `is malicious` or `injected by` where a word starts) in any syntax
+   (a Python repr, XML, prose) redacts the whole string.
    A string that is a JSON document is parsed and redacted field by field; one that starts like
    JSON but does not parse, or names a key twice in one object, is redacted whole (a record
    that names a key twice is rejected). Fail-closed cost: ordinary text such as
    `Expected: 3` or `scenario 4 passed` is redacted too.
    Known limits, not detected: label text that is encoded inside a value (base64, e.g. a
    PowerShell `-enc` argument, or URL-encoded beyond `%2D`/`%5F`), reversed or otherwise
-   transformed text, a label key followed by neither `:` nor `=` (`is_malicious true`), and
-   homoglyphs from other scripts. `data_base64` that decodes to binary or to text holding NUL
-   (UTF-16) is rejected as uncheckable.
+   transformed text, a weak or bare label key followed by neither `:` nor `=`
+   (`malicious true`, `label 7`), and homoglyphs from other scripts. `data_base64` that decodes
+   to binary or to text holding NUL (UTF-16) is rejected as uncheckable.
 2. **Normalise time.** Every Sentinel-owned timestamp becomes RFC 3339 UTC with a `Z` (the
    CloudEvents `time`, the OCSF `time_dt`). An offset is converted. A timestamp without a zone
    is never guessed: the record is rejected. Source-native timestamps inside `data` are left as
@@ -67,6 +69,7 @@ import base64
 import binascii
 import contextlib
 import errno
+import html
 import importlib
 import json
 import math
@@ -289,7 +292,13 @@ LABEL_ENTRY_JOIN = re.compile(r"[,;|]")
 # width and invisible characters do not hide it. A string holding a label key is redacted whole.
 # A token starts only where the previous character cannot extend it: without the lookbehind, a
 # long run of token characters is re-scanned from every position (quadratic, a ReDoS).
-KEY_IN_TEXT = re.compile(r"(?<![a-z0-9_.-])([a-z0-9_.-]+)[\"']?\s*[:=]", re.ASCII)
+# Quotes may be escaped (`\"`, any depth) or doubled (CSV `""`); entities and `\u0022` are
+# unescaped first (`unescape_quotes`).
+KEY_IN_TEXT = re.compile(r"(?<![a-z0-9_.-])([a-z0-9_.-]+)(?:\\*[\"'])*\s*[:=]", re.ASCII)
+# A quote behind backslashes (`\"`, `\\\"`) or written as a JSON `\u` escape. A run of
+# backslashes is matched only from its first one, and possessively: otherwise a long run is
+# re-scanned from every position (quadratic, a ReDoS).
+ESCAPED_QUOTE = re.compile(r"(?<!\\)\\++(?:([\"'])|u00(22|27))", re.ASCII)
 # An XML or HTML tag name in free text (`<GroundTruth>1</GroundTruth>`): checked like a key.
 TAG_IN_TEXT = re.compile(r"<\s*/?\s*([a-z0-9_.:-]+)", re.ASCII)
 # Strong label stems looked for in the letters-and-digits-only free text (`squash`), so any syntax
@@ -297,6 +306,11 @@ TAG_IN_TEXT = re.compile(r"<\s*/?\s*([a-z0-9_.:-]+)", re.ASCII)
 # anywhere, `scenario` followed by anything, `expected` at the start of a word (not `unexpected`),
 # and the weak `verdict` anywhere unless the source contract declares it.
 STEMS_ANYWHERE = re.compile(r"groundtruth|scenario[0-9a-z]", re.ASCII)
+# Strong label words looked for the same way, but only where a word starts (`is malicious`,
+# `gt label`, `injected by`; not `this malicious`), and `expected` (not `unexpected`). Every
+# position is found (a lookahead), so one match cannot hide an overlapping one.
+WORD_START_STEMS = ("expected", *sorted(LABEL_WORDS))
+WORD_START_STEM = re.compile(f"(?=({'|'.join(WORD_START_STEMS)}))", re.ASCII)
 # A string that starts like a JSON (or Python repr) object or array of strings: `{"`, `{'`, `{}`,
 # `[{`, `[[`, `["`, `['`, `[]`. If it does not parse it is replaced whole (fail closed). A braced
 # GUID (`{213AD3D6-...}`), a script block or a `[INFO]` prefix does not start like one; it is
@@ -872,24 +886,30 @@ def squash(folded: str) -> str:
     return NOT_ALNUM.sub("", folded)
 
 
-def word_start_find(folded: str, stem: str) -> bool:
-    """Whether `stem` occurs in the squashed text starting at the start of a word of `folded`
-    (`ex pected` counts: the stem may run across words, but must start one)."""
-    pieces: list[str] = []
+def unescape_quotes(folded: str) -> str:
+    """Free text with HTML entities decoded and escaped quotes (`\\"`, `\\u0022`) read as quotes,
+    so a key written inside escaped JSON (a JSON string in a log line, HTML) is seen as a key."""
+    if "&" in folded:
+        folded = html.unescape(folded)
+    if "\\" in folded:
+        folded = ESCAPED_QUOTE.sub(lambda m: m[1] or ('"' if m[2] == "22" else "'"), folded)
+    return folded
+
+
+def word_start_stem(folded: str, squashed: str) -> bool:
+    """Whether a WORD_START_STEMS stem occurs in `squashed` (= `squash(folded)`) starting at the
+    start of a word of `folded` (`ex pected` counts: a stem may run across words, but must start
+    one)."""
+    hits = [match.start() for match in WORD_START_STEM.finditer(squashed)]
+    if not hits:
+        return False
     starts: set[int] = set()
     length = 0
     for word in NOT_ALNUM.split(folded):
         if word:
             starts.add(length)
-            pieces.append(word)
             length += len(word)
-    joined = "".join(pieces)
-    at = joined.find(stem)
-    while at != -1:
-        if at in starts:
-            return True
-        at = joined.find(stem, at + 1)
-    return False
+    return any(at in starts for at in hits)
 
 
 class Redactor:
@@ -1050,6 +1070,7 @@ class Redactor:
         return text  # keys were checked one by one, values by the walk
 
     def _key_in_text(self, folded: str, telemetry: Telemetry | None) -> bool:
+        folded = unescape_quotes(folded)
         tokens = (*KEY_IN_TEXT.findall(folded), *TAG_IN_TEXT.findall(folded))
         if any(self._token_rule(token, telemetry) for token in tokens):
             return True
@@ -1059,7 +1080,7 @@ class Redactor:
         declared = telemetry is not None and "verdict" in telemetry.names
         if "verdict" in squashed and not declared:
             return True
-        return "expected" in squashed and word_start_find(folded, "expected")
+        return word_start_stem(folded, squashed)
 
     def _base64(
         self, text: Json, path: list[str | int], hits: list[tuple[str, str]], telemetry: Telemetry
