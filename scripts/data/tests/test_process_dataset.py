@@ -1553,3 +1553,36 @@ def test_json_array_items_are_located_by_index(tmp_path: Path) -> None:
     report = _report_of(tmp_path)
     assert "#1:[0], #1:[2]" in report
     assert "#1:1" not in report
+
+
+# --- review 5 N1: duplicate keys never hide a label --------------------------------------------
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"note":"scn--00000000-0000-5000-8000-000000000000","note":"ok"}',
+        '{"a":{"is_malicious":true},"a":1}',
+        '[{"x":1,"x":2}]',
+    ],
+)
+def test_embedded_json_with_duplicate_keys_is_redacted_whole(tmp_path: Path, text: str) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"]["winlog"]["event_data"]["Message"] = text
+    event = copy.deepcopy(EVENT)
+    event["raw_data"] = text
+    code, report, clean = _run(tmp_path, [raw, event])
+    assert code == 0
+    assert clean[0]["data"]["winlog"]["event_data"]["Message"] == pd.REDACTED
+    assert clean[1]["raw_data"] == pd.REDACTED
+    assert "| duplicate-key-json |" in report
+
+
+def test_a_record_with_duplicate_keys_is_rejected(tmp_path: Path) -> None:
+    # Readers disagree on which value wins (first, last, or an error): the record is refused.
+    line = json.dumps(RAW)
+    top = '{"id":"dup-1",' + line[1:]
+    nested = line.replace('"winlog": {', '"winlog": {"channel": "x", ', 1)
+    assert nested != line
+    code, report, written = _lines(tmp_path, [top, nested, line])
+    assert (code, len(written)) == (1, 1)
+    assert "record-duplicate-key" in report
+    assert "dup-1" not in report

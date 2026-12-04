@@ -17,7 +17,8 @@ A dataset is passed along (to the pipeline, a replay, another team) only after t
    `key=value`, `"key":` or `<key>`; or a strong label stem (`groundtruth`, `scenario...`,
    `expected...`, `verdict`) in any syntax (a Python repr, XML, prose) redacts the whole string.
    A string that is a JSON document is parsed and redacted field by field; one that starts like
-   JSON but does not parse is redacted whole. Fail-closed cost: ordinary text such as
+   JSON but does not parse, or names a key twice in one object, is redacted whole (a record
+   that names a key twice is rejected). Fail-closed cost: ordinary text such as
    `Expected: 3` or `scenario 4 passed` is redacted too.
    Known limits, not detected: label text that is encoded inside a value (base64, e.g. a
    PowerShell `-enc` argument, or URL-encoded beyond `%2D`/`%5F`), reversed or otherwise
@@ -391,6 +392,15 @@ class RecordError(Exception):
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
+
+
+class DuplicateKeyError(RecordError):
+    """A JSON object names a key twice. Readers disagree on which value wins (Python and
+    serde_json keep the last, others the first or refuse), so a label can hide behind the value
+    this tool checks: the record is refused, or an embedded document is redacted whole (N1)."""
+
+    def __init__(self) -> None:
+        super().__init__("record-duplicate-key")
 
 
 @dataclass(frozen=True, slots=True)
@@ -992,23 +1002,9 @@ class Redactor:
             where = self.paths.prefix(path)
         document = text.lstrip(JSON_LEAD)
         if document[:1] in {"{", "["}:
-            try:
-                embedded = parse_json(document)
-            except ValueError:
-                embedded = None
-                if JSON_LIKE.match(document):
-                    # Starts like JSON but does not parse (trailing text, a Python repr, an
-                    # integer over 4300 digits): its keys cannot be checked, so fail closed.
-                    hits.append(("unparsed-json", self.paths.show(where)))
-                    return REDACTED
-            if isinstance(embedded, dict | list):
-                scan(embedded, len(path))  # depth counts from here: nesting stays bounded
-                inner: list[tuple[str, str]] = []
-                redacted = self.walk(embedded, path, inner, telemetry=telemetry, where=where)
-                if inner:
-                    hits.extend(inner)
-                    return dump_line(redacted)
-                return text  # keys were checked one by one, values by the walk
+            embedded = self._embedded(text, document, path, hits, telemetry=telemetry, where=where)
+            if embedded is not None:
+                return embedded
         forms = folds(text)
         if self._folded_value(forms[0]):
             hits.append(("label-value", self.paths.show(where)))
@@ -1017,6 +1013,41 @@ class Redactor:
             hits.append(("label-key-in-text", self.paths.show(where)))
             return REDACTED
         return text
+
+    def _embedded(
+        self,
+        text: str,
+        document: str,
+        path: list[str | int],
+        hits: list[tuple[str, str]],
+        *,
+        telemetry: Telemetry | None,
+        where: str,
+    ) -> Json | None:
+        """`text` as an embedded JSON document (`document` is it without its lead), or None if
+        it is not one and is to be checked as free text."""
+        try:
+            embedded = parse_json(document)
+        except DuplicateKeyError:
+            # Only the last value of a repeated key would be checked (N1): fail closed.
+            hits.append(("duplicate-key-json", self.paths.show(where)))
+            return REDACTED
+        except ValueError:
+            if JSON_LIKE.match(document):
+                # Starts like JSON but does not parse (trailing text, a Python repr, an integer
+                # over 4300 digits): its keys cannot be checked, so fail closed.
+                hits.append(("unparsed-json", self.paths.show(where)))
+                return REDACTED
+            return None
+        if not isinstance(embedded, dict | list):
+            return None
+        scan(embedded, len(path))  # depth counts from here: nesting stays bounded
+        inner: list[tuple[str, str]] = []
+        redacted = self.walk(embedded, path, inner, telemetry=telemetry, where=where)
+        if inner:
+            hits.extend(inner)
+            return dump_line(redacted)
+        return text  # keys were checked one by one, values by the walk
 
     def _key_in_text(self, folded: str, telemetry: Telemetry | None) -> bool:
         tokens = (*KEY_IN_TEXT.findall(folded), *TAG_IN_TEXT.findall(folded))
@@ -1373,10 +1404,24 @@ def finite_float(text: str) -> float:
     return value
 
 
+def unique_keys(pairs: list[tuple[str, Json]]) -> dict[str, Json]:
+    """An object, or DuplicateKeyError if a key appears twice (`\\u` escapes decoded first)."""
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise DuplicateKeyError
+    return obj
+
+
 def parse_json(text: str | bytes) -> Json:
-    """json.loads that raises only ValueError or RecordError (`RecursionError` included)."""
+    """json.loads that raises only ValueError or RecordError (`RecursionError` included, and
+    DuplicateKeyError for a key named twice in one object)."""
     try:
-        return json.loads(text, parse_constant=reject_constant, parse_float=finite_float)
+        return json.loads(
+            text,
+            parse_constant=reject_constant,
+            parse_float=finite_float,
+            object_pairs_hook=unique_keys,
+        )
     except RecursionError:
         raise RecordError("record-too-deep") from None
 

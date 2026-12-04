@@ -59,6 +59,7 @@ them quotes the input.
 | Code | Location | Meaning |
 |---|---|---|
 | `record-non-finite-number` | `#<input>:<line>` | A number overflows to infinity (e.g. `1e400`), in the record or in embedded JSON. JSON has no infinity, so the record cannot be written. |
+| `record-duplicate-key` | `#<input>:<line>` | An object in the record names a key twice. JSON readers disagree on which value wins, so a label could hide behind the value checked. A `.json` file with one is refused whole. |
 | `envelope-sourcetype-too-long` | `#<input>:<line>` | The source type in `sentinelsourcetype` or in `type` is longer than SourceType's 64 bytes. It names a contract file, so it is refused before any path is built. |
 | `record-source-contract-unreadable` | `#<input>:<line>` | The source's input contract exists but could not be read. Only this record fails. |
 | `record-source-contract-restricted` | `#<input>:<line>` | The source's input contract file is, or resolves into, ground truth. It is not read; only this record fails. |
@@ -90,6 +91,9 @@ The "Redactions" table names what was removed or replaced, and where:
   but does not parse (trailing text, a Python repr, an integer over 4300 digits). Its keys cannot
   be checked, so it is replaced by `[redacted]`. A braced GUID or a `[INFO]` prefix does not start
   like JSON and is checked as free text.
+- `duplicate-key-json`: a string holding a JSON document in which an object names a key
+  twice (`{"note":"...","note":"ok"}`). Only one of the values could be checked, so the
+  string is replaced by `[redacted]`.
 - `ground-truth-document`: a whole ground-truth record, dropped.
 
 Label text that is encoded (base64, URL encoding other than `%2D`/`%5F`), reversed, written with
