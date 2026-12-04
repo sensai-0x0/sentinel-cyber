@@ -423,7 +423,8 @@ class Paths:
     property of the canonical schema, of a source input contract, a CloudEvents attribute or a
     label key from this tool's own vocabulary (a dotted key, such as an OCSF `unmapped` key,
     counts if every part does). Anything else, and anything that matches a label value, is `?`.
-    Array indices collapse to `[]`.
+    Array indices collapse to `[]`. A walk renders each level once (`child`), so a hit deep in a
+    record costs one segment, not its whole path (L4).
     """
 
     def __init__(self, known: frozenset[str], is_label_value: Callable[[str], bool]) -> None:
@@ -437,16 +438,26 @@ class Paths:
             and not self._is_label_value(part)
         )
 
-    def __call__(self, parts: Iterable[str | int]) -> str:
-        out: list[str] = []
+    def child(self, prefix: str, part: str | int) -> str:
+        """The rendered path `prefix` ("" for the root) one level down."""
+        if isinstance(part, int):
+            return f"{prefix}[]"
+        if self.printable(str(part)):
+            return f"{prefix}.{part}" if prefix else str(part)
+        return f"{prefix}.?" if prefix else "?"
+
+    def prefix(self, parts: Iterable[str | int]) -> str:
+        out = ""
         for part in parts:
-            if isinstance(part, int):
-                out.append("[]")
-            elif self.printable(str(part)):
-                out.append(f".{part}" if out else str(part))
-            else:
-                out.append(".?" if out else "?")
-        return "".join(out).replace(".[]", "[]") or "(root)"
+            out = self.child(out, part)
+        return out
+
+    @staticmethod
+    def show(prefix: str) -> str:
+        return prefix or "(root)"
+
+    def __call__(self, parts: Iterable[str | int]) -> str:
+        return self.show(self.prefix(parts))
 
 
 def known_keys(canonical: Json, contracts: Iterable[Json]) -> frozenset[str]:
@@ -869,26 +880,41 @@ class Redactor:
         hits: list[tuple[str, str]],
         *,
         telemetry: Telemetry | None = None,
+        where: str | None = None,
     ) -> Json:
+        """Redact `node` at `path`. `where` is `path` already rendered (`Paths.prefix`); each
+        level is rendered once, from its parent's. `path` is extended and restored in place, never
+        copied per key: a wide object deep in a record stays linear (L4)."""
+        if where is None:
+            where = self.paths.prefix(path)
         if isinstance(node, dict):
             kept: dict[str, Any] = {}
             for name, child in node.items():
-                here = [*path, name]
+                here = self.paths.child(where, name)
                 if self.is_label_key(name, path, telemetry):
-                    hits.append(("label-key", self.paths(here)))
+                    hits.append(("label-key", self.paths.show(here)))
                     continue
                 value = child
                 if isinstance(child, list) and is_metadata_labels(path, name):
                     value = self._entries(child, here, hits)
-                kept[name] = self.walk(value, here, hits, telemetry=telemetry)
+                path.append(name)
+                try:
+                    kept[name] = self.walk(value, path, hits, telemetry=telemetry, where=here)
+                finally:
+                    path.pop()
             return kept
         if isinstance(node, list):
-            return [
-                self.walk(child, [*path, i], hits, telemetry=telemetry)
-                for i, child in enumerate(node)
-            ]
+            items: list[Any] = []
+            here = self.paths.child(where, 0)
+            for i, child in enumerate(node):
+                path.append(i)
+                try:
+                    items.append(self.walk(child, path, hits, telemetry=telemetry, where=here))
+                finally:
+                    path.pop()
+            return items
         if isinstance(node, str):
-            return self._string(node, path, hits, telemetry=telemetry)
+            return self._string(node, path, hits, telemetry=telemetry, where=where)
         return node
 
     def _string(
@@ -898,6 +924,7 @@ class Redactor:
         hits: list[tuple[str, str]],
         *,
         telemetry: Telemetry | None,
+        where: str | None = None,
     ) -> Json:
         """A string. An embedded JSON object/array (after any BOM or whitespace) is parsed,
         redacted and re-serialised, only if something was removed, so clean `raw_data` stays byte
@@ -905,6 +932,8 @@ class Redactor:
         other string is redacted whole if it holds a label value, a label key token (`key=value`,
         `"key":`, `<key>`) or a strong label stem in any syntax (free text such as a syslog line
         with JSON after its prefix, a Python repr or XML)."""
+        if where is None:
+            where = self.paths.prefix(path)
         document = text.lstrip(JSON_LEAD)
         if document[:1] in {"{", "["}:
             try:
@@ -914,22 +943,22 @@ class Redactor:
                 if JSON_LIKE.match(document):
                     # Starts like JSON but does not parse (trailing text, a Python repr, an
                     # integer over 4300 digits): its keys cannot be checked, so fail closed.
-                    hits.append(("unparsed-json", self.paths(path)))
+                    hits.append(("unparsed-json", self.paths.show(where)))
                     return REDACTED
             if isinstance(embedded, dict | list):
                 scan(embedded, len(path))  # depth counts from here: nesting stays bounded
                 inner: list[tuple[str, str]] = []
-                redacted = self.walk(embedded, path, inner, telemetry=telemetry)
+                redacted = self.walk(embedded, path, inner, telemetry=telemetry, where=where)
                 if inner:
                     hits.extend(inner)
                     return dump_line(redacted)
                 return text  # keys were checked one by one, values by the walk
         forms = folds(text)
         if self._folded_value(forms[0]):
-            hits.append(("label-value", self.paths(path)))
+            hits.append(("label-value", self.paths.show(where)))
             return REDACTED
         if any(self._key_in_text(form, telemetry) for form in forms):
-            hits.append(("label-key-in-text", self.paths(path)))
+            hits.append(("label-key-in-text", self.paths.show(where)))
             return REDACTED
         return text
 
@@ -968,11 +997,10 @@ class Redactor:
         hits.extend(inner)
         return base64.b64encode(str(redacted).encode("utf-8")).decode("ascii")
 
-    def _entries(
-        self, items: list[Any], here: list[str | int], hits: list[tuple[str, str]]
-    ) -> list[Any]:
+    def _entries(self, items: list[Any], here: str, hits: list[tuple[str, str]]) -> list[Any]:
         kept = [x for x in items if not label_entry(x)]
-        hits.extend(("label-entry", self.paths(here)) for _ in range(len(items) - len(kept)))
+        shown = self.paths.show(here)
+        hits.extend(("label-entry", shown) for _ in range(len(items) - len(kept)))
         return kept
 
     def record(

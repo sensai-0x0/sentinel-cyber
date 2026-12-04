@@ -1476,3 +1476,24 @@ def test_a_weak_word_is_telemetry_only_where_the_contract_declares_it(tmp_path: 
     assert "verdict" not in clean[0]["data"]["winlog"]
     parsed = json.loads(clean[1]["raw_data"])
     assert parsed["result"] == {"verdict": "allowed"} and "verdict" not in parsed
+
+
+# --- review 4 L4: a hit's path is not rebuilt from the root -------------------------------------
+def test_paths_are_rendered_once_per_level_not_per_hit(monkeypatch: pytest.MonkeyPatch) -> None:
+    depth, hits_at_bottom = 100, 2000
+    bottom: dict[str, Any] = {f"expected{i}": 0 for i in range(hits_at_bottom)}
+    node: dict[str, Any] = bottom
+    for _ in range(depth):
+        node = {"data": node}
+    calls: list[int] = []
+    real = pd.Paths.printable
+
+    def counting(self: Any, part: str) -> bool:
+        calls.append(1)
+        return bool(real(self, part))
+
+    monkeypatch.setattr(pd.Paths, "printable", counting)
+    hits: list[tuple[str, str]] = []
+    pd.Redactor(()).walk(node, ["x"], hits)
+    assert len(hits) == hits_at_bottom
+    assert len(calls) < 3 * (depth + hits_at_bottom)  # was depth * hits_at_bottom
