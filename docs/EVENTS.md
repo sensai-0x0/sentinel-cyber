@@ -33,6 +33,17 @@ Template:
 
 ---
 
+### 0014 · 2026-12-04 07:10Z · Reviews close, five branches land
+`develop` @ `a6630e2` → [hourly record](progress/2026-12-04.md#s-0014-reviews-close-five-branches-land)
+
+> Four sessions, one `develop`, and two of them both called themselves 0008. Distributed systems:
+> the hard problems are naming things, numbering things, and numbering things.
+
+**Intent.** Land the reviewed work: the P0 fingerprint library and plan 0006 C2 (observable types),
+and settle the fingerprint rule format before P2 freezes it.
+
+---
+
 ### 0013 · 2026-12-04 08:34Z · The loops reach the wire
 `feat/detection-loop-schema` @ `878f457` → [hourly record](progress/2026-12-04.md#s-0013-the-loops-reach-the-wire)
 
