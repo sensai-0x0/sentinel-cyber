@@ -65,7 +65,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 from jsonschema import Draft202012Validator
 
@@ -1139,18 +1139,52 @@ def plan_outputs(inputs: list[Input], dirs: list[Path], out: Path) -> dict[int, 
     return targets
 
 
-def write_atomic(target: Path, lines: list[str]) -> None:
-    """Write via a temp file in the same directory, then link it into place: no partial file,
-    and a target that appeared since `plan_outputs` (or a symlink) is never replaced or written
-    through: linking fails with FileExistsError instead."""
-    target.parent.mkdir(parents=True, exist_ok=True)
-    handle, temp = tempfile.mkstemp(dir=target.parent, prefix=".process-dataset-", suffix=".tmp")
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            stream.writelines(f"{line}\n" for line in lines)
-        target.hardlink_to(temp)
-    finally:
-        Path(temp).unlink(missing_ok=True)
+class OutputError(Exception):
+    """An output file could not be written; the input's records are not passed along."""
+
+
+class OutputFile:
+    """One input's clean lines, streamed as they are produced (never all held in memory) to a
+    temp file beside the target. `commit` links it into place: no partial file, and a target that
+    appeared since `plan_outputs` (or a symlink) is never replaced or written through. `close`
+    removes the temp file whatever happened. With no target, nothing is written."""
+
+    def __init__(self, target: Path | None) -> None:
+        self._target = target
+        self._stream: TextIO | None = None
+        self._temp: Path | None = None
+
+    def write(self, line: str) -> None:
+        if self._target is None:
+            return
+        try:
+            if self._stream is None:
+                self._target.parent.mkdir(parents=True, exist_ok=True)
+                handle, temp = tempfile.mkstemp(
+                    dir=self._target.parent, prefix=".process-dataset-", suffix=".tmp"
+                )
+                self._temp = Path(temp)
+                self._stream = os.fdopen(handle, "w", encoding="utf-8")
+            self._stream.write(f"{line}\n")
+        except OSError:
+            raise OutputError from None
+
+    def commit(self) -> None:
+        if self._target is None or self._stream is None or self._temp is None:
+            return  # nothing clean: no file, as before
+        try:
+            self._stream.close()
+            self._target.hardlink_to(self._temp)
+        except OSError:
+            raise OutputError from None
+
+    def close(self) -> None:
+        if self._stream is not None:
+            with contextlib.suppress(OSError):
+                self._stream.close()
+        if self._temp is not None:
+            with contextlib.suppress(OSError):
+                self._temp.unlink(missing_ok=True)
 
 
 def display(path: Path) -> str:
@@ -1204,56 +1238,72 @@ def process(
     report = Report()
     for item in inputs:
         report.files.append(item.shown)
-        clean: list[str] = []
-        for number, record in records(item.path):
-            report.read += 1
-            where = f"#{item.index}:{number}"
-            if isinstance(record, Bad) or not isinstance(record, dict):
-                code = record.code if isinstance(record, Bad) else "record-not-a-json-object"
-                report.add(Finding(code, "error", "unknown", "?", "(root)"), where)
-                report.rejected += 1
-                continue
-            line: str | None = None
-            try:
-                scan(record)
-                kind = kind_of(record)
-                report.by_kind[kind] += 1
-                if kind == "ground-truth":
-                    report.dropped_ground_truth += 1
-                    report.add_redaction("ground-truth-document", "(root)")
-                    continue
-                line = handle_record(
-                    record,
-                    kind,
-                    checker=checker,
-                    redactor=redactor,
-                    report=report,
-                    where=where,
-                    strict=strict,
-                )
-            except RecordError as problem:
-                report.add(Finding(problem.code, "error", "unknown", "?", "(root)"), where)
-            except INTERNAL_ERRORS:
-                # Fail open for visibility: the record is reported and the run goes on. The
-                # exception text is not reported; it may quote the input.
-                report.add(
-                    Finding("record-internal-error", "error", "unknown", "?", "(root)"), where
-                )
-            if line is None:
-                report.rejected += 1
-            else:
-                clean.append(line)
-                report.written += 1
-        if targets is not None and clean:
-            try:
-                write_atomic(targets[item.index], clean)
-            except OSError:
-                # Visible, not fatal: the records were checked but are not passed along.
-                where = f"#{item.index}"
-                report.add(Finding("output-not-written", "error", "unknown", "?", "(root)"), where)
-                report.written -= len(clean)
-                report.rejected += len(clean)
+        output = OutputFile(None if targets is None else targets[item.index])
+        written_before = report.written
+        try:
+            process_file(
+                item, output, checker=checker, redactor=redactor, report=report, strict=strict
+            )
+            output.commit()
+        except OutputError:
+            # Visible, not fatal: the records were checked but are not passed along.
+            where = f"#{item.index}"
+            report.add(Finding("output-not-written", "error", "unknown", "?", "(root)"), where)
+            moved = report.written - written_before
+            report.written -= moved
+            report.rejected += moved
+        finally:
+            output.close()
     return report
+
+
+def process_file(
+    item: Input,
+    output: OutputFile,
+    *,
+    checker: Checker,
+    redactor: Redactor,
+    report: Report,
+    strict: bool,
+) -> None:
+    """Read, redact and check one input, streaming its clean lines to `output`."""
+    for number, record in records(item.path):
+        report.read += 1
+        where = f"#{item.index}:{number}"
+        if isinstance(record, Bad) or not isinstance(record, dict):
+            code = record.code if isinstance(record, Bad) else "record-not-a-json-object"
+            report.add(Finding(code, "error", "unknown", "?", "(root)"), where)
+            report.rejected += 1
+            continue
+        line: str | None = None
+        try:
+            scan(record)
+            kind = kind_of(record)
+            report.by_kind[kind] += 1
+            if kind == "ground-truth":
+                report.dropped_ground_truth += 1
+                report.add_redaction("ground-truth-document", "(root)")
+                continue
+            line = handle_record(
+                record,
+                kind,
+                checker=checker,
+                redactor=redactor,
+                report=report,
+                where=where,
+                strict=strict,
+            )
+        except RecordError as problem:
+            report.add(Finding(problem.code, "error", "unknown", "?", "(root)"), where)
+        except INTERNAL_ERRORS:
+            # Fail open for visibility: the record is reported and the run goes on. The
+            # exception text is not reported; it may quote the input.
+            report.add(Finding("record-internal-error", "error", "unknown", "?", "(root)"), where)
+        if line is None:
+            report.rejected += 1
+        else:
+            output.write(line)
+            report.written += 1
 
 
 def handle_record(

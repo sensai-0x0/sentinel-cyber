@@ -1017,3 +1017,25 @@ def test_the_free_text_key_scan_is_linear(text: str) -> None:
     started = time.perf_counter()
     assert redactor.walk(text, ["x"], [], in_source=True) == text
     assert time.perf_counter() - started < 2.0
+
+
+# --- re-review L-B: output is streamed, not held ----------------------------------------------
+def test_clean_lines_are_streamed_to_the_output(tmp_path: Path) -> None:
+    records = []
+    for i in range(80):
+        raw = copy.deepcopy(RAW)
+        raw["id"] = f"log--00000000-0000-5000-8000-{i:012d}"
+        raw["data"]["pad"] = "a" * 100_000
+        records.append(raw)
+    data = _write(tmp_path / "in" / "data.ndjson", records)
+    out = tmp_path / "out"
+    tracemalloc.start()
+    try:
+        argv = [str(data), "--out", str(out), "--report-dir", str(tmp_path / "reports")]
+        code = pd.main(argv, now=NOW)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert code == 0
+    assert len((out / "data.ndjson").read_text(encoding="utf-8").splitlines()) == 80
+    assert peak < 4 * 1024 * 1024  # 80 lines of 100 KB would be 8 MB if held
