@@ -37,7 +37,12 @@ def service_profile(config: SimulatorConfig, world: World, identity: Identity) -
     rng = derive(config.generation.seed, "service-profile", identity.id)
     role = world.organisation.roles[identity.role]
     cadence = timedelta(minutes=rng.choice(CADENCES_MINUTES))
-    groups = tuple(rng.sample(world.resources.resource_groups, BASELINE_GROUPS))
+    groups = tuple(
+        rng.sample(
+            world.resources.resource_groups,
+            min(BASELINE_GROUPS, len(world.resources.resource_groups)),
+        )
+    )
     phase = timedelta(seconds=rng.uniform(0, cadence.total_seconds()))
     return ServiceProfile(identity, weighted_choice(rng, role.jobs), cadence, phase, groups)
 
