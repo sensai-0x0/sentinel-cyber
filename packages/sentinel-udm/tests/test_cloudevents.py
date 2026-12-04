@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from sentinel_udm import IncidentBundle, bus, dump
 from sentinel_udm.cloudevents import (
+    RawEventType,
     build_incident_message,
     encode,
     envelope_problems,
@@ -87,6 +89,53 @@ def test_encode_without_trace_context() -> None:
     del raw["traceparent"]
     amqp = encode(parse_raw_record(json.dumps(raw)))
     assert amqp.headers == {bus.HEADER_UDM_VERSION: "2"}
+
+
+def _raw_type(segment: str) -> str:
+    return f"com.github.sensai-0x0.sentinel.raw.{segment}.v2"
+
+
+@pytest.mark.parametrize(
+    ("segment", "ok"),
+    [
+        ("a" * 64, True),
+        ("a0-b1", True),
+        ("a" * 65, False),
+        ("a" * 200_000, False),
+        ("a--b", False),
+        ("-a", False),
+        ("a-", False),
+    ],
+    ids=lambda v: f"{len(v)} bytes" if isinstance(v, str) else str(v),
+)
+def test_raw_type_segment_is_a_bounded_source_type(
+    validate: Callable[[str, Any], list[str]], segment: str, ok: bool
+) -> None:
+    """Contract review F5: the ``type`` segment is a SourceType, in the schema and the mirror."""
+    raw = _example("raw-record.json")
+    raw["type"] = _raw_type(segment)
+    # The schema checks the segment's form; it cannot compare it with sentinelsourcetype.
+    assert (validate("RawRecord", raw) == []) is ok
+    adapter: TypeAdapter[str] = TypeAdapter(RawEventType)
+    if ok:
+        adapter.validate_python(raw["type"])
+    else:
+        with pytest.raises(ValidationError):
+            adapter.validate_python(raw["type"])
+
+
+def test_raw_type_segment_must_name_the_source_type(
+    validate: Callable[[str, Any], list[str]],
+) -> None:
+    """Contract review F5: JSON Schema cannot compare two attributes; the mirror does."""
+    raw = _example("raw-record.json")
+    assert raw["sentinelsourcetype"] == "sysmon"
+    raw["type"] = _raw_type("windows-security")
+    assert validate("RawRecord", raw) == [], "the schema alone cannot see it"
+    with pytest.raises(ValidationError, match="does not name its sentinelsourcetype"):
+        parse_raw_record(json.dumps(raw))
+    raw["sentinelsourcetype"] = "windows-security"
+    assert dump(parse_raw_record(json.dumps(raw))) == raw
 
 
 def test_raw_record_round_trips() -> None:

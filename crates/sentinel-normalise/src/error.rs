@@ -116,6 +116,10 @@ pub enum NormaliseError {
     /// record's `sentinelsourcetype`: a spoofing or bug signal. Neither key is echoed.
     #[error("routing key does not match source type")]
     SourceTypeMismatch,
+    /// The envelope `type` segment is not the record's `sentinelsourcetype` (contract review
+    /// F5). Neither key is echoed.
+    #[error("RawRecord type does not name its sentinelsourcetype")]
+    TypeSourceTypeMismatch,
     #[error("field {path}: {problem}")]
     Field {
         path: FieldPath,
@@ -176,6 +180,7 @@ impl NormaliseError {
             Self::Envelope(_)
             | Self::EmptyEnvelopeField { .. }
             | Self::SourceTypeMismatch
+            | Self::TypeSourceTypeMismatch
             | Self::Field { .. }
             | Self::Data(_)
             | Self::UnterminatedString => DeadLetterKind::Malformed,

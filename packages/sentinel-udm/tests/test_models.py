@@ -310,6 +310,8 @@ def test_events_may_still_be_fatal() -> None:
 def test_source_type_accepts_hyphens(value: str) -> None:
     raw = _example("raw-record.json")
     raw["sentinelsourcetype"] = value
+    # The `type` segment names the source type (contract review F5).
+    raw["type"] = f"com.github.sensai-0x0.sentinel.raw.{value}.v2"
     parse(raw)
 
 
@@ -324,6 +326,8 @@ def test_source_type_rejects_other_separators(value: str) -> None:
 def test_source_type_is_at_most_64_bytes() -> None:
     raw = _example("raw-record.json")
     raw["sentinelsourcetype"] = "a" * 64
+    # The `type` segment names the source type (contract review F5).
+    raw["type"] = "com.github.sensai-0x0.sentinel.raw." + "a" * 64 + ".v2"
     parse(raw)
     for value in ("a" * 65, "a-" * 100_000 + "a"):
         raw["sentinelsourcetype"] = value
