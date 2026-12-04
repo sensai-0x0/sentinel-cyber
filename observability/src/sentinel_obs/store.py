@@ -75,8 +75,13 @@ _REASON = re.compile(r"[a-z0-9_.-]{1,64}")
 _TRACE = re.compile(r"[0-9a-f]{32}")
 _DETAIL_MAX_BYTES = 4096
 _BUSY_TIMEOUT_MS = 5000
-# Written by ANALYZE; the only objects the schema check ignores.
-_STATISTICS_TABLES = frozenset({"sqlite_stat1", "sqlite_stat2", "sqlite_stat3", "sqlite_stat4"})
+# The only objects the schema check ignores: the statistics tables ANALYZE writes, exactly as it
+# writes them (name, and SQL with whitespace normalised). sqlite_stat2 and sqlite_stat3 are no
+# longer written by SQLite, so they are never ignored.
+_STATISTICS_TABLES = {
+    "sqlite_stat1": "CREATE TABLE sqlite_stat1(tbl,idx,stat)",
+    "sqlite_stat4": "CREATE TABLE sqlite_stat4(tbl,idx,neq,nlt,ndlt,sample)",
+}
 _FILE_MODE = 0o600
 _DIR_MODE = 0o700
 
@@ -236,16 +241,20 @@ def _schema_statements() -> list[str]:
 
 
 def _schema_of(db: sqlite3.Connection) -> tuple[tuple[str, str, str, str], ...]:
-    """Every object in `sqlite_schema`, its SQL with whitespace normalised. Only SQLite's own
-    statistics tables (written by `ANALYZE`, planner hints only) are ignored: a trigger, index or
-    view merely named like one is compared like everything else."""
+    """Every object in `sqlite_schema`, its SQL with whitespace normalised. Only `sqlite_stat1`
+    and `sqlite_stat4`, exactly as `ANALYZE` creates them (planner hints only), are ignored; any
+    other object, whatever its name or SQL, is compared like everything else."""
     rows = db.execute(
         "SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name"
     ).fetchall()
     return tuple(
         (kind, name, table, " ".join((sql or "").split()))
         for kind, name, table, sql in rows
-        if not (kind == "table" and name in _STATISTICS_TABLES and table == name)
+        if not (
+            kind == "table"
+            and table == name
+            and _STATISTICS_TABLES.get(name) == " ".join((sql or "").split())
+        )
     )
 
 
@@ -389,21 +398,26 @@ class _PrivateFile:
 
 
 def _event_row(r: tuple[object, ...]) -> EventRow:
+    """A row back in the forms `record` writes, or ObservabilityError (ValueError). The rules on
+    `detail` live in triggers, which `quick_check` does not re-run, so they are checked here with
+    the writer's own code: the stored text must be exactly what `_detail_json` makes of it."""
     event_uuid, event_type, actor_uuid, txn_uuid, subject_type, subject_id, at, detail = r
-    if not isinstance(detail, str) or type(at) is not int:
+    if not isinstance(detail, str) or not isinstance(event_type, str):
         raise ObservabilityError("unreadable event row")
+    _check(_EVENT_TYPE, event_type, "event type")
+    at_ms = _check_int(at, "at", 0)
     values = json.loads(detail)
-    if not isinstance(values, dict):
+    if not isinstance(values, dict) or _detail_json(values) != detail:
         raise ObservabilityError("unreadable event row")
     return EventRow(
         event_uuid=str(event_uuid),
-        type=str(event_type),
+        type=event_type,
         actor_uuid=str(actor_uuid),
         txn_uuid=None if txn_uuid is None else str(txn_uuid),
         subject=None
         if subject_type is None
         else Subject(SubjectType(str(subject_type)), str(subject_id)),
-        at=at,
+        at=at_ms,
         detail=values,
     )
 
@@ -566,12 +580,25 @@ class Store:
         """Open a transaction. `key` names the work (e.g. the epoch number); the same org, kind
         and key always give the same transaction UUID, so a retried begin (same actor, trace id
         and parent) is a no-op. Reusing the key for different work is refused."""
+        return self._begin(kind, org=org, actor=actor, key=key, trace_id=trace_id, parent=parent)[0]
+
+    def _begin(
+        self,
+        kind: TxnKind,
+        *,
+        org: str,
+        actor: str,
+        key: str,
+        trace_id: str | None,
+        parent: str | None,
+    ) -> tuple[str, bool]:
+        """`begin`, and whether this call created the transaction (False: it already existed)."""
         _check(_NAME, key, "transaction key")
         if trace_id is not None:
             _check(_TRACE, trace_id, "trace id")
         txn_uuid = derive_uuid("txn", org, kind, key)
         with self._atomic():
-            self._write(
+            created = self._write(
                 "INSERT INTO txn (txn_uuid, org_uuid, actor_uuid, parent_txn_uuid, kind, "
                 "trace_id, started_at) VALUES (?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT (txn_uuid) DO NOTHING",
@@ -584,7 +611,7 @@ class Store:
             ).fetchone()
         if stored != (org, actor, parent, kind.value, trace_id):
             raise ObservabilityError("the transaction key is already used by different work")
-        return txn_uuid
+        return txn_uuid, created == 1
 
     def commit(self, org: str, txn: str) -> None:
         """Commit `org`'s transaction. Committing it again is a no-op."""
@@ -625,12 +652,22 @@ class Store:
     ) -> Iterator[str]:
         """`with store.transaction(...) as txn:` commits on success, aborts on any exception,
         including KeyboardInterrupt, SystemExit and CancelledError (reason code
-        `exception.<type>`), and re-raises it, so a retry never resumes half-done work. A key
-        whose transaction is already closed is refused before the body runs. If the abort itself
-        fails (the body closed the transaction), the body's exception still propagates, with a
-        note."""
-        txn = self.begin(kind, org=org, actor=actor, key=key, trace_id=trace_id, parent=parent)
-        if self.txn_status(org, txn) is not TxnStatus.OPEN:
+        `exception.<type>`), and re-raises it, so a retry never resumes half-done work. The body
+        runs only in a transaction this call created: a key whose transaction is already closed
+        is refused, and one still open (left by a run that died without aborting, or begun by
+        another caller) is aborted as `stale.open` and refused, both before the body runs. If the
+        abort itself fails (the body closed the transaction), the body's exception still
+        propagates, with a note."""
+        txn, created = self._begin(
+            kind, org=org, actor=actor, key=key, trace_id=trace_id, parent=parent
+        )
+        if not created:
+            if self.txn_status(org, txn) is TxnStatus.OPEN:
+                with suppress(ObservabilityError):  # closed meanwhile: refused all the same
+                    self.abort(org, txn, "stale.open")
+                raise ObservabilityError(
+                    "the transaction was left open by an earlier run; it is now aborted"
+                )
             raise ObservabilityError("transaction is already closed")
         try:
             yield txn
