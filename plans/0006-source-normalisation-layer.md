@@ -95,3 +95,14 @@ its expected OCSF exactly. Every normalised event validates against `schemas/udm
   and `source_time` (UTC conversion) used by the Windows normalisers.
 - **Not started:** B part 2 (expected OCSF for each event vector), C (normalisers for the seven new
   sources and the `delta` changes), D (the `data-model` gate), reviews.
+- **Notes for step C:**
+  - The eslogger `rename` destination goes in `file`. OCSF `file_result` is not in the profile, so
+    the source is kept in `unmapped` and `raw_data`.
+  - The existing Rust normalisers require `ProcessGuid` (Sysmon 1) and `IpPort` (Windows Security
+    4624). The data-model v1 vectors omit both, so today those vectors do not normalise. Step C
+    decides which side is right: make the fields optional in Rust, or add them to the vectors.
+    Until then `sentinel-fingerprint`'s ingest tests use the reference-scenario records.
+  - `AuthenticationPackageName` is looked up exactly (case-sensitive), as
+    `mappings/windows-security.yaml` says, so `ntlm` maps to Other (99). Windows writes `NTLM`.
+    Making the lookup case-insensitive is a mapping change; decide it in step C with
+    contract-guardian.
