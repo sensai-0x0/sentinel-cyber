@@ -14,6 +14,8 @@ evadable and drifts. These rules keep it useful and safe.
   two independent keys, and an ML score is at most one of them. Critical-floor fingerprints are
   never touched by a model.
 - Out-of-distribution input routes **up** (to S2 or a human), never down.
+- S1 scoring runs in the inner loop. Training, distillation and promotion are the outer loop: they
+  propose a model, and only the golden-set gates put it in the inner loop (ADR 0010).
 
 ## Features
 - Rust is the **only** feature extractor. Python trains on features Rust exported, so training and

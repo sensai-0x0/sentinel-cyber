@@ -4,6 +4,7 @@ The intel side. The connector (`threat-intel/connector/`, package `sentinel-cti`
 analysed incident bundles from `sentinel.analysed` on RabbitMQ, **admits** them (format version,
 integrity, origin policy, high or critical only) and publishes STIX 2.1 to OpenCTI through
 `pycti`. The feedback job pulls indicators back into `incoming/` for the atomic fingerprint layer.
+That pull-back is the outer loop (ADR 0010): it proposes intel, and `config/feedback.yaml` is its admission config (job planned).
 
 ```
 threat-intel/
