@@ -98,9 +98,11 @@ if [[ "$scope" == all || "$scope" == data ]]; then
   run "dataset tools"    dataset
   # data-model/v1 (plan 0006): every vector matches its source contract, and every mapping path,
   # enum and caption exists in the pinned OCSF 1.10.0.
-  # Fingerprint rules (plan 0007 section 4.4): JSON, each valid against fingerprints/rule.schema.json.
+  # Fingerprint rules (plan 0007 section 4.4): JSON, each valid against fingerprints/rule.schema.json,
+  # checked against the pinned ATT&CK, ATLAS and OCSF releases, version-locked and covered.
   fingerprints() {
-    uv run --quiet ruff check scripts/fingerprints \
+    scripts/fetch-attack.sh >/dev/null && scripts/fetch-atlas.sh >/dev/null && scripts/fetch-ocsf.sh >/dev/null \
+      && uv run --quiet ruff check scripts/fingerprints \
       && uv run --quiet ruff format --check scripts/fingerprints \
       && uv run --quiet mypy --strict scripts/fingerprints/check_rules.py scripts/fingerprints/tests \
       && uv run --quiet pytest -q -p no:cacheprovider scripts/fingerprints/tests \
