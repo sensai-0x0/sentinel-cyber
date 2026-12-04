@@ -21,7 +21,9 @@ A dataset is passed along (to the pipeline, a replay, another team) only after t
    A string that is a JSON document is parsed and redacted field by field; one that starts like
    JSON but does not parse, or names a key twice in one object, is redacted whole (a record
    that names a key twice is rejected). Fail-closed cost: ordinary text such as
-   `Expected: 3` or `scenario 4 passed` is redacted too.
+   `Expected: 3` or `scenario 4 passed` is redacted too, and a hostile record can blank its own
+   evidence (`cmd.exe /c echo verdict > x`): a risk to detection fidelity for real exports (see
+   `reports/data/README.md`).
    Known limits, not detected: label text that is encoded inside a value (base64, e.g. a
    PowerShell `-enc` argument, or URL-encoded beyond `%2D`/`%5F`), reversed or otherwise
    transformed text, a weak or bare label key followed by neither `:` nor `=`

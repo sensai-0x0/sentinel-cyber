@@ -106,5 +106,19 @@ The "Redactions" table names what was removed or replaced, and where:
 
 Label text that is encoded (base64, URL encoding other than `%2D`/`%5F`), reversed, written with
 look-alike letters, or a weak or bare label key (`malicious`, `label`) followed by neither `:`
-nor `=` is not detected. The tool's
-module docstring lists these limits.
+nor `=` is not detected. The tool's module docstring lists these limits.
+
+## Risk: a record can blank its own evidence
+
+Redaction fails closed and replaces a whole string, so any record can make the tool remove its own
+fields. A command line such as `cmd.exe /c echo verdict > out.txt`, or a log line that contains
+`is malicious` or `scenario-1`, is replaced by `[redacted]`. For a synthetic dataset this costs
+little: the labels it hides are the tool's purpose. For a real export it is a risk to detection
+fidelity: an attacker who knows the tool can hide a command line, a script or a message from
+every detection that reads the clean copy.
+
+- Count the redactions in a real export's report by field and look at where they fall. A redacted
+  command line, script block or process name is a finding to investigate, not noise.
+- Do not replay or score a clean copy of a real export as if it were complete. Keep the original
+  under its normal access controls for investigation; the clean copy is only for sharing.
+

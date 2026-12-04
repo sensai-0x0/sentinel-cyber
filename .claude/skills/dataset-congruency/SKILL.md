@@ -104,5 +104,9 @@ source has a contract. Anything else goes back to step 2.
   values. Never commit a report about a real export.
 - Per source type: records, findings resolved and how (producer fixed / contract extended / new
   source added), and anything left open with its owner.
-- Label redactions found in the original, and where the label came from.
+- Label redactions found in the original, and where the label came from. For a real export, say
+  which redactions fall on detection fields (command lines, scripts, process names): a hostile
+  record can blank its own evidence (e.g. `cmd.exe /c echo verdict > x`), so those redactions are
+  a detection-fidelity risk to raise, not label material to drop silently. See
+  `reports/data/README.md`, "Risk: a record can blank its own evidence".
 - What was not checked because its tooling is not built (step 3's expected OCSF and Rust tests).
