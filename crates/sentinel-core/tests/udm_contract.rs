@@ -754,7 +754,7 @@ fn every_committed_observable_derives_its_entity_type() {
             }
         }
     }
-    assert!(!events.is_empty());
+    assert_ne!(events.len(), 0, "no committed events found");
     for (origin, ev) in events {
         for o in ev["observables"].as_array().into_iter().flatten() {
             let name = o["name"].as_str().unwrap();
