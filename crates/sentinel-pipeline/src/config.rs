@@ -110,19 +110,29 @@ impl Default for ReadinessConfig {
     }
 }
 
+/// The longest duration any setting may hold: one day. Every deadline is `Instant::now() + d`,
+/// and a bounded `d` cannot overflow it.
+pub const MAX_DURATION_MS: u64 = 86_400_000;
+
 /// A configuration the pipeline refuses to run with.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ConfigError {
     #[error("{field} must be greater than zero")]
     Zero { field: &'static str },
+    #[error("{field} must be at most {max_ms} ms")]
+    TooLong { field: &'static str, max_ms: u64 },
+    #[error("retry.cap_ms must be at least retry.base_ms")]
+    CapBelowBase,
 }
 
 impl PipelineConfig {
-    /// Refuse values that would stall the pipeline: a zero timeout never lets a publish or a
-    /// commit succeed, and a zero epoch size never closes.
+    /// Refuse values that would stall the pipeline or overflow a deadline: a zero timeout never
+    /// lets a publish or a commit succeed, a zero epoch size never closes, a zero backoff base
+    /// retries in a hot loop, and a duration over [`MAX_DURATION_MS`] could overflow
+    /// `Instant + Duration`.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        let checks = [
+        let non_zero = [
             ("commit.max_records", self.commit.max_records),
             ("commit.publish_timeout_ms", self.commit.publish_timeout_ms),
             (
@@ -130,11 +140,38 @@ impl PipelineConfig {
                 self.commit.source_commit_timeout_ms,
             ),
             ("shutdown.deadline_ms", self.shutdown.deadline_ms),
+            ("retry.base_ms", self.retry.base_ms),
         ];
-        match checks.iter().find(|(_, v)| *v == 0) {
-            Some((field, _)) => Err(ConfigError::Zero { field }),
-            None => Ok(()),
+        if let Some((field, _)) = non_zero.iter().find(|(_, v)| *v == 0) {
+            return Err(ConfigError::Zero { field });
         }
+        let durations = [
+            ("batch.max_wait_ms", self.batch.max_wait_ms),
+            ("commit.interval_ms", self.commit.interval_ms),
+            ("commit.publish_timeout_ms", self.commit.publish_timeout_ms),
+            (
+                "commit.source_commit_timeout_ms",
+                self.commit.source_commit_timeout_ms,
+            ),
+            ("retry.base_ms", self.retry.base_ms),
+            ("retry.cap_ms", self.retry.cap_ms),
+            ("shutdown.deadline_ms", self.shutdown.deadline_ms),
+            ("readiness.max_blocked_ms", self.readiness.max_blocked_ms),
+            (
+                "readiness.max_publish_failing_ms",
+                self.readiness.max_publish_failing_ms,
+            ),
+        ];
+        if let Some((field, _)) = durations.iter().find(|(_, v)| *v > MAX_DURATION_MS) {
+            return Err(ConfigError::TooLong {
+                field,
+                max_ms: MAX_DURATION_MS,
+            });
+        }
+        if self.retry.cap_ms < self.retry.base_ms {
+            return Err(ConfigError::CapBelowBase);
+        }
+        Ok(())
     }
 
     /// The worker count: `workers`, or available parallelism − 2, at least 1.
@@ -187,6 +224,74 @@ mod tests {
             Err(ConfigError::Zero {
                 field: "commit.publish_timeout_ms"
             })
+        );
+    }
+
+    /// L2: a zero backoff base never grows, and a huge duration overflows `Instant + Duration`.
+    #[test]
+    fn refuses_zero_backoff_and_durations_that_could_overflow() {
+        let parse = |json: &str| {
+            serde_json::from_str::<PipelineConfig>(json)
+                .unwrap()
+                .validate()
+        };
+        assert_eq!(
+            parse(r#"{"retry": {"base_ms": 0}}"#),
+            Err(ConfigError::Zero {
+                field: "retry.base_ms"
+            })
+        );
+        assert_eq!(
+            parse(r#"{"retry": {"base_ms": 500, "cap_ms": 100}}"#),
+            Err(ConfigError::CapBelowBase)
+        );
+        for (json, field) in [
+            (
+                r#"{"retry": {"cap_ms": 18446744073709551615}}"#,
+                "retry.cap_ms",
+            ),
+            (
+                r#"{"commit": {"interval_ms": 18446744073709551615}}"#,
+                "commit.interval_ms",
+            ),
+            (
+                r#"{"batch": {"max_wait_ms": 18446744073709551615}}"#,
+                "batch.max_wait_ms",
+            ),
+            (
+                r#"{"shutdown": {"deadline_ms": 18446744073709551615}}"#,
+                "shutdown.deadline_ms",
+            ),
+            (
+                r#"{"commit": {"publish_timeout_ms": 86400001}}"#,
+                "commit.publish_timeout_ms",
+            ),
+            (
+                r#"{"commit": {"source_commit_timeout_ms": 86400001}}"#,
+                "commit.source_commit_timeout_ms",
+            ),
+            (
+                r#"{"readiness": {"max_blocked_ms": 86400001}}"#,
+                "readiness.max_blocked_ms",
+            ),
+            (
+                r#"{"readiness": {"max_publish_failing_ms": 86400001}}"#,
+                "readiness.max_publish_failing_ms",
+            ),
+        ] {
+            assert_eq!(
+                parse(json),
+                Err(ConfigError::TooLong {
+                    field,
+                    max_ms: MAX_DURATION_MS
+                }),
+                "{json}"
+            );
+        }
+        // The bound itself is accepted.
+        assert_eq!(
+            parse(r#"{"retry": {"base_ms": 86400000, "cap_ms": 86400000}}"#),
+            Ok(())
         );
     }
 }

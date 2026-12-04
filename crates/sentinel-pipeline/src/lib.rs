@@ -17,6 +17,13 @@
 //! Event content is hostile. No type here prints a body or a header value in `Debug`, and no
 //! reason, log field or metric label carries one.
 
+// Every record runs under `catch_unwind` (plan 0007 §5.2): with `panic = "abort"` one bad record
+// would kill the process, and its redelivery would stall the stream.
+#[cfg(panic = "abort")]
+compile_error!(
+    "sentinel-pipeline needs panic = \"unwind\": it catches a panic per record and dead-letters it"
+);
+
 mod backoff;
 mod batcher;
 mod classify;
@@ -36,7 +43,8 @@ pub use backoff::{Backoff, BackoffConfig};
 pub use batcher::Batcher;
 pub use classify::{Admission, ClassifyPolicy, HeaderPolicy, classify};
 pub use config::{
-    BatchConfig, CommitConfig, ConfigError, PipelineConfig, ReadinessConfig, ShutdownConfig,
+    BatchConfig, CommitConfig, ConfigError, MAX_DURATION_MS, PipelineConfig, ReadinessConfig,
+    ShutdownConfig,
 };
 pub use dead_letter::{DeadLetter, DeadLetterKind, DeadLetterReason, Stage};
 pub use health::{Health, NotReady};
