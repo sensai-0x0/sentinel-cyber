@@ -33,6 +33,17 @@ Template:
 
 ---
 
+### 0017 · 2026-12-04 10:42Z · Release housekeeping: develop meets main, the README catches up
+`claude/inspiring-mccarthy-yy5xwp` @ `307699a` → [hourly record](progress/2026-12-04.md#s-0017-release-housekeeping-develop-meets-main-the-readme-catches-up)
+
+> The README listed ADRs up to 0008 while 0013 was being argued over. A status table is a
+> photograph, and this one had started to look like a family portrait from before the twins.
+
+**Intent.** Open the release PR, sync `develop` with `main`, mark ADR 0013 Accepted now that its
+branch has merged, and bring the README's areas and honest status up to date with develop.
+
+---
+
 ### 0016 · 2026-12-04 10:08Z · Four merges and a map of the ML country
 `develop` @ `1ddfd47` → [hourly record](progress/2026-12-04.md#s-0016-four-merges-and-a-map-of-the-ml-country)
 
