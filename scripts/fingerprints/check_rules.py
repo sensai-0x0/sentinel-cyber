@@ -1,8 +1,11 @@
 """The `fingerprints` gate (plan 0007 section 4.4): the rule library is valid, pinned and covered.
 
 Usage:
-  uv run python scripts/fingerprints/check_rules.py [--root DIR]
-  uv run python scripts/fingerprints/check_rules.py --write-lock [--root DIR]
+  uv run python scripts/fingerprints/check_rules.py [--root DIR] [--base REF]
+  uv run python scripts/fingerprints/check_rules.py --write-lock [--root DIR] [--base REF]
+
+`--base` (default `origin/develop`) names the ref whose merge-base with HEAD holds the baseline
+lock. Rules are parsed strictly: a duplicate key or a non-integer number is an error.
 
 Rules are JSON (plan 0007 section 4.4), one per file at `fingerprints/rules/<layer>/<id>.json`.
 This gate checks, per rule file, that:
@@ -24,8 +27,18 @@ Then, across the library, what the schema cannot express:
   an attribute of the class (or is `unmapped.<path>`); each operator fits the attribute's type.
   An atomic field resolves in at least one class; a sequence key resolves in every step's class.
 - **Version discipline.** `fingerprints/fingerprints.lock` lists `id version sha256` of each rule's
-  canonical JSON. A rule whose hash changed with the same version fails. `--write-lock` rewrites
-  the lock, and refuses while any rule changed without a version bump.
+  canonical JSON, and `id retired` for each removed rule. The history is checked against the lock
+  at merge-base(HEAD, `--base`), read with `git show`, so the change under review cannot edit its
+  own baseline. Against it, the gate fails when:
+  - a rule's hash changed without a version increase;
+  - a version changed while the logic did not;
+  - a version went down;
+  - an id disappeared without a tombstone;
+  - a tombstone was removed;
+  - a retired id comes back.
+  If the merge-base has no lock (no library on develop yet), the gate says so and checks against
+  the work tree's lock alone. `--write-lock` applies the same rules, tombstones removed ids, and
+  refuses rather than writing a lock the gate would reject.
 - **Coverage.** `fingerprints/coverage.json` links every rule to true-positive and true-negative
   events in scenarios under `siem/incoming/synthetic/scenarios/`. Every rule has at least one
   true positive; a rule without a true negative must say why in `gap`, and the gate prints it.
@@ -44,6 +57,7 @@ import hashlib
 import importlib.util
 import json
 import re
+import subprocess
 import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -67,8 +81,10 @@ SHA256 = re.compile(r"^[0-9a-f]{64}$")
 EVENT_ID = re.compile(r"^evt--[0-9a-f-]{36}$")
 SCENARIO_NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 LOCK_HEADER = (
-    "# Fingerprint version lock (plan 0007 section 4.4): id version sha256 of the canonical JSON\n"
-    "# (keys sorted, no insignificant whitespace, UTF-8). Written by\n"
+    "# Fingerprint version lock (plan 0007 section 4.4): `id version sha256` of each\n"
+    "# rule's canonical JSON (keys sorted, no insignificant whitespace, UTF-8), and\n"
+    "# `id retired` for each removed rule. Checked against the lock at the merge-base\n"
+    "# with origin/develop. Written by\n"
     "# `uv run python scripts/fingerprints/check_rules.py --write-lock`; never edit by hand.\n"
 )
 
@@ -328,38 +344,60 @@ def digest(rule: Rule) -> str:
     return hashlib.sha256(canonical(rule)).hexdigest()
 
 
-def read_lock(path: Path) -> tuple[dict[str, tuple[int, str]], list[str]]:
-    """The lock's entries by id, and the problems in its syntax."""
+@dataclass(frozen=True)
+class Lock:
+    """A parsed lock: `id version sha256` entries and `id retired` tombstones."""
+
+    entries: Mapping[str, tuple[int, str]]
+    retired: frozenset[str]
+
+
+@dataclass(frozen=True)
+class Baseline:
+    """The lock at the merge-base with the base ref, read from git; lock None = no library there."""
+
+    ref: str
+    commit: str  # abbreviated merge-base commit
+    lock: Lock | None
+
+
+def parse_lock(text: str) -> tuple[Lock, list[str]]:
+    """A lock and the problems in its syntax. Ids are checked against RULE_ID, so safe to print."""
     entries: dict[str, tuple[int, str]] = {}
+    retired: set[str] = set()
     problems: list[str] = []
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+    for number, line in enumerate(text.splitlines(), start=1):
         if not line.strip() or line.startswith("#"):
             continue
         parts = line.split()
-        if (
-            len(parts) != 3  # noqa: PLR2004 - id version sha256
-            or not RULE_ID.match(parts[0])
-            or not parts[1].isdigit()
-            or int(parts[1]) < 1
-            or not SHA256.match(parts[2])
-        ):
-            problems.append(f"{LOCK_NAME}:{number}: expected `id version sha256`")
-        elif parts[0] in entries:
+        entry = (
+            len(parts) == 3  # noqa: PLR2004 - id version sha256
+            and parts[1].isdigit()
+            and int(parts[1]) >= 1
+            and SHA256.match(parts[2]) is not None
+        )
+        tombstone = len(parts) == 2 and parts[1] == "retired"  # noqa: PLR2004 - id retired
+        if not RULE_ID.match(parts[0]) or not (entry or tombstone):
+            problems.append(f"{LOCK_NAME}:{number}: expected `id version sha256` or `id retired`")
+        elif parts[0] in entries or parts[0] in retired:
             problems.append(f"{LOCK_NAME}:{number}: duplicate id")
-        else:
+        elif entry:
             entries[parts[0]] = (int(parts[1]), parts[2])
-    return entries, problems
+        else:
+            retired.add(parts[0])
+    return Lock(entries, frozenset(retired)), problems
 
 
-def render_lock(rules: Mapping[str, Rule]) -> str:
-    lines = [f"{i} {rules[i]['version']} {digest(rules[i])}\n" for i in sorted(rules)]
-    return LOCK_HEADER + "".join(lines)
+def render_lock(rules: Mapping[str, Rule], retired: frozenset[str] = frozenset()) -> str:
+    lines = {i: f"{i} {rules[i]['version']} {digest(rules[i])}\n" for i in rules}
+    lines |= {i: f"{i} retired\n" for i in retired}
+    return LOCK_HEADER + "".join(lines[i] for i in sorted(lines))
 
 
 def version_problems(
     rules: Mapping[str, Rule], where: Mapping[str, str], locked: Mapping[str, tuple[int, str]]
 ) -> list[str]:
-    """Rules whose logic changed against the lock without a version bump."""
+    """Rules whose hash changed without a version increase, or whose version moved alone."""
     problems: list[str] = []
     for rule_id, rule in sorted(rules.items()):
         if rule_id not in locked:
@@ -367,32 +405,104 @@ def version_problems(
         version, sha = locked[rule_id]
         if digest(rule) == sha:
             continue
-        if rule["version"] == version:
-            problems.append(f"{where[rule_id]}: changed without a version bump")
-        elif rule["version"] < version:
+        if rule["version"] < version:
             problems.append(f"{where[rule_id]}: version went down")
+        elif rule["version"] == version:
+            problems.append(f"{where[rule_id]}: changed without a version bump")
+        elif digest({**rule, "version": version}) == sha:
+            problems.append(f"{where[rule_id]}: version bumped without a logic change")
     return problems
 
 
-def check_lock(library: Path, rules: Mapping[str, Rule], where: Mapping[str, str]) -> list[str]:
+def history_problems(
+    rules: Mapping[str, Rule], where: Mapping[str, str], lock: Lock, against: Lock
+) -> list[str]:
+    """What the lock `against` (the baseline, or failing that the lock itself) allows next."""
+    problems = version_problems(rules, where, against.entries)
+    for rule_id in sorted(set(against.entries) - set(rules) - lock.retired):
+        problems.append(f"{rule_id}: removed without a tombstone in {LOCK_NAME}")
+    for rule_id in sorted(against.retired):
+        if rule_id in rules:
+            problems.append(f"{where[rule_id]}: retired id comes back")
+        if rule_id not in lock.retired:
+            problems.append(f"{rule_id}: tombstone removed from {LOCK_NAME}")
+    return problems
+
+
+def check_lock(
+    library: Path, rules: Mapping[str, Rule], where: Mapping[str, str], baseline: Baseline | None
+) -> tuple[list[str], str]:
+    """Lock problems, and a note naming the baseline the history was checked against."""
     path = library / LOCK_NAME
     if not path.is_file():
-        return (
-            [f"fingerprints/{LOCK_NAME}: missing; run check_rules.py --write-lock"] if rules else []
-        )
-    locked, problems = read_lock(path)
-    problems += version_problems(rules, where, locked)
+        return [f"fingerprints/{LOCK_NAME}: missing; run check_rules.py --write-lock"], ""
+    lock, problems = parse_lock(path.read_text(encoding="utf-8"))
     if problems:
-        return problems
-    stale = sorted(set(locked) ^ set(rules)) or [
-        i for i in sorted(rules) if locked[i] != (rules[i]["version"], digest(rules[i]))
-    ]
-    if stale:
-        problems.append(
-            f"fingerprints/{LOCK_NAME}: out of date for {len(stale)} rule(s); "
-            "run check_rules.py --write-lock"
+        return problems, ""
+    problems += [f"{where[i]}: retired id comes back" for i in sorted(lock.retired & set(rules))]
+    if baseline is not None and baseline.lock is not None:
+        note = f"lock baseline {baseline.ref} at {baseline.commit}"
+        problems += history_problems(rules, where, lock, baseline.lock)
+    else:
+        note = (
+            f"no lock baseline: {baseline.ref} has no {LOCK_NAME} at the merge-base "
+            f"{baseline.commit}; history checked against the work tree's lock only"
+            if baseline is not None
+            else "no lock baseline given; history checked against the work tree's lock only"
         )
-    return problems
+        problems += history_problems(rules, where, lock, lock)
+    if not problems and lock.entries != {i: (r["version"], digest(r)) for i, r in rules.items()}:
+        problems.append(f"fingerprints/{LOCK_NAME}: out of date; run check_rules.py --write-lock")
+    return problems, note
+
+
+# The base ref is passed to git as an argument; it may not look like an option.
+BASE_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/@^~{}-]*$")
+GIT_TIMEOUT_SECS = 30
+
+
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603 - fixed argv; the ref is checked against BASE_REF
+        ["git", "-C", str(root), *args],  # noqa: S607 - git from PATH, as verify.sh uses it
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=GIT_TIMEOUT_SECS,
+    )
+
+
+class _GitError(Exception):
+    """A git command exited non-zero."""
+
+
+def _git_out(root: Path, *args: str) -> str:
+    run = _git(root, *args)
+    if run.returncode != 0:
+        raise _GitError
+    return run.stdout
+
+
+def load_baseline(root: Path, ref: str) -> tuple[Baseline | None, list[str]]:
+    """The lock at merge-base(HEAD, ref), from git objects: never a file the change can edit."""
+    if not BASE_REF.match(ref) or ".." in ref:
+        return None, ["--base: not a plain git ref"]
+    try:
+        commit = _git_out(root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").strip()
+        merge_base = _git_out(root, "merge-base", "HEAD", commit).strip()
+        short = _git_out(root, "rev-parse", "--short", merge_base).strip()
+        blob = f"{merge_base}:fingerprints/{LOCK_NAME}"
+        if _git(root, "cat-file", "-e", blob).returncode != 0:
+            return Baseline(ref, short, None), []
+        text = _git_out(root, "show", blob)
+    except (_GitError, OSError, subprocess.TimeoutExpired):
+        return None, [
+            f"--base {ref}: no lock baseline could be read at its merge-base with HEAD; "
+            "fetch the ref (git fetch origin develop) or pass --base"
+        ]
+    lock, problems = parse_lock(text)
+    if problems:
+        return None, [f"{LOCK_NAME} at the merge-base with {ref}: {p}" for p in problems]
+    return Baseline(ref, short, lock), []
 
 
 # --- coverage -----------------------------------------------------------------------------------
@@ -555,7 +665,9 @@ def load_library(library: Path) -> Result:
     return result
 
 
-def check(library: Path, *, catalogues: Catalogues, scenarios: Path) -> tuple[list[str], str]:
+def check(
+    library: Path, *, catalogues: Catalogues, scenarios: Path, baseline: Baseline | None
+) -> tuple[list[str], str]:
     """The problems in a fingerprint library, and a one-line note on what was checked."""
     result = load_library(library)
     rules, where = result.rules, result.where
@@ -566,26 +678,45 @@ def check(library: Path, *, catalogues: Catalogues, scenarios: Path) -> tuple[li
     for rule_id, rule in sorted(rules.items()):
         problems += check_attack(rule, where[rule_id], catalogues)
     problems += check_ocsf(rules, where, catalogues)
-    problems += check_lock(library, rules, where)
+    found, lock_note = check_lock(library, rules, where, baseline)
+    problems += found
     found, gaps = check_coverage(library, scenarios, rules, where)
     problems += found
     problems += _scenario_names_in_rules(result.paths, scenarios, where)
-    note = result.note
+    note = "; ".join(n for n in (result.note, lock_note) if n)
     if gaps:
         note += f"; {len(gaps)} without a true negative yet (coverage gap): {', '.join(gaps)}"
     return problems, note
 
 
-def write_lock(library: Path) -> list[str]:
-    """Rewrite the lock; refuse on invalid rules or a logic change without a version bump."""
+def write_lock(library: Path, *, baseline: Baseline | None) -> list[str]:
+    """Rewrite the lock, tombstoning removed rules.
+
+    Refuses on an invalid rule, a malformed lock, a retired id that comes back, or a version
+    change that the baseline lock (else the current lock) does not allow.
+    """
     result = load_library(library)
     if result.problems:
         return result.problems
+    rules, where = result.rules, result.where
     path = library / LOCK_NAME
-    locked, problems = read_lock(path) if path.is_file() else ({}, [])
-    problems += version_problems(result.rules, result.where, locked)
+    current, problems = (
+        parse_lock(path.read_text(encoding="utf-8"))
+        if path.is_file()
+        else (Lock({}, frozenset()), [])
+    )
+    if problems:
+        return problems
+    against = baseline.lock if baseline is not None and baseline.lock is not None else current
+    retired = (
+        current.retired
+        | against.retired
+        | (set(current.entries) | set(against.entries)) - set(rules)
+    )
+    problems = [f"{where[i]}: retired id comes back" for i in sorted(retired & set(rules))]
+    problems += version_problems(rules, where, against.entries)
     if not problems:
-        path.write_text(render_lock(result.rules), encoding="utf-8")
+        path.write_text(render_lock(rules, frozenset(retired)), encoding="utf-8")
     return problems
 
 
@@ -721,18 +852,31 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Check the fingerprint library.")
     parser.add_argument("--root", type=Path, default=ROOT, help="repository root")
     parser.add_argument("--write-lock", action="store_true", help="rewrite fingerprints.lock")
+    parser.add_argument(
+        "--base",
+        default="origin/develop",
+        help="ref whose merge-base with HEAD holds the baseline lock (default: origin/develop)",
+    )
     args = parser.parse_args(argv)
     library = args.root / "fingerprints"
-    if args.write_lock:
-        problems = write_lock(library)
+    baseline, problems = load_baseline(args.root, args.base)
+    note = ""
+    if baseline is None:
+        pass
+    elif args.write_lock:
+        problems = write_lock(library, baseline=baseline)
         note = f"wrote fingerprints/{LOCK_NAME}"
     elif not (loaded := load_library(library)).rules:
+        # No rules: still refuse a library deleted without tombstones.
         problems, note = loaded.problems, loaded.note
+        if baseline.lock is not None and (baseline.lock.entries or baseline.lock.retired):
+            problems += check_lock(library, {}, {}, baseline)[0]
     else:
         catalogues, problems = load_catalogues(args.root)
-        note = ""
         if catalogues is not None:
-            problems, note = check(library, catalogues=catalogues, scenarios=args.root / SCENARIOS)
+            problems, note = check(
+                library, catalogues=catalogues, scenarios=args.root / SCENARIOS, baseline=baseline
+            )
     for problem in problems:
         sys.stderr.write(problem + "\n")
     if problems:

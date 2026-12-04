@@ -121,16 +121,31 @@ too.
 
 ## Version lock
 
-`fingerprints.lock` has one line per rule: `id version sha256`. The hash is over the rule's
-canonical JSON: keys sorted, no insignificant whitespace, UTF-8 without ASCII escaping. The gate
-fails if a rule's hash changed and its version did not. After a logic change and a version bump,
-rewrite the lock:
+`fingerprints.lock` has one line per rule, `id version sha256`, and one line per removed rule,
+`id retired` (a tombstone). The hash is over the rule's canonical JSON: keys sorted, no
+insignificant whitespace, UTF-8 without ASCII escaping.
+
+The gate reads the **baseline** lock from git, at the merge-base of HEAD with `origin/develop`
+(`--base` changes the ref). The change under review cannot edit its baseline. Against it, the
+gate fails when:
+- a rule's hash changed and its version did not go up;
+- the version changed and the logic did not;
+- a version went down;
+- an id disappeared without a tombstone;
+- a tombstone was removed;
+- a retired id comes back. An id is never reused, whatever its version.
+
+A branch needs one version bump per rule, however many edits it makes. While develop has no
+library, there is no baseline: the gate says so, and checks against the work tree's lock alone.
+
+After a logic change and a version bump, or after removing a rule, rewrite the lock:
 
 ```bash
 uv run python scripts/fingerprints/check_rules.py --write-lock
 ```
 
-It refuses while any rule changed without a version bump, and never edits rules.
+It applies the same rules, writes tombstones for removed ids, refuses rather than writing a lock
+the gate would reject, and never edits rules.
 
 ## Coverage
 

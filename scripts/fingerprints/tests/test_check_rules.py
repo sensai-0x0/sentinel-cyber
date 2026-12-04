@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import copy
 import json
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -153,7 +155,9 @@ def _library(
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(body if isinstance(body, str) else json.dumps(body), encoding="utf-8")
     if lock and schema:
-        cr.write_lock(lib)  # refused for invalid fixtures; those tests assert on their own problems
+        cr.write_lock(
+            lib, baseline=None
+        )  # refused for invalid fixtures; those tests assert on their own problems
     ids = [b["id"] for b in rules.values() if isinstance(b, dict) and "id" in b]
     cov = _coverage(ids) if coverage is None else coverage
     (lib / "coverage.json").write_text(json.dumps(cov), encoding="utf-8")
@@ -165,7 +169,7 @@ def _library(
 
 
 def _check(lib: Path) -> tuple[list[str], str]:
-    return cr.check(lib, catalogues=FAKE, scenarios=lib.parent / "scenarios")
+    return cr.check(lib, catalogues=FAKE, scenarios=lib.parent / "scenarios", baseline=None)
 
 
 def _problems_for(tmp_path: Path, rel: str, rule: dict[str, Any]) -> list[str]:
@@ -321,7 +325,7 @@ def _rule_text(tmp_path: Path, text: str) -> list[str]:
     lib = _library(tmp_path)
     path = lib / "rules" / "behavioural" / "fp-cred-a.json"
     path.write_text(text, encoding="utf-8")
-    cr.write_lock(lib)
+    cr.write_lock(lib, baseline=None)
     return _check(lib)[0]
 
 
@@ -565,7 +569,7 @@ def test_logic_change_without_version_bump_fails_and_lock_refuses(tmp_path: Path
     _edit(lib, "behavioural/fp-cred-a.json", confidence=99)
     problems, _ = _check(lib)
     assert any("fp-cred-a.json: changed without a version bump" in p for p in problems)
-    assert any("changed without a version bump" in p for p in cr.write_lock(lib))
+    assert any("changed without a version bump" in p for p in cr.write_lock(lib, baseline=None))
 
 
 def test_formatting_change_keeps_the_lock(tmp_path: Path) -> None:
@@ -578,15 +582,15 @@ def test_version_bump_needs_a_lock_update(tmp_path: Path) -> None:
     lib = _library(tmp_path)
     _edit(lib, "behavioural/fp-cred-a.json", confidence=99, version=2)
     assert any("out of date" in p for p in _check(lib)[0])
-    assert cr.write_lock(lib) == []
+    assert cr.write_lock(lib, baseline=None) == []
     assert _check(lib)[0] == []
     assert "fp-cred-a 2 " in (lib / "fingerprints.lock").read_text(encoding="utf-8")
 
 
 def test_version_going_down_fails(tmp_path: Path) -> None:
     lib = _library(tmp_path)
-    _edit(lib, "behavioural/fp-cred-a.json", version=2)
-    assert cr.write_lock(lib) == []
+    _edit(lib, "behavioural/fp-cred-a.json", confidence=99, version=2)
+    assert cr.write_lock(lib, baseline=None) == []
     _edit(lib, "behavioural/fp-cred-a.json", version=1)
     assert any("version went down" in p for p in _check(lib)[0])
 
@@ -602,12 +606,237 @@ def test_malformed_lock_lines_fail(tmp_path: Path, line: str) -> None:
     assert any("expected `id version sha256`" in p for p in _check(lib)[0])
 
 
-def test_lock_listing_a_removed_rule_is_stale(tmp_path: Path) -> None:
-    lib = _library(tmp_path)
+def _drop_atomic(lib: Path) -> None:
     (lib / "rules" / "atomic" / "fp-atomic.json").unlink()
     cov = _coverage(["fp-cred-a", "fp-step-a", "fp-step-b", "fp-seq"])
     (lib / "coverage.json").write_text(json.dumps(cov), encoding="utf-8")
-    assert any("out of date" in p for p in _check(lib)[0])
+
+
+def test_removing_a_rule_needs_a_tombstone(tmp_path: Path) -> None:
+    lib = _library(tmp_path)
+    _drop_atomic(lib)
+    assert any("fp-atomic: removed without a tombstone" in p for p in _check(lib)[0])
+
+
+def test_write_lock_tombstones_a_removed_rule(tmp_path: Path) -> None:
+    lib = _library(tmp_path)
+    _drop_atomic(lib)
+    assert cr.write_lock(lib, baseline=None) == []
+    assert "fp-atomic retired\n" in (lib / "fingerprints.lock").read_text(encoding="utf-8")
+    assert _check(lib)[0] == []
+
+
+def test_retired_id_cannot_come_back(tmp_path: Path) -> None:
+    lib = _library(tmp_path)
+    _drop_atomic(lib)
+    cr.write_lock(lib, baseline=None)
+    atomic = _rules()["atomic/fp-atomic.json"]
+    (lib / "rules" / "atomic" / "fp-atomic.json").write_text(json.dumps(atomic), encoding="utf-8")
+    cov = _coverage(["fp-cred-a", "fp-step-a", "fp-step-b", "fp-seq", "fp-atomic"])
+    (lib / "coverage.json").write_text(json.dumps(cov), encoding="utf-8")
+    assert any("fp-atomic.json: retired id comes back" in p for p in _check(lib)[0])
+    assert any("retired id comes back" in p for p in cr.write_lock(lib, baseline=None))
+
+
+def test_version_bump_without_a_logic_change_fails(tmp_path: Path) -> None:
+    lib = _library(tmp_path)
+    _edit(lib, "behavioural/fp-cred-a.json", version=2)
+    assert any("version bumped without a logic change" in p for p in _check(lib)[0])
+    assert any(
+        "version bumped without a logic change" in p for p in cr.write_lock(lib, baseline=None)
+    )
+
+
+@pytest.mark.parametrize("line", ["fp-a retired extra", "fp-a retire", "fp-a 1 retired"])
+def test_malformed_tombstones_fail(tmp_path: Path, line: str) -> None:
+    lib = _library(tmp_path)
+    with (lib / "fingerprints.lock").open("a", encoding="utf-8") as lock:
+        lock.write(line + "\n")
+    assert any("expected `id version sha256`" in p for p in _check(lib)[0])
+
+
+def test_an_id_both_locked_and_retired_fails(tmp_path: Path) -> None:
+    lib = _library(tmp_path)
+    with (lib / "fingerprints.lock").open("a", encoding="utf-8") as lock:
+        lock.write("fp-cred-a retired\n")
+    assert any("duplicate id" in p for p in _check(lib)[0])
+
+
+# --- the lock baseline from git (H1) ------------------------------------------------------------
+GIT_ID = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+
+
+def _git(repo: Path, *args: str) -> str:
+    run = subprocess.run(  # noqa: S603 - fixed argv, test repository
+        ["git", "-C", str(repo), *GIT_ID, *args],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return run.stdout.strip()
+
+
+def _repo(tmp_path: Path) -> Path:
+    """A repository whose `develop` holds a valid library; the work tree is on `feature`."""
+    _library(tmp_path)
+    _git(tmp_path, "init", "-q", "-b", "develop")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-q", "-m", "library")
+    _git(tmp_path, "checkout", "-q", "-b", "feature")
+    return tmp_path / "fingerprints"
+
+
+def _baseline(lib: Path, ref: str = "develop") -> cr.Baseline:
+    baseline, problems = cr.load_baseline(lib.parent, ref)
+    assert problems == []
+    assert baseline is not None
+    return baseline
+
+
+def _check_against(lib: Path, ref: str = "develop") -> tuple[list[str], str]:
+    return cr.check(
+        lib, catalogues=FAKE, scenarios=lib.parent / "scenarios", baseline=_baseline(lib, ref)
+    )
+
+
+def _set_lock_line(lib: Path, rule_id: str, line: str | None) -> None:
+    path = lib / "fingerprints.lock"
+    kept = [x for x in path.read_text(encoding="utf-8").splitlines() if x.split(" ")[0] != rule_id]
+    path.write_text("\n".join(kept + ([line] if line else [])) + "\n", encoding="utf-8")
+
+
+def _rule(lib: Path, rel: str) -> dict[str, Any]:
+    loaded: dict[str, Any] = json.loads((lib / "rules" / rel).read_text(encoding="utf-8"))
+    return loaded
+
+
+def test_attack_a_pasted_sha_fails_against_the_baseline(tmp_path: Path) -> None:
+    lib = _repo(tmp_path)
+    _edit(lib, "behavioural/fp-cred-a.json", confidence=99)
+    pasted = cr.digest(_rule(lib, "behavioural/fp-cred-a.json"))
+    _set_lock_line(lib, "fp-cred-a", f"fp-cred-a 1 {pasted}")
+    assert _check(lib)[0] == [], "laundered against the working-tree lock alone"
+    problems, _ = _check_against(lib)
+    assert any("fp-cred-a.json: changed without a version bump" in p for p in problems), problems
+
+
+def test_attack_b_dropping_the_line_then_write_lock_is_refused(tmp_path: Path) -> None:
+    lib = _repo(tmp_path)
+    _edit(lib, "behavioural/fp-cred-a.json", confidence=99)
+    _set_lock_line(lib, "fp-cred-a", None)
+    before = (lib / "fingerprints.lock").read_text(encoding="utf-8")
+    problems = cr.write_lock(lib, baseline=_baseline(lib))
+    assert any("changed without a version bump" in p for p in problems), problems
+    assert (lib / "fingerprints.lock").read_text(encoding="utf-8") == before
+
+
+def test_attack_c_delete_then_readd_at_v1_fails(tmp_path: Path) -> None:
+    lib = _repo(tmp_path)
+    path = lib / "rules" / "behavioural" / "fp-cred-a.json"
+    path.unlink()
+    _set_lock_line(lib, "fp-cred-a", None)
+    path.write_text(json.dumps(_behavioural("fp-cred-a", confidence=5)), encoding="utf-8")
+    assert any(
+        "changed without a version bump" in p for p in cr.write_lock(lib, baseline=_baseline(lib))
+    )
+    assert any("changed without a version bump" in p for p in _check_against(lib)[0])
+
+
+def test_attack_c_readding_an_id_retired_on_develop_fails(tmp_path: Path) -> None:
+    lib = _repo(tmp_path)
+    _git(tmp_path, "checkout", "-q", "develop")
+    _drop_atomic(lib)
+    assert cr.write_lock(lib, baseline=_baseline(lib)) == []
+    _git(tmp_path, "commit", "-q", "-am", "retire fp-atomic")
+    _git(tmp_path, "checkout", "-q", "-B", "feature")
+    atomic = _rules()["atomic/fp-atomic.json"]
+    (lib / "rules" / "atomic" / "fp-atomic.json").write_text(json.dumps(atomic), encoding="utf-8")
+    _set_lock_line(lib, "fp-atomic", f"fp-atomic 1 {cr.digest(atomic)}")
+    problems, _ = _check_against(lib)
+    assert any("fp-atomic.json: retired id comes back" in p for p in problems), problems
+    assert any("fp-atomic: tombstone removed" in p for p in problems), problems
+
+
+def test_removal_without_tombstone_fails_against_the_baseline(tmp_path: Path) -> None:
+    lib = _repo(tmp_path)
+    _drop_atomic(lib)
+    _set_lock_line(lib, "fp-atomic", None)
+    problems, _ = _check_against(lib)
+    assert any("fp-atomic: removed without a tombstone" in p for p in problems), problems
+
+
+def test_bump_without_change_fails_against_the_baseline(tmp_path: Path) -> None:
+    lib = _repo(tmp_path)
+    _edit(lib, "behavioural/fp-cred-a.json", version=3)
+    _set_lock_line(
+        lib, "fp-cred-a", f"fp-cred-a 3 {cr.digest(_rule(lib, 'behavioural/fp-cred-a.json'))}"
+    )
+    assert any("version bumped without a logic change" in p for p in _check_against(lib)[0])
+
+
+def test_a_real_change_with_a_bump_passes_and_names_the_baseline(tmp_path: Path) -> None:
+    lib = _repo(tmp_path)
+    _edit(lib, "behavioural/fp-cred-a.json", confidence=99, version=2)
+    assert cr.write_lock(lib, baseline=_baseline(lib)) == []
+    problems, note = _check_against(lib)
+    assert problems == []
+    base = _git(tmp_path, "rev-parse", "--short", "develop")
+    assert f"lock baseline develop at {base}" in note
+
+
+def test_two_edits_on_a_branch_need_one_bump(tmp_path: Path) -> None:
+    lib = _repo(tmp_path)
+    _edit(lib, "behavioural/fp-cred-a.json", confidence=99, version=2)
+    assert cr.write_lock(lib, baseline=_baseline(lib)) == []
+    _edit(lib, "behavioural/fp-cred-a.json", confidence=98)
+    assert cr.write_lock(lib, baseline=_baseline(lib)) == []
+    assert _check_against(lib)[0] == []
+
+
+def test_no_library_at_the_merge_base_means_no_baseline_and_says_so(tmp_path: Path) -> None:
+    (tmp_path / "README").write_text("x\n", encoding="utf-8")
+    _git(tmp_path, "init", "-q", "-b", "develop")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-q", "-m", "no library")
+    _git(tmp_path, "checkout", "-q", "-b", "feature")
+    (tmp_path / "README").unlink()
+    _library(tmp_path)
+    baseline, problems = cr.load_baseline(tmp_path, "develop")
+    assert problems == []
+    assert baseline is not None
+    assert baseline.lock is None
+    problems, note = cr.check(
+        tmp_path / "fingerprints",
+        catalogues=FAKE,
+        scenarios=tmp_path / "scenarios",
+        baseline=baseline,
+    )
+    assert problems == []
+    assert "no lock baseline" in note
+
+
+def test_the_baseline_comes_from_git_not_the_work_tree(tmp_path: Path) -> None:
+    lib = _repo(tmp_path)
+    _edit(lib, "behavioural/fp-cred-a.json", confidence=99)
+    pasted = cr.digest(_rule(lib, "behavioural/fp-cred-a.json"))
+    _set_lock_line(lib, "fp-cred-a", f"fp-cred-a 1 {pasted}")
+    _git(tmp_path, "commit", "-q", "-am", "launder on the branch")
+    assert any("changed without a version bump" in p for p in _check_against(lib)[0])
+
+
+@pytest.mark.parametrize("ref", ["no-such-ref", "-x", "--output=/tmp/x", "a b", ""])
+def test_bad_base_refs_fail(tmp_path: Path, ref: str) -> None:
+    _repo(tmp_path)
+    baseline, problems = cr.load_baseline(tmp_path, ref)
+    assert baseline is None
+    assert problems
+
+
+def test_main_takes_the_base_ref(tmp_path: Path) -> None:
+    lib = _repo(tmp_path)
+    _edit(lib, "behavioural/fp-cred-a.json", confidence=99)
+    _set_lock_line(lib, "fp-cred-a", None)
+    assert cr.main(["--root", str(tmp_path), "--base", "develop", "--write-lock"]) == 1
 
 
 # --- coverage -----------------------------------------------------------------------------------
@@ -714,9 +943,24 @@ def test_rule_files_must_not_name_scenarios(tmp_path: Path) -> None:
 
 # --- entry point and pinned catalogues ----------------------------------------------------------
 def test_main_exit_codes(tmp_path: Path) -> None:
-    assert cr.main(["--root", str(tmp_path)]) == 0
+    (tmp_path / "README").write_text("x\n", encoding="utf-8")
+    _git(tmp_path, "init", "-q", "-b", "develop")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-q", "-m", "no library")
+    assert cr.main(["--root", str(tmp_path), "--base", "develop"]) == 0
     _library(tmp_path, {"atomic/fp-a.json": {"id": "fp-b", "layer": "atomic"}})
+    assert cr.main(["--root", str(tmp_path), "--base", "develop"]) == 1
+
+
+def test_main_fails_without_a_baseline_ref(tmp_path: Path) -> None:
+    """Outside git, or with an unknown ref, the gate cannot check history: it fails."""
     assert cr.main(["--root", str(tmp_path)]) == 1
+
+
+def test_deleting_the_whole_library_fails(tmp_path: Path) -> None:
+    lib = _repo(tmp_path)
+    shutil.rmtree(lib)
+    assert cr.main(["--root", str(tmp_path), "--base", "develop"]) == 1
 
 
 def test_missing_catalogues_fail_and_name_the_fetch_script(tmp_path: Path) -> None:

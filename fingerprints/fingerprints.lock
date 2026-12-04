@@ -1,5 +1,7 @@
-# Fingerprint version lock (plan 0007 section 4.4): id version sha256 of the canonical JSON
-# (keys sorted, no insignificant whitespace, UTF-8). Written by
+# Fingerprint version lock (plan 0007 section 4.4): `id version sha256` of each
+# rule's canonical JSON (keys sorted, no insignificant whitespace, UTF-8), and
+# `id retired` for each removed rule. Checked against the lock at the merge-base
+# with origin/develop. Written by
 # `uv run python scripts/fingerprints/check_rules.py --write-lock`; never edit by hand.
 fp-c2-indicator-ip 1 dfabafcaf39725b4187dd897861645b1cdc6c6e45f0473137bbd462a1f53e95b
 fp-cred-lsass-dump-command 1 ad8e084d220a771a3d575487df790699292aefa672ff13714f087765f34a38c2
