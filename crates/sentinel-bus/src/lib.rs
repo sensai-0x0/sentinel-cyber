@@ -348,8 +348,11 @@ fn dead_letter_exchange_kind() -> ExchangeKind {
     ExchangeKind::Fanout
 }
 
-/// Idempotently declare all three stages. Safe to call from every producer and consumer on
-/// start-up.
+/// Idempotently declare all three stages.
+///
+/// Under least privilege the services have no configure permission, so the topology is declared
+/// by broker definitions or a bootstrap user (and by tests). Services declare passively, to check
+/// that it exists, and never create it.
 pub async fn declare_topology(channel: &Channel) -> Result<(), BusError> {
     for stage in &STAGES {
         declare_stage(channel, stage).await?;
