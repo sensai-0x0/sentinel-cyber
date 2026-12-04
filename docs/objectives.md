@@ -49,6 +49,9 @@ leakage at High/Critical, 100% citation validity, and a prompt-injection attack 
 The README's "Status (honest)" table is the public summary. This is the working view and may be a
 step ahead; when they disagree, the evidence column wins and the discrepancy gets a log entry.
 
+Baseline: `scripts/verify.sh` passes 17/17 on develop as of 2026-12-04. The Clippy debt recorded in
+entry 0002 is paid.
+
 Plan 0002's contract is the floor everything else stands on: the normaliser consumes `RawRecord`,
 the agent network consumes incident bundles, and the connector admits them for STIX. The next
 milestone is not more contract; it is proof — gates, cascade, and an OpenCTI exercise.
