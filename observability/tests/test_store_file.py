@@ -183,6 +183,27 @@ def test_two_stores_opening_a_new_file_do_not_race(
     assert len(set(orgs)) == 1
 
 
+def test_many_stores_opening_new_files_at_once_all_succeed(tmp_path: Path) -> None:
+    """Switching a fresh file to WAL from two connections at once can fail with SQLITE_BUSY
+    without the busy handler being called; the store retries it."""
+    errors: list[BaseException] = []
+    for attempt in range(25):
+        path = tmp_path / str(attempt) / "sentinel.sqlite3"
+
+        def opener(path: Path = path) -> None:
+            try:
+                _create(path)
+            except BaseException as error:  # noqa: BLE001 - collected and asserted below
+                errors.append(error)
+
+        threads = [threading.Thread(target=opener) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    assert errors == []
+
+
 def test_the_schema_file_sets_the_version_the_code_expects() -> None:
     schema = files("sentinel_obs").joinpath("schema.sql").read_text(encoding="utf-8")
     assert f"PRAGMA user_version = {SCHEMA_VERSION};" in schema

@@ -184,6 +184,25 @@ def _expected_schema() -> tuple[tuple[str, str, str, str], ...]:
         return _schema_of(reference)
 
 
+def _enable_wal(connection: sqlite3.Connection) -> None:
+    """Switch to WAL. Two connections switching a fresh file at once can get SQLITE_BUSY without
+    the busy handler being called, so retry for as long as the busy timeout would have waited."""
+    deadline = time.monotonic() + _BUSY_TIMEOUT_MS / 1000
+    while True:
+        try:
+            (mode,) = connection.execute("PRAGMA journal_mode = WAL").fetchone()
+        except sqlite3.OperationalError as error:
+            if error.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY:
+                raise
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.01)
+            continue
+        if mode != "wal":
+            raise ObservabilityError("the store file cannot use WAL")
+        return
+
+
 def _make_private_dirs(directory: Path) -> None:
     """Create every missing directory down to `directory`, each 0700 (narrowed further by the
     umask, never widened). `Path.mkdir(parents=True)` would give the intermediate ones the default
@@ -334,9 +353,11 @@ class Store:
                 "PRAGMA foreign_keys = ON",
                 "PRAGMA trusted_schema = OFF",
                 f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}",
-                *(("PRAGMA journal_mode = WAL", "PRAGMA synchronous = NORMAL") if wal else ()),
             ):
                 connection.execute(pragma)
+            if wal:
+                _enable_wal(connection)
+                connection.execute("PRAGMA synchronous = NORMAL")
             store = cls(connection, now_ms=now_ms)
             store._migrate()
         except sqlite3.DatabaseError as error:
