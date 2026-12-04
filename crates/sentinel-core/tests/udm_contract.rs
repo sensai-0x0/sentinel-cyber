@@ -221,6 +221,23 @@ fn sentinel_owned_objects_reject_unknown_fields() {
     }
 }
 
+/// The source type is bounded on both sides (security review of plan 0007 P1, H2): 64 bytes
+/// pass, 65 fail, in the schema and in Rust.
+#[test]
+fn source_type_length_is_bounded_in_schema_and_rust() {
+    let raw = validator("RawRecord");
+    for (len, ok) in [(64, true), (65, false), (200_000, false)] {
+        let (mut v, _) = example("raw-record.json");
+        set(&mut v, "/sentinelsourcetype", json!("a".repeat(len)));
+        assert_eq!(raw.is_valid(&v), ok, "schema, {len} bytes");
+        assert_eq!(
+            serde_json::from_value::<RawRecord>(v).is_ok(),
+            ok,
+            "Rust, {len} bytes"
+        );
+    }
+}
+
 #[test]
 fn ocsf_and_stix_objects_keep_unknown_attributes() {
     let (mut bundle, _) = example("incident-bundle.json");
