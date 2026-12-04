@@ -144,9 +144,9 @@ impl MemorySource {
     #[must_use]
     pub fn with_duplicates(mut self, every: NonZeroUsize) -> Self {
         if let Feed::Records(records) = &mut self.feed {
-            let mut out = VecDeque::with_capacity(records.len() + records.len() / every.get());
+            let mut out = VecDeque::with_capacity(records.len() + records.len() / every);
             for (i, record) in records.drain(..).enumerate() {
-                if i % every.get() == 0 {
+                if i % every == 0 {
                     out.push_back(record.clone());
                 }
                 out.push_back(record);
@@ -241,36 +241,35 @@ impl MemorySource {
     }
 }
 
-impl Source for MemorySource {
-    async fn next_batch(
-        &mut self,
-        limits: BatchLimits,
-    ) -> Result<Option<SourceBatch>, SourceError> {
+// The in-memory source never waits, so the trait methods hand back ready futures and the
+// work lives in these synchronous helpers.
+impl MemorySource {
+    fn next_batch_now(&mut self, limits: BatchLimits) -> Option<SourceBatch> {
         if self.stopped {
-            return Ok(None);
+            return None;
         }
         let records = self.take(limits.max_records.get());
         if records.is_empty() {
-            return Ok(None);
+            return None;
         }
         self.emitted += records.len() as u64;
         self.max_uncommitted = self
             .max_uncommitted
             .max(self.emitted - self.committed_end());
-        Ok(Some(SourceBatch {
+        Some(SourceBatch {
             records,
             commit: CommitToken::Memory(self.emitted),
-        }))
+        })
     }
 
-    async fn commit(&mut self, token: CommitToken) -> Result<(), SourceError> {
+    fn commit_now(&mut self, token: &CommitToken) -> Result<(), SourceError> {
         let attempt = self.commit_attempts;
         self.commit_attempts += 1;
         if self.fail_commit_at.contains(&attempt) {
             return Err(SourceError::CommitRejected { attempt });
         }
         match token {
-            CommitToken::Memory(end) if end > self.committed_end() && end <= self.emitted => {
+            &CommitToken::Memory(end) if end > self.committed_end() && end <= self.emitted => {
                 self.committed.push(end);
                 if let Some(t) = &self.ticker {
                     self.commit_ticks.push(t.tick());
@@ -279,6 +278,22 @@ impl Source for MemorySource {
             }
             _ => Err(SourceError::InvalidToken),
         }
+    }
+}
+
+impl Source for MemorySource {
+    fn next_batch(
+        &mut self,
+        limits: BatchLimits,
+    ) -> impl Future<Output = Result<Option<SourceBatch>, SourceError>> + Send {
+        std::future::ready(Ok(self.next_batch_now(limits)))
+    }
+
+    fn commit(
+        &mut self,
+        token: CommitToken,
+    ) -> impl Future<Output = Result<(), SourceError>> + Send {
+        std::future::ready(self.commit_now(&token))
     }
 
     fn prefix_token(&self, batch: &SourceBatch, len: usize) -> CommitToken {
@@ -292,9 +307,9 @@ impl Source for MemorySource {
         }
     }
 
-    async fn shutdown(&mut self) -> Result<(), SourceError> {
+    fn shutdown(&mut self) -> impl Future<Output = Result<(), SourceError>> + Send {
         self.stopped = true;
-        Ok(())
+        std::future::ready(Ok(()))
     }
 
     fn health(&self) -> SourceHealth {

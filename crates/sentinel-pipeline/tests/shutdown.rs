@@ -73,7 +73,8 @@ async fn past_the_deadline_nothing_more_is_committed() {
         report.source.committed().is_empty(),
         "no ack without a confirm"
     );
-    assert!(report.sink.confirmed().is_empty());
+    let unexpected = report.sink.confirmed();
+    assert!(unexpected.is_empty(), "expected none, got {unexpected:?}");
     assert!(metrics.publish_retries() > 0);
 }
 
@@ -107,7 +108,8 @@ async fn a_hung_worker_does_not_defeat_the_deadline() {
         report.end
     );
     // Batch 0 never completed, so the merge never released anything: nothing was committed.
-    assert!(report.source.committed().is_empty());
+    let unexpected = report.source.committed();
+    assert!(unexpected.is_empty(), "expected none, got {unexpected:?}");
 }
 
 /// A numbered record with good headers.

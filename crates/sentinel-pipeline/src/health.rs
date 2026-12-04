@@ -155,19 +155,23 @@ mod tests {
         );
         h.set_source(SourceHealth::Connected);
         h.set_sink(SinkHealth::Connected);
-        assert!(h.not_ready(t0, &cfg()).is_empty());
+        let unexpected = h.not_ready(t0, &cfg());
+        assert!(unexpected.is_empty(), "expected none, got {unexpected:?}");
 
         h.set_blocked(Some(at(100)));
-        assert!(h.not_ready(at(1_100), &cfg()).is_empty());
+        let unexpected = h.not_ready(at(1_100), &cfg());
+        assert!(unexpected.is_empty(), "expected none, got {unexpected:?}");
         assert_eq!(h.not_ready(at(1_101), &cfg()), [NotReady::BackPressure]);
         h.set_blocked(None);
-        assert!(h.not_ready(at(5_000), &cfg()).is_empty());
+        let unexpected = h.not_ready(at(5_000), &cfg());
+        assert!(unexpected.is_empty(), "expected none, got {unexpected:?}");
 
         h.publish_failed(at(1_000));
         h.publish_failed(at(1_400)); // keeps the first failure time
         assert_eq!(h.not_ready(at(1_501), &cfg()), [NotReady::PublishFailing]);
         h.publish_succeeded();
-        assert!(h.not_ready(at(9_000), &cfg()).is_empty());
+        let unexpected = h.not_ready(at(9_000), &cfg());
+        assert!(unexpected.is_empty(), "expected none, got {unexpected:?}");
 
         h.set_sink(SinkHealth::Reconnecting);
         h.set_shutting_down();

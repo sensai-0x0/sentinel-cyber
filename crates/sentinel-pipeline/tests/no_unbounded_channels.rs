@@ -80,5 +80,6 @@ fn the_scan_catches_each_form() {
         let text = sample.replace("unbounded_channel", FORBIDDEN[0]);
         assert!(!violations("sample", &text).is_empty(), "{sample}");
     }
-    assert!(violations("ok", "let (tx, rx) = tokio::sync::mpsc::channel(8);").is_empty());
+    let unexpected = violations("ok", "let (tx, rx) = tokio::sync::mpsc::channel(8);");
+    assert!(unexpected.is_empty(), "expected none, got {unexpected:?}");
 }

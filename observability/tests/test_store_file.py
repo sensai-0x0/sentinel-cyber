@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import sqlite3
 import stat
@@ -280,6 +281,40 @@ def test_many_stores_opening_new_files_at_once_all_succeed(tmp_path: Path) -> No
         for thread in threads:
             thread.join()
     assert errors == []
+
+
+def _racing_open(monkeypatch: pytest.MonkeyPatch, exclusive_wins: int) -> list[str]:
+    """Make the file vanish for the plain open and exist for the exclusive create, as if another
+    opener created it in between, `exclusive_wins` times; then behave normally."""
+    real_open = os.open
+    calls: list[str] = []
+
+    def fake_open(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        if str(path).endswith(".sqlite3") and len(calls) < 2 * exclusive_wins:
+            calls.append("exclusive" if flags & os.O_EXCL else "plain")
+            if flags & os.O_EXCL:
+                raise FileExistsError(errno.EEXIST, "File exists")
+            raise FileNotFoundError(errno.ENOENT, "No such file or directory")
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", fake_open)
+    return calls
+
+
+def test_an_opener_that_loses_the_create_race_opens_the_winners_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _racing_open(monkeypatch, exclusive_wins=3)
+    _create(tmp_path / "sentinel.sqlite3")
+    assert calls == ["plain", "exclusive"] * 3
+
+
+def test_a_file_that_keeps_appearing_and_vanishing_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _racing_open(monkeypatch, exclusive_wins=1_000)
+    with pytest.raises(ObservabilityError, match="kept appearing and vanishing"):
+        Store.open(tmp_path / "sentinel.sqlite3")
 
 
 def test_the_schema_file_sets_the_version_the_code_expects() -> None:

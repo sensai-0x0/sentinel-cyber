@@ -52,8 +52,11 @@ struct Discard {
 impl Sink for Discard {
     type Message = Blob;
 
-    async fn publish_dead_letters(&mut self, _: &[DeadLetter]) -> Result<(), SinkError> {
-        Ok(())
+    fn publish_dead_letters(
+        &mut self,
+        _: &[DeadLetter],
+    ) -> impl Future<Output = Result<(), SinkError>> + Send {
+        std::future::ready(Ok(()))
     }
 
     async fn publish(&mut self, messages: &[Blob]) -> Result<(), SinkError> {
