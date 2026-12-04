@@ -1,0 +1,134 @@
+# Forward web proxy access log, generic JSON shape -> OCSF 1.10.0.
+# Format: data-model/v1/README.md ("Mapping format"). Event content is hostile data.
+#
+# Rust: no normaliser exists for this source yet; the kind is `rust: new`. The record format is
+# generic (one JSON object per request), not a named vendor's, so vendor_name is Unknown.
+format: sentinel-mapping/v1
+source: web-proxy
+input_schema: ../sources/web-proxy.schema.json
+ocsf_version: 1.10.0
+
+product: {name: Forward Proxy, vendor_name: Unknown}
+profiles: [host, datetime, security_control]   # host: actor (the user); security_control: action, disposition
+time: {from: timestamp, transform: rfc3339_utc}
+event_code: {from: method, transform: copy}
+
+discriminator:
+  from: [url, method]
+  transform: proxy_request_kind
+  before_dispatch:
+    - data must be a JSON object
+    - url (string)
+    - method (string)
+  kinds: {http: request}
+  otherwise: Unsupported
+
+kinds:
+  request:
+    rust: new
+    class: {uid: 4002, name: HTTP Activity, category_uid: 4, category_name: Network Activity}
+    activity:
+      from: method
+      to: activity_id
+      transform: lookup:http_method
+      note: "an unknown method is Other (99) with activity_name = the method as written"
+    type_uid: class_uid * 100 + activity_id
+    status:
+      from: status
+      to: status_id
+      transform: lookup:http_status_to_status
+    fields:
+      - {from: method, to: http_request.http_method, transform: copy, required: true}
+      - {from: url, to: http_request.url.url_string, transform: copy, required: true}
+      - {from: url, to: http_request.url.scheme, transform: url_scheme}
+      - {from: url, to: http_request.url.path, transform: url_path}
+      - {from: host, to: http_request.url.hostname, transform: truthy}
+      - {from: category, to: http_request.url.categories, transform: as_list, note: "a one-item list; category_ids is not set (the proxy's categories are not OCSF's)"}
+      - {from: request_id, to: http_request.uid, transform: truthy}
+      - {from: status, to: http_response.code, transform: http_code, required: true}
+      - {from: client_ip, to: src_endpoint.ip, transform: ip, required: true}
+      - {from: device, to: src_endpoint.hostname, transform: truthy, note: "a device name, not an FQDN: never a host entity"}
+      - {from: dest_ip, to: dst_endpoint.ip, transform: ip}
+      - {from: dest_port, to: dst_endpoint.port, transform: port}
+      - {from: host, to: dst_endpoint.hostname, transform: truthy}
+      - {from: user, to: actor.user.name, transform: truthy}
+      - {from: bytes_out, to: traffic.bytes_out, transform: int}
+      - {from: bytes_in, to: traffic.bytes_in, transform: int}
+      - {from: action, to: action_id, transform: lookup:proxy_action}
+      - {from: action, to: disposition_id, transform: lookup:proxy_disposition}
+    entities:
+      - {entity: user, observable: actor.user, type_id: 4, key: lower(user), when: user present}
+      - {entity: ip, observable: src_endpoint.ip, type_id: 2, key: client_ip, when: valid IP}
+      - {entity: ip, observable: dst_endpoint.ip, type_id: 2, key: dest_ip, when: valid IP}
+      - {entity: domain, observable: http_request.url.hostname, type_id: pending, key: lower(host), when: host present}
+      - {entity: url, observable: http_request.url.url_string, type_id: pending, key: url}
+    unmapped: default
+
+lookups:
+  http_method:                      # exact, upper case (IANA method names)
+    CONNECT: [1, Connect]
+    DELETE: [2, Delete]
+    GET: [3, Get]
+    HEAD: [4, Head]
+    OPTIONS: [5, Options]
+    POST: [6, Post]
+    PUT: [7, Put]
+    TRACE: [8, Trace]
+    PATCH: [9, Patch]
+    ACL: [10, ACL]
+    BASELINE-CONTROL: [11, Baseline Control]
+    BIND: [12, Bind]
+    CHECKIN: [13, Check In]
+    CHECKOUT: [14, Check Out]
+    COPY: [15, Copy]
+    LABEL: [16, Label]
+    LINK: [17, Link]
+    LOCK: [18, Lock]
+    MERGE: [19, Merge]
+    MKACTIVITY: [20, Make Activity]
+    MKCALENDAR: [21, Make Calendar]
+    MKCOL: [22, Make Collection]
+    MKREDIRECTREF: [23, Make Redirect Reference]
+    MKWORKSPACE: [24, Make Workspace]
+    MOVE: [25, Move]
+    ORDERPATCH: [26, Order Patch]
+    PRI: [27, PRI]
+    PROPFIND: [28, Property Find]
+    PROPPATCH: [29, Property Patch]
+    QUERY: [30, Query]
+    REBIND: [31, Rebind]
+    REPORT: [32, Report]
+    SEARCH: [33, Search]
+    UNBIND: [34, Unbind]
+    UNCHECKOUT: [35, Un-Check Out]
+    UNLINK: [36, Unlink]
+    UNLOCK: [37, Unlock]
+    UPDATE: [38, Update]
+    UPDATEREDIRECTREF: [39, Update Redirect Reference]
+    VERSION-CONTROL: [40, Version Control]
+    otherwise: other                # [99, Other]; activity_name = the method
+  http_status_to_status:            # the HTTP status the proxy logged (integer)
+    100..399: {status_id: 1, status: Success}
+    400..999: {status_id: 2, status: Failure}
+    otherwise: {status_id: 0, status: Unknown}     # 0..99: no HTTP response was received
+  proxy_action:                     # action, lower-cased
+    allowed: [1, Allowed]
+    blocked: [2, Denied]
+    denied: [2, Denied]
+    otherwise: other                # [99, Other], kept in unmapped; absent or null: not set
+  proxy_disposition:
+    allowed: [1, Allowed]
+    blocked: [2, Blocked]
+    denied: [2, Blocked]
+    otherwise: other                # [99, Other]; absent or null: not set
+
+transforms:
+  proxy_request_kind: >-
+    `http` when method is CONNECT (any letter case), or when url starts with `http://` or
+    `https://` (any letter case). Anything else (e.g. an ftp:// URL) is Unsupported.
+  url_scheme: The scheme of url, lower-cased; not set for a CONNECT authority (`host:port`).
+  url_path: The path of url (from the first `/` after the authority, before any `?` or `#`); not set if empty.
+  as_list: A string becomes a one-item list; absent, null or empty is not set.
+  http_code: >-
+    status 100..999 is http_response.code; 0..99 (the proxy answered or failed before a
+    response) is not set, and status is kept in unmapped.
