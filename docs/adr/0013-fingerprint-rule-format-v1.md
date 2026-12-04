@@ -122,6 +122,10 @@ these questions open:
   - So a future scope change is not reported as a logic change.
   - This first change is not migrated that way. P0b bumps every rule once, from 2 to 3, because it
     also changes logic.
+  - The bump rides with a real change to every rule under the scheme-1 hash, so the gate's check
+    against the develop lock (scheme 1) sees a hash change for every bumped version. Every rule gains
+    `notes` (§5), and the sequence's `attack` entries also gain `step` (§1). No rule is bumped
+    without a change.
 - Canonical JSON:
   - UTF-8 with no BOM, no insignificant whitespace, and separators `,` and `:`;
   - object keys sorted by Unicode code point. Rust sorts explicitly rather than relying on
@@ -154,11 +158,19 @@ The library (`fingerprints/rules/**`) is the single source of fingerprint IDs, t
 ## Consequences
 - P0 is merged, so P0b changes the merged library: the schema, the gate, the sequence rule, the
   atomic rule, the README, the lock (scheme line, every rule at version 3) and `coverage.json`.
+  - The sequence `fp-lateral-admin-share-psexec` drops to `severity_floor: medium` inside the v3
+    bump. Plan 0007 §4.6 shows the arithmetic.
+  - Each `look_alike` entry in `coverage.json` declares `expect`: `no_match`, or `below_high` only
+    for a rule whose floor is at most medium. The gate checks the declared value; the P5 harness
+    judges it. The sequence's three look-alikes are `below_high` (plan 0007 §4.4, D6).
 - The golden example (`scripts/synthetic/reference_scenario.py`) gains per-step
   `related_events[].attacks`, and its chain times become distinct. Expected incidents in the ground
   truth do not change.
 - Plan 0007 P3 now depends on a plan 0006 mapping step, the session fields. Plan 0007 §10 says so.
-- P2 depends on a small additive contract change: `revoked` on `stix.Indicator`.
+- P2 depends on P2-pre, a `/contract-change` that adds `revoked` to `stix.Indicator`.
+  - It is a tightening, so `udm_version` stays 2, and the schema's changelog gains an entry.
+  - The existing example `schemas/udm/v2/examples/stix-indicator.json` gains `"revoked": false`, so
+    the contract test's example list does not change.
 - Sequence state is keyed by join values under each partition entity.
   - The P3 caps hold completion only while chaff on one partition key stays at or below the cap.
   - Past the cap, eviction is counted, and a triage reason is added.
