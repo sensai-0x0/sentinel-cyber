@@ -793,3 +793,42 @@ def test_catalogue_names_are_read_in_any_yaml_form(
     )
     assert pd.catalogue_names(catalogue) == ("t09-quoted-name", "t10-block-style")
     assert len(pd.catalogue_names(pd.SCENARIO_CATALOGUE)) == 9
+
+
+# --- L1: ground truth is refused by identity, and for every path argument ----------------------
+def _restricted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A repo `data/` holding a ground-truth directory (named in another spelling)."""
+    data = tmp_path / "repo" / "data"
+    labels = data / "volume" / "Ground-Truth"
+    labels.mkdir(parents=True)
+    (labels / "s.json").write_text(json.dumps({"id": SCN}), encoding="utf-8")
+    roots = (data, tmp_path / "repo" / "simulator" / "data")
+    monkeypatch.setattr(pd, "RESTRICTED_ROOTS", roots)
+    return labels
+
+
+def test_a_hard_link_to_ground_truth_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    labels = _restricted(tmp_path, monkeypatch)
+    innocent = tmp_path / "in" / "innocent.json"
+    innocent.parent.mkdir()
+    innocent.hardlink_to(labels / "s.json")
+    reports = tmp_path / "reports"
+    assert pd.main([str(tmp_path / "in"), "--report-dir", str(reports)], now=NOW) == 2
+    assert pd.main([str(innocent), "--report-dir", str(reports)], now=NOW) == 2
+    assert not reports.exists()
+
+
+@pytest.mark.parametrize("flag", ["--report-dir", "--out"])
+def test_output_paths_under_ground_truth_are_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: str
+) -> None:
+    labels = _restricted(tmp_path, monkeypatch)
+    data = _write(tmp_path / "in" / "data.ndjson", [RAW])
+    elsewhere = tmp_path / "link"
+    elsewhere.symlink_to(labels, target_is_directory=True)
+    for target in (tmp_path / "ground_truth" / "x", elsewhere / "x"):
+        argv = [str(data), "--report-dir", str(tmp_path / "r"), flag, str(target)]
+        assert pd.main(argv, now=NOW) == 2
+        assert not target.exists()

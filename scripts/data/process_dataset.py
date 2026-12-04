@@ -43,6 +43,7 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import contextlib
 import importlib
 import json
 import os
@@ -76,6 +77,9 @@ CANONICAL = ROOT / "schemas" / "udm" / "v2" / "udm.schema.json"
 SOURCE_SCHEMAS = ROOT / "data-model" / "v1" / "sources"
 SCENARIO_CATALOGUE = ROOT / "simulator" / "config" / "scenarios.yaml"
 DEFAULT_REPORT_DIR = ROOT / "reports" / "data"
+# Where a restricted ground-truth volume may be mounted in a checkout. Directories under these
+# whose name reads as ground truth (any spelling) are restricted; the tool only stats them.
+RESTRICTED_ROOTS = (ROOT / "data", ROOT / "simulator" / "data")
 
 DATA_SUFFIXES = (".ndjson", ".jsonl", ".json")
 MAX_LINE_BYTES = 4 * 1024 * 1024  # the normaliser's record limit (sentinel-normalise)
@@ -904,9 +908,60 @@ def parse_json(text: str | bytes) -> Json:
 
 
 # --- input -------------------------------------------------------------------------------------
-def refuse_restricted(path: Path) -> None:
-    lowered = str(path.resolve()).lower().replace("-", "_")
-    if "ground_truth" in lowered or "groundtruth" in lowered:
+Identity = tuple[int, int]  # (st_dev, st_ino)
+
+
+@dataclass(frozen=True, slots=True)
+class Restricted:
+    """The identities of everything under a restricted ground-truth directory (L1), so a hard
+    link, a bind mount or a renamed copy of the same inode is refused like the path itself."""
+
+    files: frozenset[Identity] = frozenset()
+    dirs: frozenset[Identity] = frozenset()
+
+    @classmethod
+    def scan(cls, roots: Iterable[Path]) -> Restricted:
+        files: set[Identity] = set()
+        dirs: set[Identity] = set()
+        for root in roots:
+            if not root.is_dir():
+                continue
+            for top, subdirs, _ in os.walk(root):
+                for name in subdirs:
+                    if "groundtruth" in canon(name):
+                        cls._collect(Path(top) / name, files, dirs)
+        return cls(frozenset(files), frozenset(dirs))
+
+    @staticmethod
+    def _collect(directory: Path, files: set[Identity], dirs: set[Identity]) -> None:
+        for top, _, names in os.walk(directory):
+            dirs.add(identity(Path(top)))
+            for name in names:
+                with contextlib.suppress(OSError):
+                    files.add(identity(Path(top) / name))
+
+    def holds(self, path: Path) -> bool:
+        """Whether `path` is, or lies inside, restricted ground truth (by identity)."""
+        with contextlib.suppress(OSError):
+            if path.is_file() and identity(path) in self.files:
+                return True
+        for candidate in (path, *path.resolve().parents):
+            with contextlib.suppress(OSError):
+                if candidate.is_dir() and identity(candidate) in self.dirs:
+                    return True
+        return False
+
+
+def identity(path: Path) -> Identity:
+    status = path.stat()
+    return status.st_dev, status.st_ino
+
+
+def refuse_restricted(path: Path, restricted: Restricted | None = None) -> None:
+    """Refuse a path that names ground truth (any spelling, after resolving links) or that is
+    the same file or directory as restricted ground truth."""
+    named = any("groundtruth" in canon(part) for part in path.resolve().parts)
+    if named or (restricted is not None and restricted.holds(path)):
         raise UsageError(f"{display(path)}: ground truth is restricted; this tool never reads it")
 
 
@@ -951,14 +1006,20 @@ def safe_name(label: str, is_label_value: Callable[[str], bool]) -> bool:
     )
 
 
-def expand(inputs: list[Path], *, base: Path, is_label_value: Callable[[str], bool]) -> list[Input]:
+def expand(
+    inputs: list[Path],
+    *,
+    base: Path,
+    is_label_value: Callable[[str], bool],
+    restricted: Restricted | None = None,
+) -> list[Input]:
     found: list[tuple[Path, Path | None]] = []
     for item in inputs:
-        refuse_restricted(item)
+        refuse_restricted(item, restricted)
         if item.is_dir():
             files = sorted(p for p in item.rglob("*") if p.suffix in DATA_SUFFIXES and p.is_file())
             for path in files:
-                refuse_restricted(path)
+                refuse_restricted(path, restricted)
             found.extend((path, item) for path in files)
         elif item.is_file():
             found.append((item, None))
@@ -1295,10 +1356,14 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
         known_keys(canonical, args.source_schemas),
     )
     try:
-        inputs = expand(args.inputs, base=Path.cwd(), is_label_value=redactor.value)
+        restricted = Restricted.scan(RESTRICTED_ROOTS)
+        refuse_restricted(args.report_dir, restricted)
+        inputs = expand(
+            args.inputs, base=Path.cwd(), is_label_value=redactor.value, restricted=restricted
+        )
         targets = None
         if args.out is not None:
-            refuse_restricted(args.out)
+            refuse_restricted(args.out, restricted)
             dirs = [item for item in args.inputs if item.is_dir()]
             targets = plan_outputs(inputs, dirs, args.out)
     except UsageError as error:
