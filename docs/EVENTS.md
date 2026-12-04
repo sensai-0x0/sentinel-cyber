@@ -33,6 +33,17 @@ Template:
 
 ---
 
+### 0016 · 2026-12-04 10:08Z · Four merges and a map of the ML country
+`develop` @ `1ddfd47` → [hourly record](progress/2026-12-04.md#s-0016-four-merges-and-a-map-of-the-ml-country)
+
+> Type 1 meant both "host" and "domain"; now the name breaks the tie. Overloaded identifiers:
+> the original homograph attack, committed by a standards body.
+
+**Intent.** Land ADR 0013 and plan 0006 C2b, close the attribution analyst's tool, and write the
+design guide for an ML pipeline with agentic anomaly analysis that the user asked for.
+
+---
+
 ### 0015 · 2026-12-04 09:43Z · The product learns to refuse itself, like the code does
 `claude/inspiring-mccarthy-yy5xwp` @ `1ddfd47` → [hourly record](progress/2026-12-04.md#s-0015-the-product-learns-to-refuse-itself-like-the-code-does)
 
