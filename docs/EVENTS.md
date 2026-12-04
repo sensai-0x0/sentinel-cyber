@@ -33,6 +33,18 @@ Template:
 
 ---
 
+### 0002 · 2026-12-04 02:05Z · The map grew faster than the territory
+`docs/hourly-progress-log` @ `18bcc78` → [hourly record](progress/2026-12-04.md#s-0002-the-map-grew-faster-than-the-territory)
+
+> Thirty commits landed while the flight recorder was still doing pre-flight checks. The map says
+> v2 now; the territory has already moved on to ATLAS and a detection cascade.
+
+**Intent.** Rebase the log onto `origin/develop` and record what actually landed: canonical model
+v2, the Rust normaliser, the Python workspace, ATLAS and the cascade plans. Then restate the
+objectives against that reality instead of the v1 world entry 0001 described.
+
+---
+
 ### 0001 · 2026-12-03 13:12Z · Cold boot: the repo grows a flight recorder
 `docs/hourly-progress-log` @ `ff25050` → [hourly record](progress/2026-12-03.md#s-0001-cold-boot)
 

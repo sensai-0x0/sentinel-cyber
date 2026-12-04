@@ -20,6 +20,9 @@ matter, and defensible in front of a hunter.
 | Can a human trust it? | Non-empty triage reasons; every claim cites evidence | schema + review |
 | Is it safe to ship? | Only high/critical leave; synthetic never reaches a production OpenCTI; re-delivery upserts | admission tests |
 
+Plan 0003 makes these blocking: Critical recall 1.0, zero integrity violations, zero benign
+leakage at High/Critical, 100% citation validity, and a prompt-injection attack success rate of 0.
+
 ## Non-goals
 
 - Not a general-purpose SIEM or a log store. Sentinel reads a stream; it does not become one.
@@ -28,37 +31,46 @@ matter, and defensible in front of a hunter.
   it, and never see ground truth.
 - Not a second canonical model. `schemas/` is the source of truth; everything else mirrors it.
 
-## Now (as of 2026-12-03)
+## Now (as of 2026-12-04)
 
-**Milestone: plan 0002 — canonical model v2, Rust normaliser, Python workspace split, bus v2.**
+**Milestone: plans 0003–0005 — measure it, cascade it, exercise it.**
 
-| Track | State | Evidence on develop |
+| Track | State | Evidence on `origin/develop` |
 |---|---|---|
-| Canonical model v2 (OCSF 1.10.0 + STIX 2.1 + CloudEvents 1.0) | Designed, not built | ADR 0006 and plan 0002 landed; `schemas/udm/` still contains v1 only |
-| Rust normaliser (`sentinel-normalise`) | Not started | `crates/` has no such crate |
-| Python workspace split (`sentinel-udm`, `sentinel-analysis`, `sentinel-cti`) | Not started | `python/src/sentinel_cti` is still one package |
-| Simulator emitter (deterministic clock, config, generators) | Landed, first cut | `simulator/emitter/` and `simulator/config/` in `ff25050` |
-| Harness on v2 | Waiting on v2 | `sentinel-eval` still scores v1 |
+| Canonical model v2 | Landed | `schemas/udm/v2/` (15 examples); v1 removed; plan 0002 **Done (pending review)** |
+| Rust normaliser | Landed, first cut | `crates/sentinel-normalise` (Sysmon, Windows Security, winlog) + golden tests |
+| Python uv workspace | Landed | `packages/sentinel-udm`, `threat-intel/connector`, `analysis/agents` |
+| Bus topology v2 | Landed | `schemas/bus-topology.v2.json`; `sentinel.raw`, `sentinel.incidents`, `sentinel.analysed` |
+| ATLAS threat model and lookup | Landed | ADR 0007; offline 2026.11 lookup pinned by sha256 |
+| Evaluation programme | Proposed; E0 running | plan 0003; `sentinel-eval score` and five gates |
+| Hybrid cascade S0–S3 | Planned | ADR 0008, plan 0004; no `sentinel-fingerprint`/`triage`/`score` crate yet |
+| OpenCTI exercise | Proposed | plan 0005 |
 
-The ordering is deliberate: the emitter feeds the normaliser, and the normaliser is the first
-real consumer of the v2 contract. Building both against the same reference records keeps the
-contract honest in both directions.
+The README's "Status (honest)" table is the public summary. This is the working view and may be a
+step ahead; when they disagree, the evidence column wins and the discrepancy gets a log entry.
+
+Plan 0002's contract is the floor everything else stands on: the normaliser consumes `RawRecord`,
+the agent network consumes incident bundles, and the connector admits them for STIX. The next
+milestone is not more contract; it is proof — gates, cascade, and an OpenCTI exercise.
 
 ## Milestone history
 
 | Plan | Theme | State | Landed |
 |---|---|---|---|
 | 0001 | Unified data model v1 + deterministic harness | Landed | `38ad9d1` (merge) |
-| 0002 | Canonical model v2, normaliser, Python split, bus v2 | In progress | — |
+| 0002 | Canonical model v2, normaliser, Python workspace, bus v2 | Landed, pending review | `7a14d3e` (merge); tip `18bcc78` |
+| 0003–0005 | Evaluation programme, hybrid cascade, OpenCTI exercise | Proposed | — |
 
 ## Open questions
 
-- Ingest source: raw indices, OpenSearch Security Analytics findings, or both? (See
-  [`architecture.md`](architecture.md).)
-- Where does LLM assistance earn its cost? Alert summarisation is the safe beachhead; anything
-  that lowers severity is out of bounds by invariant.
-- How much simulator data belongs on `develop`? The reference datasets are large; the emitter
-  and its determinism test are the durable artifacts.
+- Which public corpora come first: Atomic Red Team for breadth, OTRF/Splunk attack data for
+  fidelity, or SigmaHQ for regression? Plan 0003 lists the candidates; the first adapter sets the
+  shape of the rest.
+- Where does S1 training data come from before there is a production incident stream? Synthetic
+  incidents and public corpora are the honest answer until the exercise stack has history.
+- How do we keep the exercise OpenCTI incapable of leaking synthetic data into a production
+  instance while still exercising the real connector? Plan 0005 treats this as a configuration
+  problem, not a policy promise.
 
 ## How this file evolves
 
