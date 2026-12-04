@@ -90,7 +90,7 @@ impl fmt::Display for DeadLetterKind {
 }
 
 wire_enum! {
-    /// The pipeline stage that rejected a record, as the value of `x-sentinel-stage`.
+    /// The pipeline stage that rejected a record, as the value of `x-sentinel-dead-letter-stage`.
     /// `sentinel_bus::DEAD_LETTER_STAGES` lists the same values.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     #[non_exhaustive]

@@ -95,15 +95,35 @@ pub const ANALYSED: Stage = Stage {
 /// Every stage, in pipeline order.
 pub const STAGES: [Stage; 3] = [RAW, INCIDENTS, ANALYSED];
 
+/// Exchange type of every stage's dead-letter exchange.
+pub const DEAD_LETTER_EXCHANGE_TYPE: &str = "fanout";
+
 /// The exchange the pipeline publishes its own dead letters to (ADR 0009 §6): [`RAW`]'s
 /// dead-letter exchange, with the original body and the `HEADER_DEAD_LETTER_*` headers.
+///
+/// When the broker dead-letters a message itself it keeps every original header and property,
+/// including any `x-sentinel-*` header a producer set, and only adds [`HEADER_X_DEATH`] and
+/// `x-first-death-*`/`x-last-death-*`. Read the dead-letter headers only when
+/// [`dead_letter_headers_authoritative`] holds.
 pub const PIPELINE_DEAD_LETTER_EXCHANGE: &str = RAW.dead_letter_exchange;
 /// Header naming why the pipeline dead-lettered a record: one of [`DEAD_LETTER_KINDS`].
 pub const HEADER_DEAD_LETTER_KIND: &str = "x-sentinel-dead-letter-kind";
-/// Header carrying the content-free reason text, at most [`DEAD_LETTER_REASON_MAX_BYTES`].
+/// Header carrying the reason, [`DEAD_LETTER_REASON_FORMAT`], at most
+/// [`DEAD_LETTER_REASON_MAX_BYTES`]. It names kinds, header names, sizes, field paths and
+/// validated keys (such as a source-type key), and numbers such as an event id; it never echoes
+/// a body, a header value or a panic payload.
 pub const HEADER_DEAD_LETTER_REASON: &str = "x-sentinel-dead-letter-reason";
 /// Header naming the pipeline stage that rejected the record: one of [`DEAD_LETTER_STAGES`].
-pub const HEADER_DEAD_LETTER_STAGE: &str = "x-sentinel-stage";
+/// Named `x-sentinel-stage` until the P6a review, before any producer existed.
+pub const HEADER_DEAD_LETTER_STAGE: &str = "x-sentinel-dead-letter-stage";
+/// The header the broker adds when it dead-letters a message itself.
+pub const HEADER_X_DEATH: &str = "x-death";
+/// The AMQP `user_id` property a message needs for its dead-letter headers to count. RabbitMQ
+/// rejects a publish whose `user_id` is not the connection's user.
+pub const DEAD_LETTER_AUTHORITATIVE_USER_ID: &str = PIPELINE.name;
+/// The [`HEADER_DEAD_LETTER_REASON`] value: `<kind>` is the [`HEADER_DEAD_LETTER_KIND`] value
+/// and `<text>` the reason's `Display` (for `unpublishable`, the original kind).
+pub const DEAD_LETTER_REASON_FORMAT: &str = "<kind>: <text>";
 /// Every value of [`HEADER_DEAD_LETTER_KIND`], in `sentinel_pipeline::DeadLetterKind::ALL` order.
 pub const DEAD_LETTER_KINDS: [&str; 7] = [
     "unsupported",
@@ -119,6 +139,15 @@ pub const DEAD_LETTER_KINDS: [&str; 7] = [
 pub const DEAD_LETTER_STAGES: [&str; 3] = ["classify", "normalise", "worker"];
 /// The longest [`HEADER_DEAD_LETTER_REASON`] value, in bytes of UTF-8.
 pub const DEAD_LETTER_REASON_MAX_BYTES: usize = 256;
+
+/// Whether a dead letter's `x-sentinel-dead-letter-*` headers can be trusted: only when its
+/// AMQP `user_id` is exactly [`DEAD_LETTER_AUTHORITATIVE_USER_ID`] (the pipeline published it)
+/// and it has no [`HEADER_X_DEATH`] (the broker did not dead-letter it). Otherwise any such
+/// header was set by some other producer and is untrusted.
+#[must_use]
+pub fn dead_letter_headers_authoritative(user_id: Option<&str>, has_x_death: bool) -> bool {
+    !has_x_death && user_id == Some(DEAD_LETTER_AUTHORITATIVE_USER_ID)
+}
 
 /// A service user's broker permissions on the [`VHOST`]: least privilege.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -272,7 +301,7 @@ pub async fn declare_stage(channel: &Channel, stage: &Stage) -> Result<(), BusEr
     channel
         .exchange_declare(
             stage.dead_letter_exchange.into(),
-            ExchangeKind::Fanout,
+            dead_letter_exchange_kind(),
             durable_exchange,
             FieldTable::default(),
         )
@@ -314,6 +343,11 @@ pub async fn declare_stage(channel: &Channel, stage: &Stage) -> Result<(), BusEr
     Ok(())
 }
 
+/// The lapin kind of [`DEAD_LETTER_EXCHANGE_TYPE`]; a test pins the pair.
+fn dead_letter_exchange_kind() -> ExchangeKind {
+    ExchangeKind::Fanout
+}
+
 /// Idempotently declare all three stages. Safe to call from every producer and consumer on
 /// start-up.
 pub async fn declare_topology(channel: &Channel) -> Result<(), BusError> {
@@ -347,6 +381,34 @@ mod tests {
         assert_eq!(t["queue_defaults"]["delivery_limit"], DELIVERY_LIMIT);
     }
 
+    /// Exactly these top-level keys: a key added to the file alone fails here (and in
+    /// `test_bus.py`).
+    #[test]
+    fn top_level_keys_match_shared_topology() {
+        let t = topology();
+        let mut keys: Vec<&str> = t
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .filter(|k| !k.starts_with('$'))
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "content_type",
+                "dead_letter_headers",
+                "headers",
+                "queue_defaults",
+                "stages",
+                "topology_version",
+                "users",
+                "vhost",
+            ]
+        );
+    }
+
     #[test]
     fn stages_match_shared_topology() {
         let t = topology();
@@ -357,7 +419,9 @@ mod tests {
             assert_eq!(json["exchange"]["name"], stage.exchange);
             assert_eq!(json["exchange"]["type"], "topic");
             assert_eq!(json["dead_letter"]["exchange"], stage.dead_letter_exchange);
+            assert_eq!(json["dead_letter"]["type"], DEAD_LETTER_EXCHANGE_TYPE);
             assert_eq!(json["dead_letter"]["queue"], stage.dead_letter_queue);
+            assert_eq!(json["dead_letter"].as_object().unwrap().len(), 3);
             let queues = json["queues"].as_array().unwrap();
             assert_eq!(queues.len(), stage.queues.len(), "{}", stage.name);
             for (q, spec) in queues.iter().zip(stage.queues) {
@@ -416,27 +480,60 @@ mod tests {
     #[test]
     fn dead_letter_headers_match_shared_topology() {
         let t = topology();
-        let json = &t["dead_letter_headers"];
-        assert_eq!(json["exchange"], PIPELINE_DEAD_LETTER_EXCHANGE);
-        assert_eq!(json["kind"]["header"], HEADER_DEAD_LETTER_KIND);
-        assert_eq!(json["kind"]["values"], serde_json::json!(DEAD_LETTER_KINDS));
-        assert_eq!(json["reason"]["header"], HEADER_DEAD_LETTER_REASON);
-        assert_eq!(json["reason"]["max_bytes"], DEAD_LETTER_REASON_MAX_BYTES);
-        assert_eq!(json["stage"]["header"], HEADER_DEAD_LETTER_STAGE);
-        assert_eq!(
-            json["stage"]["values"],
-            serde_json::json!(DEAD_LETTER_STAGES)
-        );
-        // Exactly these keys: a header added to the file alone fails here.
-        let mut keys: Vec<&str> = json
-            .as_object()
+        // Exactly these keys and values: a key added to the file alone fails here.
+        let mut json = t["dead_letter_headers"].clone();
+        json.as_object_mut()
             .unwrap()
-            .keys()
-            .map(String::as_str)
-            .filter(|k| !k.starts_with('$'))
-            .collect();
-        keys.sort_unstable();
-        assert_eq!(keys, ["exchange", "kind", "reason", "stage"]);
+            .retain(|k, _| !k.starts_with('$'));
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "exchange": PIPELINE_DEAD_LETTER_EXCHANGE,
+                "authoritative_when": {
+                    "user_id": DEAD_LETTER_AUTHORITATIVE_USER_ID,
+                    "header_absent": HEADER_X_DEATH,
+                },
+                "kind": { "header": HEADER_DEAD_LETTER_KIND, "values": DEAD_LETTER_KINDS },
+                "reason": {
+                    "header": HEADER_DEAD_LETTER_REASON,
+                    "format": DEAD_LETTER_REASON_FORMAT,
+                    "max_bytes": DEAD_LETTER_REASON_MAX_BYTES,
+                },
+                "stage": { "header": HEADER_DEAD_LETTER_STAGE, "values": DEAD_LETTER_STAGES },
+            })
+        );
+    }
+
+    /// The trust rule: the broker keeps every original header when it dead-letters a message
+    /// itself, so `x-sentinel-*` headers count only on a message the pipeline published (the
+    /// broker validates `user_id` against the connection user) that the broker never
+    /// dead-lettered (no `x-death`).
+    #[test]
+    fn dead_letter_headers_are_authoritative_only_from_the_pipeline_without_x_death() {
+        assert_eq!(DEAD_LETTER_AUTHORITATIVE_USER_ID, PIPELINE.name);
+        assert!(dead_letter_headers_authoritative(Some("pipeline"), false));
+        for (user_id, has_x_death) in [
+            (Some("pipeline"), true),
+            (None, false),
+            (None, true),
+            (Some("simulator"), false),
+            (Some("Pipeline"), false),
+            (Some("pipeline "), false),
+            (Some(""), false),
+        ] {
+            assert!(
+                !dead_letter_headers_authoritative(user_id, has_x_death),
+                "{user_id:?} {has_x_death}"
+            );
+        }
+    }
+
+    #[test]
+    fn dead_letter_exchanges_are_declared_with_the_contract_type() {
+        // lapin's own type name for each kind is crate-private, so the pair is pinned here: a
+        // change to the contract type or to the declared kind alone fails.
+        assert_eq!(DEAD_LETTER_EXCHANGE_TYPE, "fanout");
+        assert_eq!(dead_letter_exchange_kind(), ExchangeKind::Fanout);
     }
 
     /// ADR 0009 §6: the pipeline publishes its own dead letters to the raw stage's dead-letter
@@ -463,7 +560,7 @@ mod tests {
             HEADER_DEAD_LETTER_STAGE,
         ];
         for (i, name) in names.iter().enumerate() {
-            assert!(name.starts_with("x-sentinel-"), "{name}");
+            assert!(name.starts_with("x-sentinel-dead-letter-"), "{name}");
             assert!(!names[i + 1..].contains(name), "{name} repeated");
             assert_ne!(*name, HEADER_UDM_VERSION);
         }
