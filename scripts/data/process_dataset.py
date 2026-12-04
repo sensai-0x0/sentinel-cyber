@@ -68,7 +68,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, TextIO
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, FormatChecker
 
 from sentinel_udm.primitives import SOURCE_TYPE_MAX_LEN
 
@@ -78,9 +78,48 @@ except ImportError:  # pragma: no cover - depends on the environment
     _yaml = None
 
 # `format` is an annotation unless a checker asserts it: without one `2026-02-30T00:00:00Z` passes
-# the Timestamp pattern. `date-time` is checked through rfc3339-validator (a jsonschema extra).
-FORMAT_CHECKER = Draft202012Validator.FORMAT_CHECKER
-REQUIRED_FORMATS = frozenset({"date-time"})  # checked at start-up: a missing one fails closed
+# the Timestamp pattern. `date-time` is checked through rfc3339-validator (a jsonschema extra);
+# `uri` and `uri-reference` (CloudEvents `dataschema` and `source`) by the RFC 3986 checks below,
+# as no URI package is in the lock. The checker is this tool's own copy: jsonschema's is shared.
+FORMAT_CHECKER = FormatChecker(formats=())
+FORMAT_CHECKER.checkers.update(Draft202012Validator.FORMAT_CHECKER.checkers)
+# Checked at start-up: a missing one fails closed.
+REQUIRED_FORMATS = frozenset({"date-time", "uri", "uri-reference"})
+
+# RFC 3986: only unreserved, reserved and percent-encoded characters; a scheme is a letter then
+# letters, digits, `+`, `-` or `.`; a relative reference has no `:` in its first segment; `[`/`]`
+# only around an IP literal host. Linear regexes (the alternatives never overlap).
+_URI_CHARS = re.compile(r"\A(?:[A-Za-z0-9._~:/?#@!$&'()*+,;=\[\]-]|%[0-9A-Fa-f]{2})*\Z", re.ASCII)
+_URI_SCHEME = re.compile(r"\A[A-Za-z][A-Za-z0-9+.-]*:", re.ASCII)
+_URI_IP_LITERAL = re.compile(
+    r"\A(?:[A-Za-z][A-Za-z0-9+.-]*:)?//(?:[^/?#@\[\]]*@)?\[[0-9A-Fa-f:.vV]+\](?::[0-9]*)?"
+    r"(?:[/?#][^\[\]]*)?\Z",
+    re.ASCII,
+)
+
+
+@FORMAT_CHECKER.checks("uri-reference")
+def is_uri_reference(value: object) -> bool:
+    """An RFC 3986 URI-reference (a URI or a relative reference). Non-strings conform."""
+    if not isinstance(value, str):
+        return True
+    if not _URI_CHARS.match(value) or value.count("#") > 1:
+        return False
+    if ("[" in value or "]" in value) and not _URI_IP_LITERAL.match(value):
+        return False
+    if _URI_SCHEME.match(value):
+        return True
+    first = re.split(r"[/?#]", value, maxsplit=1)[0]
+    return ":" not in first
+
+
+@FORMAT_CHECKER.checks("uri")
+def is_uri(value: object) -> bool:
+    """An RFC 3986 URI: a URI-reference with a scheme. Non-strings conform."""
+    if not isinstance(value, str):
+        return True
+    return is_uri_reference(value) and bool(_URI_SCHEME.match(value))
+
 
 # Raw JSON values are attacker-controlled and untyped by nature (python.md allows Any for them).
 Json = Any
@@ -1563,23 +1602,28 @@ class InputError(Exception):
     """An input could not be read (opened, stat-ed or read part way); the message is not kept."""
 
 
-def records(path: Path) -> Iterator[tuple[int, Json]]:
-    """(line number, parsed value or `Bad`). Raises InputError if the file cannot be read."""
+def records(path: Path) -> Iterator[tuple[str, Json]]:
+    """(location, parsed value or `Bad`). The location is the line number, or `[<index>]` for an
+    item of a `.json` array (`1` for a `.json` object). Raises InputError if the file cannot be
+    read."""
     try:
         yield from _records(path)
     except OSError:
         raise InputError from None  # the OS message can quote the (hostile) file name
 
 
-def _records(path: Path) -> Iterator[tuple[int, Json]]:
+def _records(path: Path) -> Iterator[tuple[str, Json]]:
     if path.suffix == ".json":
         # A whole-file document: refused by its size before it is read.
         if path.stat().st_size > MAX_JSON_BYTES:
-            yield 1, Bad("record-oversized")
+            yield "1", Bad("record-oversized")
             return
         value = parse_line(path.read_bytes())
-        for item in value if isinstance(value, list) else [value]:
-            yield 1, item
+        if isinstance(value, list):
+            for index, item in enumerate(value):
+                yield f"[{index}]", item
+        else:
+            yield "1", value
         return
     with path.open("rb") as handle:
         number = 0
@@ -1588,10 +1632,10 @@ def _records(path: Path) -> Iterator[tuple[int, Json]]:
             if len(line) > MAX_LINE_BYTES and not line.endswith(b"\n"):
                 while (rest := handle.readline(SKIP_CHUNK_BYTES)) and not rest.endswith(b"\n"):
                     pass  # skip the rest of the oversized line without holding it
-                yield number, Bad("record-oversized")
+                yield str(number), Bad("record-oversized")
                 continue
             if line.strip():
-                yield number, parse_line(line)
+                yield str(number), parse_line(line)
 
 
 # --- run ---------------------------------------------------------------------------------------
@@ -1755,7 +1799,8 @@ def render(report: Report, *, now: datetime, out_dir: Path | None, strict: bool)
         + (", ".join(f"{k} {n}" for k, n in sorted(report.by_kind.items())) or "none"),
         "",
         "## Inputs",
-        "Locations below are `#<input>:<line>`. A name that is not plain ASCII, holds Markdown or",
+        "Locations below are `#<input>:<line>`, or `#<input>:[<item>]` for an item of a `.json`",
+        "array (counted from 0). A name that is not plain ASCII, holds Markdown or",
         "control characters, or matches a label value is withheld (and not copied to --out).",
         "",
         "| # | File |",
@@ -1871,7 +1916,10 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
     now = now or datetime.now(UTC)
     if REQUIRED_FORMATS - set(FORMAT_CHECKER.checkers):
         # Without rfc3339-validator jsonschema silently skips `date-time`: fail closed instead.
-        sys.stderr.write("error: the `date-time` format checker is missing (rfc3339-validator)\n")
+        sys.stderr.write(
+            "error: a format checker (`date-time`, `uri`, `uri-reference`) is missing; "
+            "`date-time` needs rfc3339-validator\n"
+        )
         return 2
     try:
         # Every path the tool reads or writes is checked before anything is read (L1, L-C).

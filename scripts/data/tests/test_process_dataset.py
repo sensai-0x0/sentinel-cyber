@@ -1504,3 +1504,52 @@ def test_a_json_document_is_bounded_like_one_record() -> None:
     # Parsed JSON takes up to ~26x its size in Python objects: a `.json` file is read whole, so
     # its bound is the one record's bound, not 64 MiB (1.7 GB parsed).
     assert pd.MAX_JSON_BYTES <= pd.MAX_LINE_BYTES
+
+
+# --- review 4 L6: uri formats are asserted; `.json` items are located by index ------------------
+@pytest.mark.parametrize("name", ["uri", "uri-reference"])
+def test_uri_formats_are_asserted(name: str) -> None:
+    assert name in pd.FORMAT_CHECKER.checkers
+
+
+@pytest.mark.parametrize(
+    ("value", "uri", "reference"),
+    [
+        ("https://schemas.example/raw/v2", True, True),
+        ("urn:example:x", True, True),
+        ("/sentinel/simulator/reference-scenario", False, True),
+        ("relative/path?q=1#frag", False, True),
+        ("http://[2001:db8::1]:8080/x", True, True),
+        ("has a space", False, False),
+        ("1abc:no-scheme", False, False),
+        ("bad%zzescape", False, False),
+        ("two#frag#s", False, False),
+        ("brackets[in]path", False, False),
+    ],
+)
+def test_uri_checks(value: str, uri: bool, reference: bool) -> None:
+    assert pd.FORMAT_CHECKER.conforms(value, "uri") is uri
+    assert pd.FORMAT_CHECKER.conforms(value, "uri-reference") is reference
+
+
+def test_a_bad_envelope_uri_is_rejected(tmp_path: Path) -> None:
+    bad_source = copy.deepcopy(RAW)
+    bad_source["source"] = "not a uri reference"
+    bad_schema = copy.deepcopy(RAW)
+    bad_schema["dataschema"] = "relative/only"
+    code, report, clean = _run(tmp_path, [bad_source, bad_schema, RAW])
+    assert (code, len(clean)) == (1, 1)
+    assert "| error | raw | sysmon | `envelope-format` | `source` |" in report
+    assert "| error | raw | sysmon | `envelope-format` | `dataschema` |" in report
+
+
+def test_json_array_items_are_located_by_index(tmp_path: Path) -> None:
+    bad = copy.deepcopy(RAW)
+    bad["time"] = "2026-11-20T09:12:03"
+    data = tmp_path / "in" / "data.json"
+    data.parent.mkdir()
+    data.write_text(json.dumps([bad, RAW, bad]), encoding="utf-8")
+    assert pd.main([str(data), "--report-dir", str(tmp_path / "reports")], now=NOW) == 1
+    report = _report_of(tmp_path)
+    assert "#1:[0], #1:[2]" in report
+    assert "#1:1" not in report
