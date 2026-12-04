@@ -5,18 +5,25 @@ A dataset is passed along (to the pipeline, a replay, another team) only after t
 
 1. **Redact.** Label material is removed: scenario IDs and names, labels, expected outcomes,
    ground-truth documents and references, planted-indicator markers. Telemetry is kept as it is.
-   Keys match in any spelling (case, separators, Unicode width, zero-width and bidi characters;
-   see `canon`). The bare words `scenario`, `malicious` and `verdict` are also ordinary telemetry
-   in some sources (a proxy's or an intel feed's own verdict); they are treated as labels and
-   removed, failing closed, except inside source-native content (`data`, `raw_data`, `unmapped`)
-   when a source input contract declares the property as telemetry.
-   Strings are checked too: a scenario ID or catalogue name in any case, with any dash, `_`,
-   space or no separator at all, or a label key written as `key=value` / `"key":` inside free
-   text, redacts the whole string; a string that is a JSON document is parsed and redacted
-   field by field. Fail-closed cost: ordinary text such as `Expected: 3` is redacted too.
-   Known limits, not detected: label text that is encoded inside a value (base64 or UTF-16, e.g.
-   a PowerShell `-enc` argument, or URL-encoded beyond `%2D`/`%5F`), reversed or otherwise
-   transformed text, and homoglyphs from other scripts.
+   Keys match in any spelling (case, separators, Unicode width, controls, zero-width, bidi and
+   other invisible characters; see `canon`), and a label stem anywhere in a key counts
+   (`attack_scenario_id`, `is_red_team`; see LABEL_*). The bare words `scenario`, `malicious` and
+   `verdict` are also ordinary telemetry in some sources (a proxy's or an intel feed's own
+   verdict); they are treated as labels and removed, failing closed, except inside source-native
+   content (`data`, `raw_data`, `unmapped`) where the record's own source input contract
+   declares that property at that path.
+   Strings are checked too, after dropping invisible characters (Cc, Cf, Mn, Me): a scenario ID
+   or catalogue name in any case, with any separator or none at all; a label key written as
+   `key=value`, `"key":` or `<key>`; or a strong label stem (`groundtruth`, `scenario...`,
+   `expected...`, `verdict`) in any syntax (a Python repr, XML, prose) redacts the whole string.
+   A string that is a JSON document is parsed and redacted field by field; one that starts like
+   JSON but does not parse is redacted whole. Fail-closed cost: ordinary text such as
+   `Expected: 3` or `scenario 4 passed` is redacted too.
+   Known limits, not detected: label text that is encoded inside a value (base64, e.g. a
+   PowerShell `-enc` argument, or URL-encoded beyond `%2D`/`%5F`), reversed or otherwise
+   transformed text, a label key followed by neither `:` nor `=` (`is_malicious true`), and
+   homoglyphs from other scripts. `data_base64` that decodes to binary or to text holding NUL
+   (UTF-16) is rejected as uncheckable.
 2. **Normalise time.** Every Sentinel-owned timestamp becomes RFC 3339 UTC with a `Z` (the
    CloudEvents `time`, the OCSF `time_dt`). An offset is converted. A timestamp without a zone
    is never guessed: the record is rejected. Source-native timestamps inside `data` are left as
@@ -30,20 +37,26 @@ A dataset is passed along (to the pipeline, a replay, another team) only after t
      `class_uid * 100 + activity_id`, `category_uid` is the class's category (an extension
      class such as 201004 carries the extension in its high digits), and `time` equals `time_dt`.
 
-Every difference goes into `reports/data/schema-inconsistency-<UTC time>.md`. The report holds
-codes, counts, field paths and line numbers, never a field value: event content is hostile and
-may carry label material.
+Every difference goes into `reports/data/schema-inconsistency-<UTC time>.md`, created new (a
+`-<n>` suffix if the name is taken; never through a symlink, never replacing a file). The report
+holds codes, counts, field paths, canonical class and source names and line numbers, never a field
+value: event content is hostile and may carry label material.
+
+The tool never reads a ground-truth path: every input, the catalogue, each source contract file
+and every output path is refused if it is, resolves into or is the same file as ground truth.
+Files under a directory argument that are symlinks, or resolve outside it, are skipped and
+counted.
 
     uv run python scripts/data/process_dataset.py INPUT... [--out DIR] [--report-dir DIR] [--strict]
 
 Inputs are `.ndjson`/`.jsonl` files (one JSON object per line), `.json` files (an object or an
-array) or directories of them. Without `--out` the files are only checked. With it, each input is
-written (to a temp file, then linked into place) under its path relative to the cwd, or, outside
-the cwd, `<directory argument name>/<path under it>`; an input whose name is unsafe to print is
-written as `input-<n>.ndjson`. `--out` may not be or lie inside an input directory, no output may be
-an input, no two inputs may write the same file, and no existing file is ever replaced (use a new or
-empty `--out`). Exit status: 0 clean, 1 records rejected or (without `--out`) label material found,
-2 usage error.
+array, at most 4 MiB) or directories of them. Without `--out` the files are only checked. With it,
+each input is written (to a temp file, then linked into place) under its path relative to the
+cwd, or, outside the cwd, `<directory argument name>/<path under it>`; an input whose name is unsafe
+to print is written as `input-<n>.ndjson`. `--out` may not be or lie inside an input directory, no
+output may be an input, no two inputs may write the same file, and no existing file is ever
+replaced (use a new or empty `--out`). Exit status: 0 clean, 1 records rejected or (without
+`--out`) label material found, 2 usage error (or the report could not be written).
 """
 
 from __future__ import annotations
@@ -52,6 +65,7 @@ import argparse
 import base64
 import binascii
 import contextlib
+import errno
 import importlib
 import json
 import math
@@ -61,13 +75,13 @@ import sys
 import tempfile
 import unicodedata
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, TextIO
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, FormatChecker
 
 from sentinel_udm.primitives import SOURCE_TYPE_MAX_LEN
 
@@ -77,9 +91,48 @@ except ImportError:  # pragma: no cover - depends on the environment
     _yaml = None
 
 # `format` is an annotation unless a checker asserts it: without one `2026-02-30T00:00:00Z` passes
-# the Timestamp pattern. `date-time` is checked through rfc3339-validator (a jsonschema extra).
-FORMAT_CHECKER = Draft202012Validator.FORMAT_CHECKER
-REQUIRED_FORMATS = frozenset({"date-time"})  # checked at start-up: a missing one fails closed
+# the Timestamp pattern. `date-time` is checked through rfc3339-validator (a jsonschema extra);
+# `uri` and `uri-reference` (CloudEvents `dataschema` and `source`) by the RFC 3986 checks below,
+# as no URI package is in the lock. The checker is this tool's own copy: jsonschema's is shared.
+FORMAT_CHECKER = FormatChecker(formats=())
+FORMAT_CHECKER.checkers.update(Draft202012Validator.FORMAT_CHECKER.checkers)
+# Checked at start-up: a missing one fails closed.
+REQUIRED_FORMATS = frozenset({"date-time", "uri", "uri-reference"})
+
+# RFC 3986: only unreserved, reserved and percent-encoded characters; a scheme is a letter then
+# letters, digits, `+`, `-` or `.`; a relative reference has no `:` in its first segment; `[`/`]`
+# only around an IP literal host. Linear regexes (the alternatives never overlap).
+_URI_CHARS = re.compile(r"\A(?:[A-Za-z0-9._~:/?#@!$&'()*+,;=\[\]-]|%[0-9A-Fa-f]{2})*\Z", re.ASCII)
+_URI_SCHEME = re.compile(r"\A[A-Za-z][A-Za-z0-9+.-]*:", re.ASCII)
+_URI_IP_LITERAL = re.compile(
+    r"\A(?:[A-Za-z][A-Za-z0-9+.-]*:)?//(?:[^/?#@\[\]]*@)?\[[0-9A-Fa-f:.vV]+\](?::[0-9]*)?"
+    r"(?:[/?#][^\[\]]*)?\Z",
+    re.ASCII,
+)
+
+
+@FORMAT_CHECKER.checks("uri-reference")
+def is_uri_reference(value: object) -> bool:
+    """An RFC 3986 URI-reference (a URI or a relative reference). Non-strings conform."""
+    if not isinstance(value, str):
+        return True
+    if not _URI_CHARS.match(value) or value.count("#") > 1:
+        return False
+    if ("[" in value or "]" in value) and not _URI_IP_LITERAL.match(value):
+        return False
+    if _URI_SCHEME.match(value):
+        return True
+    first = re.split(r"[/?#]", value, maxsplit=1)[0]
+    return ":" not in first
+
+
+@FORMAT_CHECKER.checks("uri")
+def is_uri(value: object) -> bool:
+    """An RFC 3986 URI: a URI-reference with a scheme. Non-strings conform."""
+    if not isinstance(value, str):
+        return True
+    return is_uri_reference(value) and bool(_URI_SCHEME.match(value))
+
 
 # Raw JSON values are attacker-controlled and untyped by nature (python.md allows Any for them).
 Json = Any
@@ -96,9 +149,22 @@ RESTRICTED_ROOTS = (ROOT / "data", ROOT / "simulator" / "data")
 DATA_SUFFIXES = (".ndjson", ".jsonl", ".json")
 MAX_LINE_BYTES = 4 * 1024 * 1024  # the normaliser's record limit (sentinel-normalise)
 MAX_LOCATIONS = 5
-MAX_JSON_BYTES = 64 * 1024 * 1024  # a `.json` document is read whole: refused above this size
+# A `.json` document is read and parsed whole, and parsed JSON takes up to ~26x its size in Python
+# objects (small dicts and strings). At the record limit that is ~100 MiB, the same worst case as
+# one NDJSON line; the old 64 MiB bound let one file take ~1.7 GB. A larger dataset goes in NDJSON,
+# which is read one line at a time. Refused above this size, before it is read.
+MAX_JSON_BYTES = MAX_LINE_BYTES
 SKIP_CHUNK_BYTES = 1024 * 1024
 MAX_FINDINGS = 1000  # distinct report rows per table; the rest are counted in an overflow row
+MAX_REPORT_SUFFIX = 1000  # `<name>-<n>.md` tried when the report's name is taken
+# The report is created, never opened: an existing file or a symlink at its name is left alone.
+REPORT_FLAGS = (
+    os.O_WRONLY
+    | os.O_CREAT
+    | os.O_EXCL
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_CLOEXEC", 0)
+)
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 # --- label material ---------------------------------------------------------------------------
@@ -107,19 +173,28 @@ EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 # `scenarioId`, `Scenario ID`, `scenario.id` and `scen<ZWSP>ario_id` are all `scenarioid`. A
 # dotted key (`attack.labels.scenario_id`, a flattened OCSF `unmapped` key) is also checked part
 # by part. Rules, on the canonical form of the whole key and of each part:
-#   - strong: starts with scenario<more>, groundtruth, expected or planted; contains verdict or
-#     groundtruth; or is one of LABEL_WORDS. Removed everywhere.
+#   - strong: contains scenario, groundtruth or verdict anywhere (`attackscenarioid`,
+#     `emulationscenario`, `threatverdict`); starts with expected, planted, redteam or isredteam;
+#     has `red` `team` as words anywhere (`is_red_team`, `opRedTeam`; words split at separators
+#     and case changes, so `sharedTeam`, `securedTeamId` and `credTeam` stay telemetry); or is one
+#     of LABEL_WORDS, with or without a plural `s` (`attacklabels`). Removed everywhere.
 #   - weak: exactly `scenario`, `malicious` or `verdict`. These words are also ordinary telemetry
 #     in some sources (a proxy's or an intel feed's own `malicious` flag or `verdict`, a workflow
 #     tool's `scenario`). Decision (L4): they are labels everywhere, failing closed, EXCEPT inside
-#     source-native content (`data`, `data_base64`, OCSF `raw_data` and `unmapped`) when a source
-#     input contract (`data-model/v1/sources`) declares that property: the contract is the
-#     reviewed statement that the source emits it as telemetry. No contract declares one today.
+#     source-native content (`data`, `data_base64`, OCSF `raw_data` and `unmapped`) when the input
+#     contract of the record's own source (`data-model/v1/sources/<sentinelsourcetype>`, for an
+#     event its `metadata.log_provider`) declares that property at that path (`Telemetry`): the
+#     contract is the reviewed statement that the source emits it as telemetry there. In free
+#     text a weak word is exempt if that source's contract declares it anywhere. No contract
+#     declares one today.
 #   - a namespaced key (`sentinel`, `simulator`, `sim` or `x` followed by a weak or strong key,
 #     e.g. `sentinelscenario`, `x-scenario-id`) is always strong.
 # Known limit: homoglyphs from other scripts (a Cyrillic es for a Latin c) are not folded.
-LABEL_PREFIXES = ("groundtruth", "expected", "planted")
-LABEL_INFIXES = ("verdict", "groundtruth")
+LABEL_PREFIXES = ("expected", "planted", "redteam", "isredteam")
+LABEL_INFIXES = ("scenario", "groundtruth", "verdict")
+# Words a key is split into (`red_team`, `opRedTeam`), and the stem matched only at a word start.
+KEY_WORD_BREAK = re.compile(r"[^0-9A-Za-z]+|(?<=[a-z0-9])(?=[A-Z])")
+LABEL_WORD_STEMS = ("redteam",)
 LABEL_WORDS = frozenset(
     {
         "gtlabel",
@@ -130,7 +205,7 @@ LABEL_WORDS = frozenset(
         "attacklabel",
         "maliciousindicator",
         "injectedby",
-        "redteam",
+        "truelabel",
     }
 )
 WEAK_LABEL_WORDS = frozenset({"scenario", "malicious", "verdict"})
@@ -139,14 +214,17 @@ LABEL_NAMESPACES = ("sentinel", "simulator", "sim", "x")
 _INVISIBLE_LETTERS = dict.fromkeys((0x115F, 0x1160, 0x3164, 0xFFA0))
 NOT_ALNUM = re.compile(r"[^0-9a-z]+", re.ASCII)
 KEY_PARTS = re.compile(r"[./:\\]")
-# Characters that render as nothing (soft hyphen, zero-width, bidi controls, BOM, Hangul fillers):
-# dropped before a value is matched. `_` is read as `-`.
-_VALUE_FOLD: dict[int, int | None] = {
-    **dict.fromkeys((0x00AD, 0x180E, 0xFEFF, 0x115F, 0x1160, 0x3164, 0xFFA0)),
-    **dict.fromkeys(range(0x200B, 0x2010)),
-    **dict.fromkeys(range(0x202A, 0x202F)),
-    **dict.fromkeys(range(0x2060, 0x2070)),
-    # Every dash reads as `-`: hyphens, en/em dashes, minus signs, small and full-width hyphens.
+# Characters that render as nothing are dropped before a value is matched (`fold_value`): every
+# control (Cc), format character (Cf: soft hyphen, zero-width, bidi controls, BOM, tag characters,
+# U+061C), combining mark (Mn, Me), the braille blank and the Hangul fillers.
+_INVISIBLE_CATEGORIES = frozenset({"Cc", "Cf", "Mn", "Me"})
+_INVISIBLE_EXTRA = frozenset({0x2800, 0x115F, 0x1160, 0x3164, 0xFFA0})
+_ASCII_INVISIBLE = (*range(0x20), 0x7F)
+_ASCII_DROP: dict[int, int | None] = dict.fromkeys(_ASCII_INVISIBLE)
+_ASCII_SPACE: dict[int, int | None] = dict.fromkeys(_ASCII_INVISIBLE, ord(" "))
+# Every dash reads as `-`: hyphens, en/em dashes, minus signs, small and full-width hyphens.
+# `_` is read as `-` too.
+_DASHES: dict[int, int | None] = {
     **dict.fromkeys((*range(0x2010, 0x2016), 0x02D7, 0x2043, 0x2212, 0x2E3A, 0x2E3B), ord("-")),
     **dict.fromkeys((0xFE58, 0xFE63, 0xFF0D), ord("-")),
     ord("_"): ord("-"),
@@ -186,6 +264,7 @@ LABEL_KEYS = frozenset(
         "malicious_indicator",
         "injected_by",
         "red_team",
+        "true_label",
     }
 )
 # CloudEvents extensions Sentinel defines. Any other `sentinel*` extension is not in the contract
@@ -210,6 +289,18 @@ LABEL_ENTRY_JOIN = re.compile(r"[,;|]")
 # A token starts only where the previous character cannot extend it: without the lookbehind, a
 # long run of token characters is re-scanned from every position (quadratic, a ReDoS).
 KEY_IN_TEXT = re.compile(r"(?<![a-z0-9_.-])([a-z0-9_.-]+)[\"']?\s*[:=]", re.ASCII)
+# An XML or HTML tag name in free text (`<GroundTruth>1</GroundTruth>`): checked like a key.
+TAG_IN_TEXT = re.compile(r"<\s*/?\s*([a-z0-9_.:-]+)", re.ASCII)
+# Strong label stems looked for in the letters-and-digits-only free text (`squash`), so any syntax
+# around a key (`{'ground truth': 1}`, `Expected outcome: x`) does not hide it: `groundtruth`
+# anywhere, `scenario` followed by anything, `expected` at the start of a word (not `unexpected`),
+# and the weak `verdict` anywhere unless the source contract declares it.
+STEMS_ANYWHERE = re.compile(r"groundtruth|scenario[0-9a-z]", re.ASCII)
+# A string that starts like a JSON (or Python repr) object or array of strings: `{"`, `{'`, `{}`,
+# `[{`, `[[`, `["`, `['`, `[]`. If it does not parse it is replaced whole (fail closed). A braced
+# GUID (`{213AD3D6-...}`), a script block or a `[INFO]` prefix does not start like one; it is
+# checked as free text.
+JSON_LIKE = re.compile(r"""\A(?:\{\s*["'}]|\[\s*[\[{"'\]])""")
 # Characters before an embedded JSON document that do not stop it being one.
 JSON_LEAD = "\ufeff \t\r\n"
 LABEL_ENTRY_WORDS = (
@@ -227,6 +318,9 @@ LABEL_ENTRY_NAME_FIELDS = frozenset({"key", "name", "k", "label", "tag"})
 SCENARIO_ID = re.compile(
     r"scn--[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.ASCII
 )
+# The same ID on the letters-and-digits-only string (`squash`), so no separator hides it: spaces,
+# one dash, dots, slashes or none at all (`scn  1234abcd 5678 ...`, `scn1234abcd5678...`).
+SCENARIO_ID_SQUASHED = re.compile(r"scn[0-9a-f]{32}", re.ASCII)
 REDACTED = "[redacted]"
 # A Scenario document (ground truth) is dropped whole. Canonical forms.
 GROUND_TRUTH_SHAPE = frozenset({"expectedincidents", "benignrefs"})
@@ -344,6 +438,7 @@ class Report:
     # Beyond MAX_FINDINGS distinct rows, occurrences are counted here (one overflow row each).
     findings_overflow: int = 0
     catalogue_names: int | None = None  # scenario names checked, or None: catalogue not read
+    skipped: int = 0  # files in an input directory that are symlinks or resolve outside it
     redactions_overflow: int = 0
 
     def add(self, finding: Finding, where: str) -> None:
@@ -384,7 +479,8 @@ class Paths:
     property of the canonical schema, of a source input contract, a CloudEvents attribute or a
     label key from this tool's own vocabulary (a dotted key, such as an OCSF `unmapped` key,
     counts if every part does). Anything else, and anything that matches a label value, is `?`.
-    Array indices collapse to `[]`.
+    Array indices collapse to `[]`. A walk renders each level once (`child`), so a hit deep in a
+    record costs one segment, not its whole path (L4).
     """
 
     def __init__(self, known: frozenset[str], is_label_value: Callable[[str], bool]) -> None:
@@ -398,24 +494,125 @@ class Paths:
             and not self._is_label_value(part)
         )
 
-    def __call__(self, parts: Iterable[str | int]) -> str:
-        out: list[str] = []
+    def child(self, prefix: str, part: str | int) -> str:
+        """The rendered path `prefix` ("" for the root) one level down."""
+        if isinstance(part, int):
+            return f"{prefix}[]"
+        if self.printable(str(part)):
+            return f"{prefix}.{part}" if prefix else str(part)
+        return f"{prefix}.?" if prefix else "?"
+
+    def prefix(self, parts: Iterable[str | int]) -> str:
+        out = ""
         for part in parts:
-            if isinstance(part, int):
-                out.append("[]")
-            elif self.printable(str(part)):
-                out.append(f".{part}" if out else str(part))
-            else:
-                out.append(".?" if out else "?")
-        return "".join(out).replace(".[]", "[]") or "(root)"
+            out = self.child(out, part)
+        return out
+
+    @staticmethod
+    def show(prefix: str) -> str:
+        return prefix or "(root)"
+
+    def __call__(self, parts: Iterable[str | int]) -> str:
+        return self.show(self.prefix(parts))
 
 
-def known_keys(canonical: Json, source_dir: Path) -> frozenset[str]:
+def known_keys(canonical: Json, contracts: Iterable[Json]) -> frozenset[str]:
     """Key names the report may print (see `Paths`)."""
     keys = schema_keys(canonical) | set(CLOUDEVENTS_CONTEXT) | SENTINEL_EXTENSIONS | LABEL_KEYS
-    for path in sorted(source_dir.glob("*.schema.json")):
-        keys |= schema_keys(json.loads(path.read_text(encoding="utf-8")))
+    for contract in contracts:
+        keys |= schema_keys(contract)
     return frozenset(keys)
+
+
+def load_contracts(source_dir: Path, restricted: Restricted | None) -> dict[str, Json]:
+    """Every source input contract, by source type. Each file is refused, resolved, if it is or
+    lies under ground truth (a symlink or a hard link in an ordinary directory, L3): UsageError."""
+    contracts: dict[str, Json] = {}
+    for path in sorted(source_dir.glob("*.schema.json")):
+        refuse_restricted(path, restricted)
+        contracts[path.name.removesuffix(".schema.json")] = json.loads(
+            path.read_text(encoding="utf-8")
+        )
+    return contracts
+
+
+def canon_parts(name: str) -> tuple[str, ...]:
+    """A key as canonical parts: a dotted key (`winlog.event_data`) is several."""
+    parts = (canon(part) for part in KEY_PARTS.split(unicodedata.normalize("NFKC", name)))
+    return tuple(part for part in parts if part)
+
+
+def relative_parts(path: list[str | int]) -> tuple[str, ...]:
+    """A path under the source content (`data`, `raw_data`, ...) as canonical parts; array
+    indices are dropped, like `items` in a schema."""
+    return tuple(piece for part in path[1:] if isinstance(part, str) for piece in canon_parts(part))
+
+
+# Keywords whose subschemas describe the same instance location (`properties` adds a level).
+SCHEMA_IN_PLACE = (
+    "allOf",
+    "anyOf",
+    "oneOf",
+    "not",
+    "if",
+    "then",
+    "else",
+    "items",
+    "prefixItems",
+    "contains",
+    "additionalProperties",
+    "unevaluatedProperties",
+    "unevaluatedItems",
+)
+MAX_TELEMETRY_PATHS = 100_000  # a recursive `$ref` stops expanding here
+
+
+@dataclass(frozen=True, slots=True)
+class Telemetry:
+    """What one source's input contract declares as its telemetry, in canonical form: the
+    property paths under the source content, and their last names (for free text)."""
+
+    paths: frozenset[tuple[str, ...]] = frozenset()
+    names: frozenset[str] = frozenset()
+
+    @classmethod
+    def of(cls, contract: Json) -> Telemetry:
+        paths: set[tuple[str, ...]] = set()
+        _declared(contract, contract, (), paths, set())
+        return cls(frozenset(paths), frozenset(path[-1] for path in paths))
+
+
+def _declared(
+    node: Json,
+    root: Json,
+    prefix: tuple[str, ...],
+    out: set[tuple[str, ...]],
+    seen: set[tuple[str, tuple[str, ...]]],
+) -> None:
+    if isinstance(node, list):
+        for child in node:
+            _declared(child, root, prefix, out, seen)
+        return
+    if not isinstance(node, dict) or len(out) > MAX_TELEMETRY_PATHS or len(prefix) > MAX_DEPTH:
+        return
+    properties = node.get("properties")
+    if isinstance(properties, dict):
+        for name, child in properties.items():
+            here = (*prefix, *canon_parts(name))
+            if here != prefix:
+                out.add(here)
+            _declared(child, root, here, out, seen)
+    for keyword in SCHEMA_IN_PLACE:
+        if keyword in node:
+            _declared(node[keyword], root, prefix, out, seen)
+    ref = node.get("$ref")
+    if isinstance(ref, str) and ref.startswith("#/") and (ref, prefix) not in seen:
+        seen.add((ref, prefix))
+        target: Json = root
+        for escaped in ref[2:].split("/"):
+            token = escaped.replace("~1", "/").replace("~0", "~")
+            target = target.get(token) if isinstance(target, dict) else None
+        _declared(target, root, prefix, out, seen)
 
 
 def canon(name: str) -> str:
@@ -430,7 +627,7 @@ def label_rule(key: str) -> str | None:
         return "weak"
     if (
         key in LABEL_WORDS
-        or (key.startswith("scenario") and key != "scenario")
+        or (key.endswith("s") and key[:-1] in LABEL_WORDS)
         or key.startswith(LABEL_PREFIXES)
         or any(infix in key for infix in LABEL_INFIXES)
     ):
@@ -446,10 +643,31 @@ def label_key(name: str) -> str | None:
     found: str | None = None
     for part in {name, *KEY_PARTS.split(unicodedata.normalize("NFKC", name))}:
         rule = label_rule(canon(part))
-        if rule == "strong":
-            return rule
+        if rule == "strong" or stem_at_word_start(part):
+            return "strong"
         found = found or rule
     return found
+
+
+def stem_at_word_start(name: str) -> bool:
+    """Whether a LABEL_WORD_STEMS stem starts at a word of the key (see KEY_WORD_BREAK)."""
+    pieces: list[str] = []
+    starts: set[int] = set()
+    length = 0
+    for word in KEY_WORD_BREAK.split(unicodedata.normalize("NFKC", name)):
+        piece = canon(word)
+        if piece:
+            starts.add(length)
+            pieces.append(piece)
+            length += len(piece)
+    joined = "".join(pieces)
+    for stem in LABEL_WORD_STEMS:
+        at = joined.find(stem)
+        while at != -1:
+            if at in starts:
+                return True
+            at = joined.find(stem, at + 1)
+    return False
 
 
 def is_metadata_labels(path: list[str | int], name: str) -> bool:
@@ -496,12 +714,20 @@ def schema_keys(node: Json) -> set[str]:
     return keys
 
 
-def contract_keys(source_dir: Path) -> frozenset[str]:
-    """Canonical forms of the properties the source input contracts declare."""
-    keys: set[str] = set()
-    for path in sorted(source_dir.glob("*.schema.json")):
-        keys |= schema_keys(json.loads(path.read_text(encoding="utf-8")))
-    return frozenset(canon(key) for key in keys)
+def canonical_classes(node: Json) -> frozenset[int]:
+    """The OCSF classes the canonical schema defines: every `const`/`enum` integer of a
+    `class_uid` property. The report names a class only if it is one of these."""
+    found: set[int] = set()
+    if isinstance(node, dict):
+        for name, child in node.items():
+            if name == "class_uid" and isinstance(child, dict):
+                values = [child.get("const"), *(child.get("enum") or [])]
+                found.update(v for v in values if type(v) is int)
+            found |= canonical_classes(child)
+    elif isinstance(node, list):
+        for child in node:
+            found |= canonical_classes(child)
+    return frozenset(found)
 
 
 def catalogue_names(path: Path) -> tuple[str, ...]:
@@ -599,18 +825,35 @@ def classify_native_time(text: str) -> str | None:
 
 
 # --- redaction ---------------------------------------------------------------------------------
-def fold_value(text: str) -> str:
-    """A string as label values are matched: NFKC, case-folded, combining marks (Mn) and invisible
-    characters dropped, every dash and `_` (also percent-encoded) read as `-` (so
-    `B02_Support_Escalation`, `b02\u2013support` and `SCN__...` match)."""
+def invisible(char: str) -> bool:
+    """Whether a character renders as nothing (see _INVISIBLE_*)."""
+    return unicodedata.category(char) in _INVISIBLE_CATEGORIES or ord(char) in _INVISIBLE_EXTRA
+
+
+def fold_value(text: str, *, invisible_as: str = "") -> str:
+    """A string as label values are matched: NFKC, case-folded, invisible characters (controls,
+    format characters, combining marks; see `invisible`) dropped, every dash and `_` (also
+    percent-encoded) read as `-` (so `B02_Support_Escalation`, `b02\u2013support` and `SCN__...`
+    match). With `invisible_as=" "` invisible characters read as a space instead (`folds`)."""
     folded = unicodedata.normalize("NFKC", text).casefold()
-    if not folded.isascii():
+    if folded.isascii():
+        folded = folded.translate(_ASCII_SPACE if invisible_as else _ASCII_DROP)
+    else:
         decomposed = unicodedata.normalize("NFKD", folded)
-        folded = "".join(c for c in decomposed if unicodedata.category(c) != "Mn")
-    folded = folded.translate(_VALUE_FOLD)
+        folded = "".join(invisible_as if invisible(c) else c for c in decomposed)
+    folded = folded.translate(_DASHES)
     for encoded in _PERCENT_DASHES:
         folded = folded.replace(encoded, "-")
     return folded
+
+
+def folds(text: str) -> tuple[str, ...]:
+    """The folded forms a key token is looked for in: invisible characters dropped (so
+    `is_mal<NUL>icious` is one token) and, if that differs, read as a space (so
+    `ab<NUL>is_malicious` is two). Either form holding a label key is enough (fail closed)."""
+    dropped = fold_value(text)
+    spaced = fold_value(text, invisible_as=" ")
+    return (dropped,) if spaced == dropped else (dropped, spaced)
 
 
 def squash(folded: str) -> str:
@@ -619,18 +862,38 @@ def squash(folded: str) -> str:
     return NOT_ALNUM.sub("", folded)
 
 
+def word_start_find(folded: str, stem: str) -> bool:
+    """Whether `stem` occurs in the squashed text starting at the start of a word of `folded`
+    (`ex pected` counts: the stem may run across words, but must start one)."""
+    pieces: list[str] = []
+    starts: set[int] = set()
+    length = 0
+    for word in NOT_ALNUM.split(folded):
+        if word:
+            starts.add(length)
+            pieces.append(word)
+            length += len(word)
+    joined = "".join(pieces)
+    at = joined.find(stem)
+    while at != -1:
+        if at in starts:
+            return True
+        at = joined.find(stem, at + 1)
+    return False
+
+
 class Redactor:
     def __init__(
         self,
         names: tuple[str, ...],
-        telemetry: frozenset[str] = frozenset(),
+        telemetry: Mapping[str, Telemetry] | None = None,
         known: frozenset[str] = frozenset(),
     ) -> None:
         folded = sorted({fold_value(name) for name in names})
         self._names = re.compile("|".join(map(re.escape, folded))) if folded else None
         squashed = sorted({squash(name) for name in folded} - {""})
         self._squashed = re.compile("|".join(map(re.escape, squashed))) if squashed else None
-        self._telemetry = telemetry  # canonical keys a source contract declares (weak words)
+        self._telemetry = dict(telemetry or {})  # by source type (weak words)
         self.paths = Paths(known, self.value)
 
     def value(self, text: str) -> bool:
@@ -640,17 +903,30 @@ class Redactor:
     def _folded_value(self, folded: str) -> bool:
         if SCENARIO_ID.search(folded) or (self._names and self._names.search(folded)):
             return True
-        return bool(self._squashed and self._squashed.search(squash(folded)))
+        squashed = squash(folded)
+        if SCENARIO_ID_SQUASHED.search(squashed):
+            return True
+        return bool(self._squashed and self._squashed.search(squashed))
 
-    def is_label_key(self, name: str, *, in_source: bool) -> bool:
+    def is_label_key(
+        self, name: str, path: list[str | int], telemetry: Telemetry | None = None
+    ) -> bool:
+        """Whether a key at `path` is a label. `telemetry` is the record's source contract
+        inside source content, else None: a weak word is exempt only where it declares it."""
         if self.value(name):  # a key that is a scenario ID or name is itself a label
             return True
-        return self._key_rule(name, in_source=in_source)
-
-    def _key_rule(self, name: str, *, in_source: bool) -> bool:
         rule = label_key(name)
-        if rule == "weak" and in_source:
-            return canon(name) not in self._telemetry
+        if rule == "weak" and telemetry is not None:
+            return (*relative_parts(path), *canon_parts(name)) not in telemetry.paths
+        return rule is not None
+
+    @staticmethod
+    def _token_rule(token: str, telemetry: Telemetry | None) -> bool:
+        """A key token in free text: a weak word is exempt if the source declares it anywhere."""
+        rule = label_key(token)
+        if rule == "weak" and telemetry is not None:
+            parts = canon_parts(token)
+            return not parts or parts[-1] not in telemetry.names
         return rule is not None
 
     def walk(
@@ -659,60 +935,104 @@ class Redactor:
         path: list[str | int],
         hits: list[tuple[str, str]],
         *,
-        in_source: bool = False,
+        telemetry: Telemetry | None = None,
+        where: str | None = None,
     ) -> Json:
+        """Redact `node` at `path`. `where` is `path` already rendered (`Paths.prefix`); each
+        level is rendered once, from its parent's. `path` is extended and restored in place, never
+        copied per key: a wide object deep in a record stays linear (L4)."""
+        if where is None:
+            where = self.paths.prefix(path)
         if isinstance(node, dict):
             kept: dict[str, Any] = {}
             for name, child in node.items():
-                here = [*path, name]
-                if self.is_label_key(name, in_source=in_source):
-                    hits.append(("label-key", self.paths(here)))
+                here = self.paths.child(where, name)
+                if self.is_label_key(name, path, telemetry):
+                    hits.append(("label-key", self.paths.show(here)))
                     continue
                 value = child
                 if isinstance(child, list) and is_metadata_labels(path, name):
                     value = self._entries(child, here, hits)
-                kept[name] = self.walk(value, here, hits, in_source=in_source)
+                path.append(name)
+                try:
+                    kept[name] = self.walk(value, path, hits, telemetry=telemetry, where=here)
+                finally:
+                    path.pop()
             return kept
         if isinstance(node, list):
-            return [
-                self.walk(child, [*path, i], hits, in_source=in_source)
-                for i, child in enumerate(node)
-            ]
+            items: list[Any] = []
+            here = self.paths.child(where, 0)
+            for i, child in enumerate(node):
+                path.append(i)
+                try:
+                    items.append(self.walk(child, path, hits, telemetry=telemetry, where=here))
+                finally:
+                    path.pop()
+            return items
         if isinstance(node, str):
-            return self._string(node, path, hits, in_source=in_source)
+            return self._string(node, path, hits, telemetry=telemetry, where=where)
         return node
 
     def _string(
-        self, text: str, path: list[str | int], hits: list[tuple[str, str]], *, in_source: bool
+        self,
+        text: str,
+        path: list[str | int],
+        hits: list[tuple[str, str]],
+        *,
+        telemetry: Telemetry | None,
+        where: str | None = None,
     ) -> Json:
         """A string. An embedded JSON object/array (after any BOM or whitespace) is parsed,
         redacted and re-serialised, only if something was removed, so clean `raw_data` stays byte
-        for byte. Any other string is redacted whole if it holds a label value or a label key
-        token (free text such as a syslog line with JSON after its prefix)."""
+        for byte; one that starts like JSON (JSON_LIKE) but does not parse is replaced whole. Any
+        other string is redacted whole if it holds a label value, a label key token (`key=value`,
+        `"key":`, `<key>`) or a strong label stem in any syntax (free text such as a syslog line
+        with JSON after its prefix, a Python repr or XML)."""
+        if where is None:
+            where = self.paths.prefix(path)
         document = text.lstrip(JSON_LEAD)
         if document[:1] in {"{", "["}:
             try:
                 embedded = parse_json(document)
             except ValueError:
                 embedded = None
+                if JSON_LIKE.match(document):
+                    # Starts like JSON but does not parse (trailing text, a Python repr, an
+                    # integer over 4300 digits): its keys cannot be checked, so fail closed.
+                    hits.append(("unparsed-json", self.paths.show(where)))
+                    return REDACTED
             if isinstance(embedded, dict | list):
                 scan(embedded, len(path))  # depth counts from here: nesting stays bounded
                 inner: list[tuple[str, str]] = []
-                redacted = self.walk(embedded, path, inner, in_source=in_source)
+                redacted = self.walk(embedded, path, inner, telemetry=telemetry, where=where)
                 if inner:
                     hits.extend(inner)
                     return dump_line(redacted)
                 return text  # keys were checked one by one, values by the walk
-        folded = fold_value(text)
-        if self._folded_value(folded):
-            hits.append(("label-value", self.paths(path)))
+        forms = folds(text)
+        if self._folded_value(forms[0]):
+            hits.append(("label-value", self.paths.show(where)))
             return REDACTED
-        if any(self._key_rule(token, in_source=in_source) for token in KEY_IN_TEXT.findall(folded)):
-            hits.append(("label-key-in-text", self.paths(path)))
+        if any(self._key_in_text(form, telemetry) for form in forms):
+            hits.append(("label-key-in-text", self.paths.show(where)))
             return REDACTED
         return text
 
-    def _base64(self, text: Json, path: list[str | int], hits: list[tuple[str, str]]) -> Json:
+    def _key_in_text(self, folded: str, telemetry: Telemetry | None) -> bool:
+        tokens = (*KEY_IN_TEXT.findall(folded), *TAG_IN_TEXT.findall(folded))
+        if any(self._token_rule(token, telemetry) for token in tokens):
+            return True
+        squashed = squash(folded)
+        if STEMS_ANYWHERE.search(squashed):
+            return True
+        declared = telemetry is not None and "verdict" in telemetry.names
+        if "verdict" in squashed and not declared:
+            return True
+        return "expected" in squashed and word_start_find(folded, "expected")
+
+    def _base64(
+        self, text: Json, path: list[str | int], hits: list[tuple[str, str]], telemetry: Telemetry
+    ) -> Json:
         """CloudEvents `data_base64`: decoded and checked like `data`, or the record is refused."""
         if not isinstance(text, str):
             return text  # the schema check reports the type
@@ -723,18 +1043,20 @@ class Redactor:
         except UnicodeDecodeError:
             # Binary content cannot be checked for labels: refuse it rather than pass it along.
             raise RecordError("envelope-data-base64-uncheckable") from None
+        if "\x00" in decoded:
+            # Valid UTF-8 with NULs is UTF-16 (or other binary) text: it cannot be checked either.
+            raise RecordError("envelope-data-base64-uncheckable")
         inner: list[tuple[str, str]] = []
-        redacted = self._string(decoded, path, inner, in_source=True)
+        redacted = self._string(decoded, path, inner, telemetry=telemetry)
         if not inner:
             return text
         hits.extend(inner)
         return base64.b64encode(str(redacted).encode("utf-8")).decode("ascii")
 
-    def _entries(
-        self, items: list[Any], here: list[str | int], hits: list[tuple[str, str]]
-    ) -> list[Any]:
+    def _entries(self, items: list[Any], here: str, hits: list[tuple[str, str]]) -> list[Any]:
         kept = [x for x in items if not label_entry(x)]
-        hits.extend(("label-entry", self.paths(here)) for _ in range(len(items) - len(kept)))
+        shown = self.paths.show(here)
+        hits.extend(("label-entry", shown) for _ in range(len(items) - len(kept)))
         return kept
 
     def record(
@@ -743,27 +1065,50 @@ class Redactor:
         hits: list[tuple[str, str]] = []
         top: dict[str, Any] = {}
         source_content = SOURCE_CONTENT.get(kind, frozenset())
+        source = source_name(record, kind)
+        telemetry = self._telemetry.get(source, Telemetry()) if source else Telemetry()
         for name, child in record.items():
             key = canon(name)
             is_extension_label = key.startswith("sentinel") and key not in SENTINEL_EXTENSIONS
             if kind == "raw" and (is_extension_label or key in ENVELOPE_LABEL_KEYS):
                 hits.append(("label-extension", self.paths([name])))
                 continue
-            if self.is_label_key(name, in_source=False):
+            if self.is_label_key(name, []):
                 hits.append(("label-key", self.paths([name])))
                 continue
             if kind == "raw" and key == "database64":
-                top[name] = self._base64(child, [name], hits)
+                top[name] = self._base64(child, [name], hits, telemetry)
                 continue
-            top[name] = self.walk(child, [name], hits, in_source=key in source_content)
+            inside = telemetry if key in source_content else None
+            top[name] = self.walk(child, [name], hits, telemetry=inside)
         return top, hits
+
+
+def source_name(record: dict[str, Any], kind: str) -> str | None:
+    """The source type whose contract describes the record's source content: a raw record's
+    `sentinelsourcetype` (or the one in its `type`), an event's `metadata.log_provider`."""
+    if kind == "raw":
+        name = source_type_of(record)[0]
+    elif kind == "event":
+        metadata = record.get("metadata")
+        name = metadata.get("log_provider") if isinstance(metadata, dict) else None
+    else:
+        name = None
+    return name if isinstance(name, str) else None
 
 
 # --- checks ------------------------------------------------------------------------------------
 class Checker:
-    def __init__(self, canonical: dict[str, Any], source_dir: Path, paths: Paths) -> None:
+    def __init__(
+        self,
+        canonical: dict[str, Any],
+        source_dir: Path,
+        paths: Paths,
+        restricted: Restricted | None = None,
+    ) -> None:
         defs = canonical["$defs"]
         self.paths = paths
+        self._restricted = restricted
 
         def validator(ref: str) -> Draft202012Validator:
             schema = {"$schema": canonical["$schema"], "$ref": f"#/$defs/{ref}", "$defs": defs}
@@ -773,6 +1118,7 @@ class Checker:
         self.event = validator("ocsf.Event")
         self.entity = validator("Entity")
         self.indicator = validator("stix.Indicator")
+        self.classes = canonical_classes(canonical)
         self._source_dir = source_dir
         self._sources: dict[str, Draft202012Validator | None] = {}
 
@@ -786,6 +1132,10 @@ class Checker:
         if name in self._sources:
             return self._sources[name]
         path = self._source_dir / f"{name}.schema.json"
+        try:
+            refuse_restricted(path, self._restricted)  # resolved, by name and by identity
+        except UsageError:
+            raise RecordError("record-source-contract-restricted") from None
         try:
             schema = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
         except OSError:
@@ -931,7 +1281,9 @@ def check_raw(
 def check_event(record: dict[str, Any], checker: Checker, report: Report, where: str) -> bool:
     """OCSF base_event: normalise `time_dt` to UTC, check the arithmetic, validate the class."""
     class_uid = record.get("class_uid")
-    source = f"class {class_uid}" if isinstance(class_uid, int) else "?"
+    # The class is input: it is printed only if the canonical schema defines it (not a bool).
+    known = type(class_uid) is int and class_uid in checker.classes
+    source = f"class {class_uid}" if known else "?"
 
     def note(code: str, severity: str, path: str) -> None:
         report.add(Finding(code, severity, "event", source, path), where)
@@ -1134,14 +1486,24 @@ def expand(
     base: Path,
     is_label_value: Callable[[str], bool],
     restricted: Restricted | None = None,
-) -> list[Input]:
+) -> tuple[list[Input], int]:
+    """The input files, and how many files under a directory argument were skipped: a symlink,
+    or a path that resolves outside that directory, could point anywhere (L2). Symlinked
+    directories are not descended into. A file argument is read as given (after
+    `refuse_restricted`)."""
     found: list[tuple[Path, Path | None]] = []
+    skipped = 0
     for item in inputs:
         refuse_restricted(item, restricted)
         if item.is_dir():
-            files = sorted(p for p in item.rglob("*") if p.suffix in DATA_SUFFIXES and p.is_file())
-            for path in files:
-                refuse_restricted(path, restricted)
+            top = item.resolve()
+            files: list[Path] = []
+            for path in sorted(p for p in item.rglob("*") if p.suffix in DATA_SUFFIXES):
+                if path.is_symlink() or not path.resolve().is_relative_to(top):
+                    skipped += 1
+                elif path.is_file():
+                    refuse_restricted(path, restricted)
+                    files.append(path)
             found.extend((path, item) for path in files)
         elif item.is_file():
             found.append((item, None))
@@ -1151,7 +1513,7 @@ def expand(
     for index, (path, root) in enumerate(found, start=1):
         label = label_for(path, root, base)
         result.append(Input(index, path, label, safe_name(label, is_label_value)))
-    return result
+    return result, skipped
 
 
 def plan_outputs(inputs: list[Input], dirs: list[Path], out: Path) -> dict[int, Path]:
@@ -1253,23 +1615,28 @@ class InputError(Exception):
     """An input could not be read (opened, stat-ed or read part way); the message is not kept."""
 
 
-def records(path: Path) -> Iterator[tuple[int, Json]]:
-    """(line number, parsed value or `Bad`). Raises InputError if the file cannot be read."""
+def records(path: Path) -> Iterator[tuple[str, Json]]:
+    """(location, parsed value or `Bad`). The location is the line number, or `[<index>]` for an
+    item of a `.json` array (`1` for a `.json` object). Raises InputError if the file cannot be
+    read."""
     try:
         yield from _records(path)
     except OSError:
         raise InputError from None  # the OS message can quote the (hostile) file name
 
 
-def _records(path: Path) -> Iterator[tuple[int, Json]]:
+def _records(path: Path) -> Iterator[tuple[str, Json]]:
     if path.suffix == ".json":
         # A whole-file document: refused by its size before it is read.
         if path.stat().st_size > MAX_JSON_BYTES:
-            yield 1, Bad("record-oversized")
+            yield "1", Bad("record-oversized")
             return
         value = parse_line(path.read_bytes())
-        for item in value if isinstance(value, list) else [value]:
-            yield 1, item
+        if isinstance(value, list):
+            for index, item in enumerate(value):
+                yield f"[{index}]", item
+        else:
+            yield "1", value
         return
     with path.open("rb") as handle:
         number = 0
@@ -1278,10 +1645,10 @@ def _records(path: Path) -> Iterator[tuple[int, Json]]:
             if len(line) > MAX_LINE_BYTES and not line.endswith(b"\n"):
                 while (rest := handle.readline(SKIP_CHUNK_BYTES)) and not rest.endswith(b"\n"):
                     pass  # skip the rest of the oversized line without holding it
-                yield number, Bad("record-oversized")
+                yield str(number), Bad("record-oversized")
                 continue
             if line.strip():
-                yield number, parse_line(line)
+                yield str(number), parse_line(line)
 
 
 # --- run ---------------------------------------------------------------------------------------
@@ -1427,6 +1794,7 @@ def render(report: Report, *, now: datetime, out_dir: Path | None, strict: bool)
         "| | |",
         "|---|---|",
         f"| Files | {len(report.files)} |",
+        f"| Files skipped (symlinks, or outside their input directory) | {report.skipped} |",
         f"| Records read | {report.read} |",
         f"| Records written | {report.written if out_dir else 'none (check only)'} |",
         f"| Records rejected | {report.rejected} |",
@@ -1444,7 +1812,8 @@ def render(report: Report, *, now: datetime, out_dir: Path | None, strict: bool)
         + (", ".join(f"{k} {n}" for k, n in sorted(report.by_kind.items())) or "none"),
         "",
         "## Inputs",
-        "Locations below are `#<input>:<line>`. A name that is not plain ASCII, holds Markdown or",
+        "Locations below are `#<input>:<line>`, or `#<input>:[<item>]` for an item of a `.json`",
+        "array (counted from 0). A name that is not plain ASCII, holds Markdown or",
         "control characters, or matches a label value is withheld (and not copied to --out).",
         "",
         "| # | File |",
@@ -1517,6 +1886,25 @@ def render(report: Report, *, now: datetime, out_dir: Path | None, strict: bool)
     return "\n".join(lines)
 
 
+def write_report(directory: Path, stem: str, text: str) -> Path:
+    """Create `<stem>.md` in `directory`, or `<stem>-<n>.md` if that name is taken (a file, a
+    symlink): never replaces a file and never writes through a link. Raises OSError."""
+    for suffix in range(MAX_REPORT_SUFFIX):
+        path = directory / (f"{stem}.md" if suffix == 0 else f"{stem}-{suffix}.md")
+        try:
+            handle = os.open(path, REPORT_FLAGS, 0o644)
+        except FileExistsError:
+            continue
+        except OSError as error:
+            if error.errno == errno.ELOOP:  # a symlink, on systems that report it this way
+                continue
+            raise
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.write(text)
+        return path
+    raise FileExistsError(errno.EEXIST, "every report name is taken")
+
+
 def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("inputs", nargs="+", type=Path, help="data files or directories")
@@ -1541,13 +1929,17 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
     now = now or datetime.now(UTC)
     if REQUIRED_FORMATS - set(FORMAT_CHECKER.checkers):
         # Without rfc3339-validator jsonschema silently skips `date-time`: fail closed instead.
-        sys.stderr.write("error: the `date-time` format checker is missing (rfc3339-validator)\n")
+        sys.stderr.write(
+            "error: a format checker (`date-time`, `uri`, `uri-reference`) is missing; "
+            "`date-time` needs rfc3339-validator\n"
+        )
         return 2
     try:
         # Every path the tool reads or writes is checked before anything is read (L1, L-C).
         restricted = Restricted.scan(RESTRICTED_ROOTS)
         for path in (args.report_dir, args.scenario_catalogue, args.source_schemas):
             refuse_restricted(path, restricted)
+        contracts = load_contracts(args.source_schemas, restricted)
     except UsageError as error:
         sys.stderr.write(f"error: {error}\n")
         return 2
@@ -1565,11 +1957,11 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
     canonical = json.loads(CANONICAL.read_text(encoding="utf-8"))
     redactor = Redactor(
         names or (),
-        contract_keys(args.source_schemas),
-        known_keys(canonical, args.source_schemas),
+        {source: Telemetry.of(contract) for source, contract in contracts.items()},
+        known_keys(canonical, contracts.values()),
     )
     try:
-        inputs = expand(
+        inputs, skipped = expand(
             args.inputs, base=Path.cwd(), is_label_value=redactor.value, restricted=restricted
         )
         targets = None
@@ -1583,18 +1975,23 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
     report = process(
         inputs,
         targets=targets,
-        checker=Checker(canonical, args.source_schemas, redactor.paths),
+        checker=Checker(canonical, args.source_schemas, redactor.paths, restricted),
         redactor=redactor,
         strict=args.strict,
     )
     report.catalogue_names = None if names is None else len(names)
-    args.report_dir.mkdir(parents=True, exist_ok=True)
-    report_path = (
-        args.report_dir / f"schema-inconsistency-{now.astimezone(UTC):%Y-%m-%dT%H%M%SZ}.md"
-    )
-    report_path.write_text(
-        render(report, now=now, out_dir=args.out, strict=args.strict), encoding="utf-8"
-    )
+    report.skipped = skipped
+    try:
+        args.report_dir.mkdir(parents=True, exist_ok=True)
+        report_path = write_report(
+            args.report_dir,
+            f"schema-inconsistency-{now.astimezone(UTC):%Y-%m-%dT%H%M%SZ}",
+            render(report, now=now, out_dir=args.out, strict=args.strict),
+        )
+    except OSError:
+        # The OS message can quote the (hostile) path; it is not echoed.
+        sys.stderr.write("error: the report could not be written in --report-dir\n")
+        return 2
     labels_left = args.out is None and bool(report.redaction_count)
     sys.stdout.write(
         f"{report.read} read, {report.written} clean, {report.rejected} rejected, "

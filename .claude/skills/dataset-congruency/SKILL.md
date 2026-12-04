@@ -89,7 +89,9 @@ uv run python scripts/data/process_dataset.py <paths> --out <clean dir>
 uv run python scripts/data/process_dataset.py <clean dir> --strict
 ```
 `<clean dir>` must be new or empty. The tool never replaces a file: if any target already exists
-(an earlier run's output, an input, a symlink), it exits 2 before writing anything.
+(an earlier run's output, an input, a symlink), it exits 2 before writing anything. Its report is
+always created new: if the name is taken it gets a `-<n>` suffix, and it is never written through
+a symlink. Symlinks inside an input directory are skipped and counted in the report, not read.
 
 The second run is the acceptance test: **0 rejected, 0 redactions, no `error` findings**, and every
 source has a contract. Anything else goes back to step 2.
