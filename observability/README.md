@@ -87,8 +87,9 @@ with Store.open("observability/data/sentinel.sqlite3") as store:
 - `begin` with the same org, kind and key is a no-op retry only with the same actor, trace id and
   parent; anything else raises (the key is already used by different work).
 - `transaction()` raises before running its body if that key's transaction is already closed. If
-  the body raises, that exception propagates, even when the abort cannot be recorded (a note is
-  added).
+  the body raises anything, including `KeyboardInterrupt`, `SystemExit` or `CancelledError`, the
+  transaction is aborted (`exception.<type>`) and that exception propagates, even when the abort
+  cannot be recorded (a note is added). A retry never resumes half-done work.
 - `at`, versions and the clock's value must be exact `int`s (not `bool`, not `float`). Times are
   0 to `MAX_INT` (2^53 - 1); versions are 1 to `MAX_INT`. A state at `MAX_INT` can never move
   again, so a subject's owner counts its versions up from 1.

@@ -617,16 +617,18 @@ class Store:
         trace_id: str | None = None,
         parent: str | None = None,
     ) -> Iterator[str]:
-        """`with store.transaction(...) as txn:` commits on success, aborts on an exception
-        (reason code `exception.<type>`) and re-raises it. A key whose transaction is already
-        closed is refused before the body runs. If the abort itself fails (the body closed the
-        transaction), the body's exception still propagates, with a note."""
+        """`with store.transaction(...) as txn:` commits on success, aborts on any exception,
+        including KeyboardInterrupt, SystemExit and CancelledError (reason code
+        `exception.<type>`), and re-raises it, so a retry never resumes half-done work. A key
+        whose transaction is already closed is refused before the body runs. If the abort itself
+        fails (the body closed the transaction), the body's exception still propagates, with a
+        note."""
         txn = self.begin(kind, org=org, actor=actor, key=key, trace_id=trace_id, parent=parent)
         if self.txn_status(org, txn) is not TxnStatus.OPEN:
             raise ObservabilityError("transaction is already closed")
         try:
             yield txn
-        except Exception as error:
+        except BaseException as error:  # re-raised below: an interrupt must not leave it open
             reason = re.sub(r"[^a-z0-9_]", "_", type(error).__name__.lower())[:54]
             try:
                 self.abort(txn, f"exception.{reason}")

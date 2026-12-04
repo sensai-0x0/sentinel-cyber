@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 import stat
 from collections.abc import Iterator, Mapping
@@ -156,6 +157,28 @@ def test_transaction_refuses_a_closed_key_before_running_the_body(
 
 
 # ...and when the body fails, its own exception comes out, not the store's.
+# Re-review L-3: an interrupt, an exit or a cancellation aborts too, so a retry does not resume a
+# half-done transaction with partial events.
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt, SystemExit, asyncio.CancelledError])
+def test_an_interrupt_aborts_the_transaction_and_propagates(
+    store: Store, org: str, svc: str, interrupt: type[BaseException]
+) -> None:
+    with (
+        pytest.raises(interrupt),
+        store.transaction(TxnKind.PUBLISH, org=org, actor=svc, key="pub-1") as txn,
+    ):
+        store.record("publish.started", org=org, actor=svc, txn=txn)
+        raise interrupt
+    assert store.txn_status(org, txn) is TxnStatus.ABORTED
+    reason = _raw(store).execute("SELECT reason_code FROM txn WHERE txn_uuid = ?", (txn,))
+    assert reason.fetchone() == (f"exception.{interrupt.__name__.lower()}",)
+    with (
+        pytest.raises(ObservabilityError, match="already closed"),
+        store.transaction(TxnKind.PUBLISH, org=org, actor=svc, key="pub-1"),
+    ):
+        pass  # the retry does not resume it
+
+
 def test_the_body_exception_is_not_masked_when_the_abort_fails(
     store: Store, org: str, svc: str
 ) -> None:
