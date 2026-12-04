@@ -24,7 +24,7 @@ Area rules: `schemas/AGENTS.md`. Contract rules: `.agents/rules/wire-contract.md
 | `$schema` | `https://json-schema.org/draft/2020-12/schema` |
 | `$id` | The schema's identifier. Not fetched at run time. |
 | `title`, `description` | The description holds the **dispatch rule** (`data-model.md`, section 3) and the open/closed rule. |
-| `$comment` | The **changelog**. Every additive change adds a sentence here. |
+| `$comment` | The **changelog**. Every additive change adds a sentence here. Every in-place tightening adds an entry with its date, what was narrowed, the evidence that every in-repository producer conforms, and the rollout order (`.agents/rules/wire-contract.md`). |
 | `$defs` | One entry per type. There is no root type: validate with `{"$ref": "#/$defs/<Type>"}`. |
 
 ### Conventions inside `$defs`

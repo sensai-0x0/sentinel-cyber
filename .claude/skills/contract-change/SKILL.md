@@ -9,8 +9,11 @@ argument-hint: "<the change, e.g. 'add optional asset owner to Entity'>"
 Read `.claude/rules/wire-contract.md`, `docs/adr/0003-unified-data-model.md`, `docs/adr/0006-canonical-model-on-industry-standards.md` and
 `docs/adr/0002-rabbitmq-message-bus.md`.
 
-1. **Classify.** Additive and optional → same `udm_version`. Anything else → new
-   `schemas/udm/v<N+1>/`, with the consumer reading both until rollout. Write down the decision first.
+1. **Classify.** Additive and optional → same `udm_version`. A tightening that every in-repository
+   producer already satisfies, of a version no outside consumer reads → same `udm_version`, with a
+   schema changelog entry (date, what narrowed, evidence, rollout: consumers first). Anything else →
+   new `schemas/udm/v<N+1>/`, with the consumer reading both until rollout
+   (`.agents/rules/wire-contract.md`). Write down the decision first.
 2. **Schema first**: `schemas/udm/v2/udm.schema.json`. Prefer an existing OCSF/STIX attribute to a new
    field; run `python3 -I scripts/check_ocsf_profile.py` to prove the profile still matches OCSF.
 3. **Rust**: `crates/sentinel-core/src/udm/` (types; `ids` if identity changes; `integrity` if a

@@ -11,7 +11,9 @@ envelopes, ATT&CK v20.1, JSON Schema 2020-12.
 - Use the standard's own field names and enums. Add Sentinel-specific fields only where the
   standard has no place for them, and only in the Sentinel envelope or bundle, never by
   redefining an OCSF or STIX field.
-- Non-additive change → new version directory; the consumer reads both during rollout.
+- Non-additive change → new version directory; the consumer reads both during rollout. Exception:
+  a tightening that every in-repository producer already satisfies, of a version no outside
+  consumer reads, stays in place with a changelog entry (`.agents/rules/wire-contract.md`).
 - Every type has a valid example under `examples/`, and both language test suites round-trip it.
 
 ## Other catalogues here
