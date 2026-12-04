@@ -40,6 +40,10 @@ if [[ "$scope" == all || "$scope" == python ]]; then
   run "pytest udm"      uv run --quiet --package sentinel-udm      pytest -q packages/sentinel-udm
   run "pytest cti"      uv run --quiet --package sentinel-cti      pytest -q -m "not integration" threat-intel/connector
   run "pytest analysis" uv run --quiet --package sentinel-analysis pytest -q analysis/agents
+  # The simulator is its own project (not a workspace member yet): run its tests in isolation.
+  run "pytest simulator" bash -c 'cd simulator && uv run --quiet --isolated --no-project \
+    --with pytest --with pyyaml --with "pydantic>=2.8" --with pydantic-settings --with tzdata \
+    -- python -m pytest -q -p no:cacheprovider tests'
 fi
 
 if [[ "$scope" == all || "$scope" == data ]]; then

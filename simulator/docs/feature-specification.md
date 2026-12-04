@@ -1,5 +1,9 @@
 # Sentinel Layer: Synthetic Enterprise Operations Environment
 
+> Requirements baseline, moved from the retired `sentinel_synthetic_enterprise/` starter. Where it
+> differs from the decisions since (ADR 0005: CloudEvents to RabbitMQ; ADR 0006: OCSF canonical
+> model; secret seed), the ADRs and `simulator/AGENTS.md` win.
+
 **Feature ID:** SENT-REQ-001  
 **Version:** 0.1.0  
 **Status:** Consolidated requirements baseline  

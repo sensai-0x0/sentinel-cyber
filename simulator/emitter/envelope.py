@@ -34,6 +34,7 @@ class CloudEvent(BaseModel):
     datacontenttype: Literal["application/json"]
     subject: str = Field(min_length=1)
     sentinelorigin: Literal["synthetic"]
+    sentinelsourcetype: str = Field(pattern=r"^[a-z0-9]+(-[a-z0-9]+)*$")
     traceparent: str = Field(pattern=r"^00-[0-9a-f]{32}-[0-9a-f]{16}-01$")
     data: dict[str, Any]
 
@@ -70,6 +71,7 @@ def build(
         "datacontenttype": "application/json",
         "subject": subject,
         "sentinelorigin": ORIGIN,
+        "sentinelsourcetype": source_type,
         "traceparent": f"00-{trace_id(identifier)}-{span_id(identifier)}-01",
         "data": dict(data),
     }

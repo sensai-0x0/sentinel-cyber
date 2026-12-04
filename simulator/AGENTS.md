@@ -21,11 +21,26 @@ The seed and the exact scenario plan are label material, so neither is ever comm
 export SENTINEL_SIM_SEED="$(python3 -c 'import secrets; print(secrets.randbits(64))')"
 ```
 `config/scenarios.yaml` holds only day ranges and time windows; `emitter/schedule.py` draws the exact
-times and the malicious indicator from the seed. The dataset in `sentinel_event_logs_dataset/` is
-**retired**: its labels are in git history. `scripts/check_sensitive.py` (verify gate, Claude hook,
+times and the malicious indicator from the seed. The old pre-generated dataset was **retired** and
+removed: its labels are in git history. `scripts/check_sensitive.py` (verify gate, Claude hook,
 `scripts/git-hooks/pre-commit` and `pre-push`) refuses ground truth, seeds, exact scenario times and
 secrets, including in commits that a later commit deleted them from. The seed never appears in
 `repr()`, dumps or error messages; never pass it on a command line.
+
+## Layout
+One emitter, one config, one entry point.
+
+| Path | What |
+|---|---|
+| `emitter/` | The emitter package: world, clock, generators, schedule, CloudEvents envelope |
+| `emitter/main.py` | Entry point, `sentinel-emitter check` or `emit` (`emit` is not built yet) |
+| `config/` | The only configuration: `generation.yaml`, `organisation.yaml`, `scenarios.yaml` |
+| `docs/` | Requirements baseline (`feature-specification.md`) and the optional Wazuh path |
+| `tests/` | Seed and schedule secrecy, entry point |
+
+Data leaving the simulator for anyone but the harness goes through
+`scripts/data/process_dataset.py` first: it drops labels and reports any record that differs from
+the CloudEvents + OCSF base (`reports/data/`).
 
 ## Rules
 `.agents/rules/simulator.md`, `python.md`, `data.md`, `security.md`.

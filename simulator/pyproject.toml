@@ -41,7 +41,7 @@ dev = [
 [tool.ruff]
 line-length = 100
 target-version = "py313"
-extend-exclude = ["sentinel_synthetic_enterprise", "sentinel_event_logs_dataset", "data"]
+extend-exclude = ["data"]
 
 [tool.ruff.lint]
 select = [
@@ -59,7 +59,7 @@ ignore = ["TRY003", "PLR0913"]
 strict = true
 python_version = "3.13"
 plugins = ["pydantic.mypy"]
-exclude = ["sentinel_synthetic_enterprise/", "sentinel_event_logs_dataset/", "data/"]
+exclude = ["data/"]
 
 [[tool.mypy.overrides]]
 module = ["pika", "pika.*"]

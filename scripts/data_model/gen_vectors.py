@@ -798,9 +798,8 @@ def wrap(source: str, sequence: int, emission: Emission, data: dict[str, Any]) -
         subject=emission.subject,
         data=data,
     )
-    # RawRecord requires it (schemas/udm/v2 RawRecord, the normaliser's RawRecordRef);
-    # envelope.build() does not set it yet.
-    event["sentinelsourcetype"] = source
+    if event["sentinelsourcetype"] != source:  # envelope.build() sets it from source_type
+        raise ValueError("vector source and envelope source type disagree")
     return event
 
 

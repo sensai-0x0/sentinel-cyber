@@ -1,4 +1,9 @@
-# Emitter implementation guide
+# Wazuh ingestion path (optional)
+
+> Moved from the retired `sentinel_synthetic_enterprise/` starter. The emitter's primary path is
+> CloudEvents to RabbitMQ (ADR 0005). This page keeps the alternative of feeding a file through a
+> Wazuh agent into OpenSearch, for exercising the production read path. The emitter has no JSONL
+> publisher yet. Verify every setting against the pinned Wazuh release before use.
 
 ## Recommended first path
 
