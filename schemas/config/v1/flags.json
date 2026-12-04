@@ -1,0 +1,948 @@
+{
+  "$comment": "The flag registry (ADR 0015 §6). Shape, changelog and bump rules: flags.schema.json. Every variable a Sentinel service may read is listed here; docs/reference/flags.md is generated from it by scripts/config/gen_flags_doc.py.",
+  "registry_version": 1,
+  "services": {
+    "sentineld": {
+      "environments": [
+        "dev",
+        "test",
+        "prod"
+      ]
+    },
+    "sentinel-cti": {
+      "environments": [
+        "dev",
+        "test",
+        "prod"
+      ]
+    },
+    "sentinel-analysis": {
+      "environments": [
+        "dev",
+        "test",
+        "prod"
+      ]
+    },
+    "simulator": {
+      "environments": [
+        "dev",
+        "test"
+      ]
+    },
+    "harness": {
+      "environments": [
+        "dev",
+        "test"
+      ]
+    }
+  },
+  "ambient": {
+    "exact": [
+      "SSL_CERT_FILE",
+      "SSL_CERT_DIR",
+      "REQUESTS_CA_BUNDLE",
+      "CURL_CA_BUNDLE",
+      "PYTHONHTTPSVERIFY",
+      "OPENSSL_CONF",
+      "SSLKEYLOGFILE",
+      "RUST_LOG"
+    ],
+    "any_case": [
+      "HTTP_PROXY",
+      "HTTPS_PROXY",
+      "ALL_PROXY",
+      "NO_PROXY"
+    ],
+    "prefixes": [
+      "OTEL_"
+    ],
+    "suffixes_unregistered": [
+      "_API_KEY",
+      "_BASE_URL"
+    ]
+  },
+  "egress_proxy_hosts": [
+    "egress-proxy"
+  ],
+  "exemptions": [
+    {
+      "id": "legacy-log-init",
+      "flag": "SENTINEL_LOG",
+      "readers": [
+        "sentinel_log::init (shared/log-normalizer/src/lib.rs)",
+        "sentinel_log.configure (shared/log-normalizer/python/sentinel_log/handler.py)"
+      ],
+      "status": "deprecated",
+      "remove_after": "the second develop->main release PR after plan 0008 C6 adds init_with and configure_with",
+      "description": "The two log initialisers keep reading SENTINEL_LOG themselves so dev use is unchanged; services move to init_with and configure_with, and a test or prod startup test fails if either legacy initialiser is called."
+    }
+  ],
+  "flags": [
+    {
+      "name": "OPENCTI_ALLOW_SYNTHETIC",
+      "type": "bool",
+      "owners": [
+        "sentinel-cti"
+      ],
+      "secret": false,
+      "env": {
+        "dev": {
+          "default": false
+        },
+        "test": {
+          "default": false,
+          "requires": [
+            "SENTINEL_TEST_OPENCTI_HOSTS"
+          ]
+        },
+        "prod": {
+          "forbidden": true
+        }
+      },
+      "status": "active",
+      "description": "Lets synthetic bundles reach OpenCTI: allowed in dev, three keys in test (SENTINEL_ENV set to test, this flag, and the OPENCTI_URL host on SENTINEL_TEST_OPENCTI_HOSTS, else synthetic_host_unlisted), forbidden in prod."
+    },
+    {
+      "name": "OPENCTI_DEFAULT_MARKING",
+      "type": "enum",
+      "values": [
+        "TLP:CLEAR",
+        "TLP:GREEN",
+        "TLP:AMBER",
+        "TLP:AMBER+STRICT",
+        "TLP:RED"
+      ],
+      "owners": [
+        "sentinel-analysis",
+        "sentinel-cti"
+      ],
+      "secret": false,
+      "env": {
+        "dev": {
+          "default": "TLP:AMBER"
+        },
+        "test": {
+          "default": "TLP:AMBER",
+          "allowed_values": [
+            "TLP:AMBER",
+            "TLP:AMBER+STRICT",
+            "TLP:RED"
+          ]
+        },
+        "prod": {
+          "default": "TLP:AMBER",
+          "allowed_values": [
+            "TLP:AMBER",
+            "TLP:AMBER+STRICT",
+            "TLP:RED"
+          ]
+        }
+      },
+      "status": "active",
+      "description": "TLP marking applied to an incident that carries no stricter one; the analysis agents get the same value so S2 sees the effective marking (one Compose variable feeds both)."
+    },
+    {
+      "name": "OPENCTI_MAX_MESSAGE_BYTES",
+      "type": "int",
+      "minimum": 1,
+      "maximum": 134217728,
+      "owners": [
+        "sentinel-cti"
+      ],
+      "secret": false,
+      "env": {
+        "dev": {
+          "default": 8388608
+        },
+        "test": {
+          "default": 8388608
+        },
+        "prod": {
+          "default": 8388608
+        }
+      },
+      "status": "active",
+      "description": "Admission refuses a message larger than this many bytes before parsing it; the ceiling is RabbitMQ's own limit."
+    },
+    {
+      "name": "OPENCTI_SSL_VERIFY",
+      "type": "bool",
+      "owners": [
+        "sentinel-cti"
+      ],
+      "secret": false,
+      "env": {
+        "dev": {
+          "default": true
+        },
+        "test": {
+          "default": true,
+          "allowed_values": [
+            true
+          ]
+        },
+        "prod": {
+          "default": true,
+          "allowed_values": [
+            true
+          ]
+        }
+      },
+      "status": "active",
+      "description": "Verify the OpenCTI certificate; false needs SENTINEL_DEV_INSECURE_TLS set to true and is refused outside dev."
+    },
+    {
+      "name": "OPENCTI_TOKEN",
+      "type": "string",
+      "owners": [
+        "sentinel-cti"
+      ],
+      "secret": true,
+      "env": {
+        "dev": {
+          "required": true
+        },
+        "test": {
+          "required": true
+        },
+        "prod": {
+          "required": true
+        }
+      },
+      "status": "active",
+      "description": "API token of the connector's OpenCTI user."
+    },
+    {
+      "name": "OPENCTI_URL",
+      "type": "url",
+      "schemes": [
+        "https"
+      ],
+      "insecure_schemes": [
+        "http"
+      ],
+      "owners": [
+        "sentinel-cti"
+      ],
+      "secret": false,
+      "env": {
+        "dev": {
+          "required": true
+        },
+        "test": {
+          "required": true
+        },
+        "prod": {
+          "required": true
+        }
+      },
+      "status": "active",
+      "description": "Base URL of the OpenCTI platform; plain http only in dev with SENTINEL_DEV_INSECURE_TLS set to true."
+    },
+    {
+      "name": "OPENSEARCH_CA_CERT",
+      "type": "path",
+      "check": "ca_file",
+      "owners": [
+        "sentineld"
+      ],
+      "secret": false,
+      "env": {
+        "dev": {},
+        "test": {},
+        "prod": {}
+      },
+      "status": "reserved",
+      "description": "CA bundle that signs the OpenSearch certificate; otherwise the system roots are passed explicitly."
+    },
+    {
+      "name": "OPENSEARCH_PASSWORD",
+      "type": "string",
+      "owners": [
+        "sentineld"
+      ],
+      "secret": true,
+      "env": {
+        "dev": {},
+        "test": {},
+        "prod": {}
+      },
+      "status": "reserved",
+      "description": "Password of the OpenSearch read user."
+    },
+    {
+      "name": "OPENSEARCH_TLS_VERIFY",
+      "type": "bool",
+      "owners": [
+        "sentineld"
+      ],
+      "secret": false,
+      "env": {
+        "dev": {
+          "default": true
+        },
+        "test": {
+          "default": true,
+          "allowed_values": [
+            true
+          ]
+        },
+        "prod": {
+          "default": true,
+          "allowed_values": [
+            true
+          ]
+        }
+      },
+      "status": "reserved",
+      "description": "Verify the OpenSearch certificate; false is refused outside dev."
+    },
+    {
+      "name": "OPENSEARCH_URL",
+      "type": "url",
+      "schemes": [
+        "https"
+      ],
+      "insecure_schemes": [
+        "http"
+      ],
+      "owners": [
+        "sentineld"
+      ],
+      "secret": false,
+      "env": {
+        "dev": {},
+        "test": {},
+        "prod": {}
+      },
+      "status": "reserved",
+      "description": "Base URL of the OpenSearch cluster sentineld reads; plain http only in dev with SENTINEL_DEV_INSECURE_TLS set to true, loopback included."
+    },
+    {
+      "name": "OPENSEARCH_USERNAME",
+      "type": "string",
+      "owners": [
+        "sentineld"
+      ],
+      "secret": false,
+      "env": {
+        "dev": {},
+        "test": {},
+        "prod": {}
+      },
+      "status": "reserved",
+      "description": "Name of the OpenSearch read user."
+    },
+    {
+      "name": "RABBITMQ_CA_CERT",
+      "type": "path",
+      "check": "ca_file",
+      "owners": [
+        "sentinel-cti",
+        "sentineld"
+      ],
+      "secret": false,
+      "env": {
+        "dev": {},
+        "test": {},
+        "prod": {}
+      },
+      "status": "reserved",
+      "description": "CA bundle that signs the broker certificate; otherwise the system roots are passed explicitly."
+    },
+    {
+      "name": "RABBITMQ_HOST",
+      "type": "string",
+      "owners": [
+        "sentinel-cti",
+        "sentineld"
+      ],
+      "secret": false,
+      "env": {
+        "dev": {
+          "default": "localhost"
+        },
+        "test": {
+          "default": "localhost"
+        },
+        "prod": {
+          "default": "localhost"
+        }
+      },
+      "status": "active",
+      "description": "Host name of the broker that serves the sentinel vhost."
+    },
+    {
+      "name": "RABBITMQ_PASSWORD",
+      "type": "string",
+      "owners": [
+        "sentinel-cti",
+        "sentineld"
+      ],
+      "secret": true,
+      "env": {
+        "dev": {
+          "required": true
+        },
+        "test": {
+          "required": true
+        },
+        "prod": {
+          "required": true
+        }
+      },
+      "status": "active",
+      "description": "Password of this service's own broker user, never OpenCTI's internal one."
+    },
+    {
+      "name": "RABBITMQ_PORT",
+      "type": "int",
+      "minimum": 1,
+      "maximum": 65535,
+      "owners": [
+        "sentinel-cti",
+        "sentineld"
+      ],
+      "secret": false,
+      "env": {
+        "dev": {
+          "default": 5671
+        },
+        "test": {
+          "default": 5671
+        },
+        "prod": {
+          "default": 5671
+        }
+      },
+      "status": "active",
+      "description": "Broker port: 5671 is AMQPS; plain AMQP (5672) is dev only."
+    },
+    {
+      "name": "RABBITMQ_USERNAME",
+      "type": "string",
+      "owners": [
+        "sentinel-cti",
+        "sentineld"
+      ],
+      "secret": false,
+      "env": {
+        "dev": {
+          "required": true
+        },
+        "test": {
+          "required": true
+        },
+        "prod": {
+          "required": true
+        }
+      },
+      "status": "active",
+      "description": "Name of this service's own broker user."
+    },
+    {
+      "name": "RABBITMQ_USE_TLS",
+      "type": "bool",
+      "owners": [
+        "sentinel-cti",
+        "sentineld"
+      ],
+      "secret": false,
+      "env": {
+        "dev": {
+          "default": true
+        },
+        "test": {
+          "default": true,
+          "allowed_values": [
+            true
+          ]
+        },
+        "prod": {
+          "default": true,
+          "allowed_values": [
+            true
+          ]
+        }
+      },
+      "status": "active",
+      "description": "Connect to the broker over TLS; false needs SENTINEL_DEV_INSECURE_TLS set to true and is refused outside dev."
+    },
+    {
+      "name": "SENTINEL_DEV_INSECURE_TLS",
+      "type": "bool",
+      "owners": [
+        "sentineld",
+        "sentinel-cti",
+        "sentinel-analysis",
+        "simulator"
+      ],
+      "secret": false,
+      "env": {
+        "dev": {
+          "default": false
+        },
+        "test": {
+          "forbidden": true
+        },
+        "prod": {
+          "forbidden": true
+        }
+      },
+      "status": "active",
+      "description": "Dev-only escape hatch for plain AMQP or HTTP and unverified TLS, loopback included: true in dev is the warning insecure_dev_transport, and any value in test or prod is forbidden_in_env."
+    },
+    {
+      "name": "SENTINEL_EMITTER_AMQP_URL",
+      "type": "url",
+      "schemes": [
+        "amqps"
+      ],
+      "insecure_schemes": [
+        "amqp"
+      ],
+      "owners": [
+        "simulator"
+      ],
+      "secret": true,
+      "env": {
+        "dev": {},
+        "test": {},
+        "prod": {
+          "forbidden": true
+        }
+      },
+      "status": "active",
+      "description": "Broker URL with the simulator user's credentials, which may only publish to sentinel.raw; plain amqp only in dev with SENTINEL_DEV_INSECURE_TLS set to true."
+    },
+    {
+      "name": "SENTINEL_EMITTER_CONFIRM_TIMEOUT_SECONDS",
+      "type": "int",
+      "minimum": 1,
+      "maximum": 3600,
+      "owners": [
+        "simulator"
+      ],
+      "secret": false,
+      "env": {
+        "dev": {
+          "default": 30
+        },
+        "test": {
+          "default": 30
+        },
+        "prod": {
+          "forbidden": true
+        }
+      },
+      "status": "active",
+      "description": "Whole seconds the simulator waits for a publisher confirm; the registry has no floats, so plan 0008 C8 narrows the current fractional parse to whole seconds."
+    },
+    {
+      "name": "SENTINEL_EMITTER_EXCHANGE",
+      "type": "string",
+      "owners": [
+        "simulator"
+      ],
+      "secret": false,
+      "env": {
+        "dev": {
+          "default": "sentinel.raw"
+        },
+        "test": {
+          "default": "sentinel.raw"
+        },
+        "prod": {
+          "forbidden": true
+        }
+      },
+      "status": "active",
+      "description": "Exchange the simulator publishes raw events to."
+    },
+    {
+      "name": "SENTINEL_EMITTER_MAX_RETRIES",
+      "type": "int",
+      "minimum": 0,
+      "maximum": 20,
+      "owners": [
+        "simulator"
+      ],
+      "secret": false,
+      "env": {
+        "dev": {
+          "default": 5
+        },
+        "test": {
+          "default": 5
+        },
+        "prod": {
+          "forbidden": true
+        }
+      },
+      "status": "active",
+      "description": "Times the simulator retries an unconfirmed publish."
+    },
+    {
+      "name": "SENTINEL_ENV",
+      "type": "enum",
+      "values": [
+        "dev",
+        "test",
+        "prod"
+      ],
+      "owners": [
+        "sentineld",
+        "sentinel-cti",
+        "sentinel-analysis",
+        "simulator",
+        "harness"
+      ],
+      "secret": false,
+      "env": {
+        "dev": {},
+        "test": {},
+        "prod": {}
+      },
+      "status": "reserved",
+      "description": "The one environment switch: exactly dev, test or prod, never trimmed; anything else is invalid_env, and unset or empty behaves as prod with the warning env_defaulted."
+    },
+    {
+      "name": "SENTINEL_INGEST_TEST_TARGET",
+      "type": "url",
+      "schemes": [
+        "http",
+        "https"
+      ],
+      "owners": [
+        "harness"
+      ],
+      "secret": false,
+      "env": {
+        "dev": {},
+        "test": {},
+        "prod": {
+          "forbidden": true
+        }
+      },
+      "status": "active",
+      "description": "Loopback target that the sentinel-ingest proxy test hands to its child process."
+    },
+    {
+      "name": "SENTINEL_LLM_API_KEY",
+      "type": "string",
+      "owners": [
+        "sentinel-analysis"
+      ],
+      "secret": true,
+      "env": {
+        "dev": {},
+        "test": {},
+        "prod": {}
+      },
+      "status": "reserved",
+      "stage": "S2",
+      "description": "Provisional name of the LLM provider credential; plan 0008 C11 renames it to the analysis bus branch's name."
+    },
+    {
+      "name": "SENTINEL_LLM_DATA_EGRESS_ACK",
+      "type": "bool",
+      "owners": [
+        "sentinel-analysis"
+      ],
+      "secret": false,
+      "env": {
+        "dev": {
+          "default": false
+        },
+        "test": {
+          "default": false
+        },
+        "prod": {
+          "default": false
+        }
+      },
+      "status": "reserved",
+      "stage": "S2",
+      "description": "The operator's acknowledgement that S2 sends event content to the LLM provider; S2 other than off needs it true in test and prod."
+    },
+    {
+      "name": "SENTINEL_LLM_EGRESS_ALLOWLIST",
+      "type": "list",
+      "check": "hostname",
+      "owners": [
+        "sentinel-analysis"
+      ],
+      "secret": false,
+      "env": {
+        "dev": {},
+        "test": {},
+        "prod": {}
+      },
+      "status": "reserved",
+      "stage": "S2",
+      "description": "Comma-separated https host names, without wildcards, that S2 may reach through the egress proxy."
+    },
+    {
+      "name": "SENTINEL_LLM_MODEL",
+      "type": "string",
+      "owners": [
+        "sentinel-analysis"
+      ],
+      "secret": false,
+      "env": {
+        "dev": {},
+        "test": {},
+        "prod": {}
+      },
+      "status": "reserved",
+      "stage": "S2",
+      "description": "Provisional name of the pinned LLM model name; plan 0008 C11 renames it to the analysis bus branch's name."
+    },
+    {
+      "name": "SENTINEL_LLM_PROXY_URL",
+      "type": "url",
+      "schemes": [
+        "http",
+        "https"
+      ],
+      "check": "egress_proxy",
+      "owners": [
+        "sentinel-analysis"
+      ],
+      "secret": false,
+      "env": {
+        "dev": {},
+        "test": {},
+        "prod": {}
+      },
+      "status": "reserved",
+      "stage": "S2",
+      "description": "The ADR 0005 egress proxy, passed explicitly to the LLM SDK: no userinfo, query or fragment, and the host on egress_proxy_hosts; HTTPS_PROXY stays denied."
+    },
+    {
+      "name": "SENTINEL_LOG",
+      "type": "string",
+      "check": "log_filter",
+      "owners": [
+        "sentineld",
+        "sentinel-cti",
+        "sentinel-analysis",
+        "simulator"
+      ],
+      "secret": false,
+      "env": {
+        "dev": {
+          "default": "info"
+        },
+        "test": {
+          "default": "info"
+        },
+        "prod": {
+          "default": "info"
+        }
+      },
+      "status": "active",
+      "description": "Log filter in the strict ADR 0015 §6.6 grammar: outside it is type_error, and in prod trace is log_level_refused and debug the warning log_level_debug."
+    },
+    {
+      "name": "SENTINEL_S1_MODEL_PATH",
+      "type": "path",
+      "owners": [
+        "sentineld"
+      ],
+      "secret": false,
+      "env": {
+        "dev": {},
+        "test": {},
+        "prod": {}
+      },
+      "status": "reserved",
+      "stage": "S1",
+      "description": "Path of the S1 ONNX model (ADR 0007 row 12)."
+    },
+    {
+      "name": "SENTINEL_S1_MODEL_SHA256",
+      "type": "string",
+      "check": "sha256_hex",
+      "owners": [
+        "sentineld"
+      ],
+      "secret": false,
+      "env": {
+        "dev": {},
+        "test": {},
+        "prod": {}
+      },
+      "status": "reserved",
+      "stage": "S1",
+      "description": "Pinned SHA-256 of the S1 model; a mismatch starts sentineld with S1 unavailable and a reason."
+    },
+    {
+      "name": "SENTINEL_SIM_SEED",
+      "type": "string",
+      "owners": [
+        "simulator"
+      ],
+      "secret": true,
+      "env": {
+        "dev": {},
+        "test": {},
+        "prod": {
+          "forbidden": true
+        }
+      },
+      "status": "active",
+      "description": "The simulator seed, which rebuilds the ground truth: secret everywhere, forbidden in prod; the simulator parses it as a decimal integer."
+    },
+    {
+      "name": "SENTINEL_STAGE_S1",
+      "type": "enum",
+      "values": [
+        "off",
+        "shadow",
+        "on"
+      ],
+      "owners": [
+        "sentineld"
+      ],
+      "secret": false,
+      "env": {
+        "dev": {
+          "default": "off"
+        },
+        "test": {
+          "default": "off",
+          "requires": [
+            "SENTINEL_S1_MODEL_PATH",
+            "SENTINEL_S1_MODEL_SHA256"
+          ]
+        },
+        "prod": {
+          "default": "off",
+          "requires": [
+            "SENTINEL_S1_MODEL_PATH",
+            "SENTINEL_S1_MODEL_SHA256"
+          ]
+        }
+      },
+      "status": "reserved",
+      "stage": "S1",
+      "description": "Stage S1 (classical ML): off uses NoS1 and the S0 severity; shadow records metrics only; no value can lower a severity."
+    },
+    {
+      "name": "SENTINEL_STAGE_S2",
+      "type": "enum",
+      "values": [
+        "off",
+        "shadow",
+        "on"
+      ],
+      "owners": [
+        "sentinel-analysis"
+      ],
+      "secret": false,
+      "env": {
+        "dev": {
+          "default": "off"
+        },
+        "test": {
+          "default": "off",
+          "requires": [
+            "SENTINEL_LLM_EGRESS_ALLOWLIST",
+            "SENTINEL_LLM_PROXY_URL",
+            {
+              "flag": "SENTINEL_LLM_DATA_EGRESS_ACK",
+              "not_values": [
+                false
+              ]
+            },
+            "SENTINEL_LLM_API_KEY",
+            "SENTINEL_LLM_MODEL",
+            {
+              "flag": "OPENCTI_DEFAULT_MARKING",
+              "not_values": [
+                "TLP:RED"
+              ]
+            },
+            {
+              "flag": "OPENCTI_DEFAULT_MARKING",
+              "explicit": true
+            }
+          ]
+        },
+        "prod": {
+          "default": "off",
+          "requires": [
+            "SENTINEL_LLM_EGRESS_ALLOWLIST",
+            "SENTINEL_LLM_PROXY_URL",
+            {
+              "flag": "SENTINEL_LLM_DATA_EGRESS_ACK",
+              "not_values": [
+                false
+              ]
+            },
+            "SENTINEL_LLM_API_KEY",
+            "SENTINEL_LLM_MODEL",
+            {
+              "flag": "OPENCTI_DEFAULT_MARKING",
+              "not_values": [
+                "TLP:RED"
+              ]
+            },
+            {
+              "flag": "OPENCTI_DEFAULT_MARKING",
+              "explicit": true
+            }
+          ]
+        }
+      },
+      "status": "reserved",
+      "stage": "S2",
+      "description": "Stage S2 (LLM analysts): off takes the existing proceed_without_note path; shadow stores notes only in the evaluation store; both shadow and on send event content to the provider, so they share the prerequisites."
+    },
+    {
+      "name": "SENTINEL_STAGE_S3",
+      "type": "enum",
+      "values": [
+        "off",
+        "propose"
+      ],
+      "owners": [
+        "sentinel-analysis"
+      ],
+      "secret": false,
+      "env": {
+        "dev": {
+          "default": "off"
+        },
+        "test": {
+          "default": "off"
+        },
+        "prod": {
+          "default": "off"
+        }
+      },
+      "status": "reserved",
+      "stage": "S3",
+      "description": "Stage S3 (offline learning jobs): propose only, so no value promotes anything (ADR 0010)."
+    },
+    {
+      "name": "SENTINEL_TEST_OPENCTI_HOSTS",
+      "type": "list",
+      "check": "hostname",
+      "owners": [
+        "sentinel-cti"
+      ],
+      "secret": false,
+      "env": {
+        "dev": {},
+        "test": {},
+        "prod": {
+          "forbidden": true
+        }
+      },
+      "status": "reserved",
+      "description": "Exact host names of test OpenCTI instances, the third key for synthetic publishing in test; forbidden in prod."
+    }
+  ]
+}

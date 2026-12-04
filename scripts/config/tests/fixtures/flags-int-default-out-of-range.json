@@ -1,0 +1,43 @@
+{
+  "schema": "flags",
+  "why": "An int default stays within +-(2^53-1).",
+  "append_to": "flags",
+  "valid": {
+    "name": "SENTINEL_VECTOR_COUNT",
+    "type": "int",
+    "owners": [
+      "sentinel-analysis"
+    ],
+    "secret": false,
+    "env": {
+      "dev": {
+        "default": 9007199254740991
+      },
+      "test": {
+        "default": -9007199254740991
+      },
+      "prod": {}
+    },
+    "status": "active",
+    "description": "Fixture entry."
+  },
+  "invalid": {
+    "name": "SENTINEL_VECTOR_COUNT",
+    "type": "int",
+    "owners": [
+      "sentinel-analysis"
+    ],
+    "secret": false,
+    "env": {
+      "dev": {
+        "default": 9007199254740992
+      },
+      "test": {
+        "default": -9007199254740991
+      },
+      "prod": {}
+    },
+    "status": "active",
+    "description": "Fixture entry."
+  }
+}

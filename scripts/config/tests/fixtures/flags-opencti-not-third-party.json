@@ -1,0 +1,48 @@
+{
+  "schema": "flags",
+  "why": "An OPENCTI_* name Sentinel does not read validates only with read_by third_party.",
+  "append_to": "flags",
+  "valid": {
+    "name": "OPENCTI_JSON_LOGGING",
+    "type": "bool",
+    "owners": [
+      "sentinel-cti"
+    ],
+    "secret": false,
+    "read_by": "third_party",
+    "env": {
+      "dev": {
+        "default": false
+      },
+      "test": {
+        "default": false
+      },
+      "prod": {
+        "default": false
+      }
+    },
+    "status": "active",
+    "description": "Fixture entry."
+  },
+  "invalid": {
+    "name": "OPENCTI_JSON_LOGGING",
+    "type": "bool",
+    "owners": [
+      "sentinel-cti"
+    ],
+    "secret": false,
+    "env": {
+      "dev": {
+        "default": false
+      },
+      "test": {
+        "default": false
+      },
+      "prod": {
+        "default": false
+      }
+    },
+    "status": "active",
+    "description": "Fixture entry."
+  }
+}

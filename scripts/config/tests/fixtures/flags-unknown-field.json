@@ -1,0 +1,48 @@
+{
+  "schema": "flags",
+  "why": "Entries are closed: an unknown field (here a severity knob) is refused.",
+  "append_to": "flags",
+  "valid": {
+    "name": "SENTINEL_VECTOR_SWITCH",
+    "type": "bool",
+    "owners": [
+      "sentinel-analysis"
+    ],
+    "secret": false,
+    "env": {
+      "dev": {
+        "default": false
+      },
+      "test": {
+        "default": false
+      },
+      "prod": {
+        "default": false
+      }
+    },
+    "status": "active",
+    "description": "Fixture entry."
+  },
+  "invalid": {
+    "name": "SENTINEL_VECTOR_SWITCH",
+    "type": "bool",
+    "owners": [
+      "sentinel-analysis"
+    ],
+    "secret": false,
+    "env": {
+      "dev": {
+        "default": false
+      },
+      "test": {
+        "default": false
+      },
+      "prod": {
+        "default": false
+      }
+    },
+    "status": "active",
+    "description": "Fixture entry.",
+    "min_severity": "high"
+  }
+}

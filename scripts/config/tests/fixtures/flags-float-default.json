@@ -1,0 +1,47 @@
+{
+  "schema": "flags",
+  "why": "An int default is an integer, never a float.",
+  "append_to": "flags",
+  "valid": {
+    "name": "SENTINEL_VECTOR_COUNT",
+    "type": "int",
+    "owners": [
+      "sentinel-analysis"
+    ],
+    "secret": false,
+    "env": {
+      "dev": {
+        "default": 30
+      },
+      "test": {
+        "default": 30
+      },
+      "prod": {
+        "default": 30
+      }
+    },
+    "status": "active",
+    "description": "Fixture entry."
+  },
+  "invalid": {
+    "name": "SENTINEL_VECTOR_COUNT",
+    "type": "int",
+    "owners": [
+      "sentinel-analysis"
+    ],
+    "secret": false,
+    "env": {
+      "dev": {
+        "default": 30.5
+      },
+      "test": {
+        "default": 30
+      },
+      "prod": {
+        "default": 30
+      }
+    },
+    "status": "active",
+    "description": "Fixture entry."
+  }
+}
