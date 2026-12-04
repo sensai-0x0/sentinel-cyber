@@ -1075,3 +1075,51 @@ def test_source_schemas_under_ground_truth_are_refused(
     argv = [str(data), "--report-dir", str(tmp_path / "r"), "--source-schemas", str(link)]
     assert pd.main(argv, now=NOW) == 2
     assert not (tmp_path / "r").exists()
+
+
+# --- re-review L-D: an unreadable input is a per-file error, not an abort ----------------------
+@pytest.mark.parametrize(("name", "method"), [("a.ndjson", "open"), ("a.json", "read_bytes")])
+def test_an_unreadable_input_is_reported_and_the_run_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, method: str
+) -> None:
+    bad = tmp_path / "in" / name
+    bad.parent.mkdir()
+    bad.write_text(json.dumps(RAW) + "\n", encoding="utf-8")
+    _write(tmp_path / "in" / "b.ndjson", [RAW])
+    real = getattr(Path, method)
+
+    def failing(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self.name == name:
+            raise PermissionError(13, "denied", "attacker|name")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, method, failing)
+    out = tmp_path / "out"
+    argv = [str(tmp_path / "in"), "--out", str(out), "--report-dir", str(tmp_path / "reports")]
+    assert pd.main(argv, now=NOW) == 1
+    report = _report_of(tmp_path)
+    assert "input-unreadable" in report and "attacker|name" not in report
+    assert [p.name for p in out.rglob("*.ndjson")] == ["b.ndjson"]
+
+
+def test_an_input_that_fails_part_way_writes_nothing_for_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = copy.deepcopy(RAW)
+    other["id"] = "log--00000000-0000-5000-8000-000000000001"
+    data = _write(tmp_path / "in" / "a.ndjson", [RAW, other])
+    real = pd.parse_line
+    calls: list[int] = []
+
+    def failing(line: bytes) -> Any:
+        calls.append(1)
+        if len(calls) == 2:
+            raise OSError(5, "I/O error")
+        return real(line)
+
+    monkeypatch.setattr(pd, "parse_line", failing)
+    out = tmp_path / "out"
+    argv = [str(data), "--out", str(out), "--report-dir", str(tmp_path / "reports")]
+    assert pd.main(argv, now=NOW) == 1
+    assert "input-unreadable" in _report_of(tmp_path)
+    assert not list(out.rglob("*.ndjson"))

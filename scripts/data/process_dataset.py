@@ -1202,8 +1202,19 @@ def parse_line(data: bytes) -> Json:
         return Bad("record-not-a-json-object")
 
 
+class InputError(Exception):
+    """An input could not be read (opened, stat-ed or read part way); the message is not kept."""
+
+
 def records(path: Path) -> Iterator[tuple[int, Json]]:
-    """(line number, parsed value or `Bad`)."""
+    """(line number, parsed value or `Bad`). Raises InputError if the file cannot be read."""
+    try:
+        yield from _records(path)
+    except OSError:
+        raise InputError from None  # the OS message can quote the (hostile) file name
+
+
+def _records(path: Path) -> Iterator[tuple[int, Json]]:
     if path.suffix == ".json":
         # A whole-file document: refused by its size before it is read.
         if path.stat().st_size > MAX_JSON_BYTES:
@@ -1245,13 +1256,16 @@ def process(
                 item, output, checker=checker, redactor=redactor, report=report, strict=strict
             )
             output.commit()
-        except OutputError:
-            # Visible, not fatal: the records were checked but are not passed along.
-            where = f"#{item.index}"
-            report.add(Finding("output-not-written", "error", "unknown", "?", "(root)"), where)
+        except (InputError, OutputError) as error:
+            # Visible, not fatal (fail open for visibility): this input's records are not passed
+            # along, even those checked before the failure, and the run goes on.
+            code = "input-unreadable" if isinstance(error, InputError) else "output-not-written"
+            report.add(Finding(code, "error", "unknown", "?", "(root)"), f"#{item.index}")
             moved = report.written - written_before
             report.written -= moved
-            report.rejected += moved
+            report.rejected += moved + (
+                1 if isinstance(error, InputError) else 0
+            )  # the file itself
         finally:
             output.close()
     return report
