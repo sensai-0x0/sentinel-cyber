@@ -1,0 +1,30 @@
+{
+  "data": {
+    "@timestamp": "2026-12-01T09:02:00.000Z",
+    "winlog": {
+      "channel": "Microsoft-Windows-Sysmon/Operational",
+      "computer_name": "au-sim-win-189.corp.example",
+      "event_data": {
+        "Image": "C:\\Program Files\\Python313\\python.exe",
+        "ProcessId": 47960,
+        "QueryName": "outlook.office.saas.example",
+        "QueryResults": "::ffff:198.51.100.11;",
+        "QueryStatus": "0",
+        "UtcTime": "2026-12-01T09:02:00.000Z"
+      },
+      "event_id": 22,
+      "provider_name": "Microsoft-Windows-Sysmon",
+      "record_id": "bd8a39d3-179e-52f9-bb18-5bd44695ade9"
+    }
+  },
+  "datacontenttype": "application/json",
+  "id": "log--036efb59-e73e-580f-92e0-2e9b7adde88e",
+  "sentinelorigin": "synthetic",
+  "sentinelsourcetype": "sysmon",
+  "source": "/sentinel/simulator/data-model-v1-vectors/sysmon",
+  "specversion": "1.0",
+  "subject": "au-sim-win-189.corp.example",
+  "time": "2026-12-01T09:02:00.000Z",
+  "traceparent": "00-2aaa58533c6956dc9d5fbc88fdc717de-8dd00ebb952e5fe3-01",
+  "type": "com.github.sensai-0x0.sentinel.raw.sysmon.v2"
+}

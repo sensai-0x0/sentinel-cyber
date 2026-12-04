@@ -1,0 +1,29 @@
+{
+  "data": {
+    "action": "allowed",
+    "bytes_in": 99537,
+    "bytes_out": 1660,
+    "category": "business",
+    "client_ip": "203.0.113.91",
+    "dest_ip": "198.51.100.201",
+    "dest_port": 443,
+    "device": "au-sim-mac-402",
+    "host": "paste.unknown-site.example",
+    "method": "POST",
+    "request_id": "99b9bccd-cb71-5acc-a643-5dd2408adb51",
+    "status": 403,
+    "timestamp": "2026-12-01T09:01:00.000Z",
+    "url": "https://paste.unknown-site.example/upload",
+    "user": "user_0091@corp.example"
+  },
+  "datacontenttype": "application/json",
+  "id": "log--538d8e07-4f96-5cdc-8997-b9f1bb07348e",
+  "sentinelorigin": "synthetic",
+  "sentinelsourcetype": "web-proxy",
+  "source": "/sentinel/simulator/data-model-v1-vectors/web-proxy",
+  "specversion": "1.0",
+  "subject": "au-sim-mac-402.corp.example",
+  "time": "2026-12-01T09:01:00.000Z",
+  "traceparent": "00-d354a0dd74de547b95e80f9a3d3f16c0-518fe91d0d6e53a8-01",
+  "type": "com.github.sensai-0x0.sentinel.raw.web-proxy.v2"
+}
