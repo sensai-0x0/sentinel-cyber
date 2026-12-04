@@ -14,8 +14,10 @@ analysts:
     purpose: Explain the incident as an attack narrative and the most likely objective.
     may_propose: [severity, techniques]
   attribution:
-    purpose: Compare the TTP chain with intrusion sets and campaigns in OpenCTI.
-    tools: [opencti_read]                   # read-only
+    # No tools (ADR 0007 row 8, ai-security.md). Deterministic code packs the OpenCTI matches into
+    # the bundle as data-block content, with confidence and source (ADR 0007 row 6).
+    # That bundle field does not exist yet: it is a /contract-change (planned, not built).
+    purpose: Compare the TTP chain with the intrusion-set and campaign matches packed into the bundle.
     may_propose: [techniques]
   hunt-planner:
     purpose: Propose hunts for what should exist if the hypothesis is right.
