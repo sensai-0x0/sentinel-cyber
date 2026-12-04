@@ -38,3 +38,9 @@ publisher accepts. `--start-day N` and `--days N` select a slice of the configur
 
 Benign telemetry only for now: the scenario emitters and the restricted ground-truth writer are
 not implemented yet, so the command says so at startup and never writes labels.
+
+The broker path has an opt-in integration test. Point it at a live broker and run:
+
+```bash
+SENTINEL_EMITTER_AMQP_URL="amqp://user:pass@host:5672/%2f" uv run pytest -q -m integration
+```

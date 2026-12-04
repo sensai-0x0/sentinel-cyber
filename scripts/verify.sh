@@ -47,7 +47,7 @@ if [[ "$scope" == all || "$scope" == python ]]; then
   run "simulator ruff"   sim ruff check emitter tests
   run "simulator format" sim ruff format --check emitter tests
   run "simulator mypy"   sim mypy emitter tests
-  run "simulator pytest" sim pytest -q
+  run "simulator pytest" sim pytest -q -m "not integration"
 fi
 
 if [[ "$scope" == all || "$scope" == data ]]; then
