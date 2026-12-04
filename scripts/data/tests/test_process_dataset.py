@@ -978,3 +978,32 @@ def test_label_entries_in_labels_outside_metadata_are_redacted(tmp_path: Path) -
     code, _, clean = _run(tmp_path, [raw])
     assert code == 0
     assert clean[0]["data"]["labels"] == ["env:prod", pd.REDACTED, pd.REDACTED]
+
+
+# --- re-review L-A: more spellings of a label value --------------------------------------------
+@pytest.mark.parametrize(
+    "value",
+    [
+        "b02-sup\u0301port-escalation",  # combining mark
+        "b02\u2013support\u2014escalation",  # en and em dash
+        "b02\u2212support-escalation",  # minus sign
+        "b02%2Dsupport%2descalation",  # percent-encoded dash
+        "B02 Support Escalation",
+        "B02SupportEscalation",
+        "ref b02.support.escalation here",
+        SCN.replace("-", "\u2013"),
+    ],
+)
+def test_label_values_match_across_dashes_marks_and_separators(tmp_path: Path, value: str) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"]["winlog"]["event_data"]["Comment"] = value
+    code, _, clean = _run(tmp_path, [raw])
+    assert code == 0
+    assert clean[0]["data"]["winlog"]["event_data"]["Comment"] == pd.REDACTED
+
+
+def test_ordinary_text_near_a_name_is_kept(tmp_path: Path) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"]["winlog"]["event_data"]["Comment"] = "B02 support ticket escalated"
+    _, _, clean = _run(tmp_path, [raw])
+    assert clean[0]["data"]["winlog"]["event_data"]["Comment"] == "B02 support ticket escalated"

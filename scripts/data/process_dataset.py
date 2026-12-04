@@ -10,6 +10,13 @@ A dataset is passed along (to the pipeline, a replay, another team) only after t
    in some sources (a proxy's or an intel feed's own verdict); they are treated as labels and
    removed, failing closed, except inside source-native content (`data`, `raw_data`, `unmapped`)
    when a source input contract declares the property as telemetry.
+   Strings are checked too: a scenario ID or catalogue name in any case, with any dash, `_`,
+   space or no separator at all, or a label key written as `key=value` / `"key":` inside free
+   text, redacts the whole string; a string that is a JSON document is parsed and redacted
+   field by field. Fail-closed cost: ordinary text such as `Expected: 3` is redacted too.
+   Known limits, not detected: label text that is encoded inside a value (base64 or UTF-16, e.g.
+   a PowerShell `-enc` argument, or URL-encoded beyond `%2D`/`%5F`), reversed or otherwise
+   transformed text, and homoglyphs from other scripts.
 2. **Normalise time.** Every Sentinel-owned timestamp becomes RFC 3339 UTC with a `Z` (the
    CloudEvents `time`, the OCSF `time_dt`). An offset is converted. A timestamp without a zone
    is never guessed: the record is rejected. Source-native timestamps inside `data` are left as
@@ -127,6 +134,7 @@ WEAK_LABEL_WORDS = frozenset({"scenario", "malicious", "verdict"})
 LABEL_NAMESPACES = ("sentinel", "simulator", "sim", "x")
 # Code points that render as nothing yet count as letters (Hangul fillers).
 _INVISIBLE_LETTERS = dict.fromkeys((0x115F, 0x1160, 0x3164, 0xFFA0))
+NOT_ALNUM = re.compile(r"[^0-9a-z]+", re.ASCII)
 KEY_PARTS = re.compile(r"[./:\\]")
 # Characters that render as nothing (soft hyphen, zero-width, bidi controls, BOM, Hangul fillers):
 # dropped before a value is matched. `_` is read as `-`.
@@ -135,8 +143,13 @@ _VALUE_FOLD: dict[int, int | None] = {
     **dict.fromkeys(range(0x200B, 0x2010)),
     **dict.fromkeys(range(0x202A, 0x202F)),
     **dict.fromkeys(range(0x2060, 0x2070)),
+    # Every dash reads as `-`: hyphens, en/em dashes, minus signs, small and full-width hyphens.
+    **dict.fromkeys((*range(0x2010, 0x2016), 0x02D7, 0x2043, 0x2212, 0x2E3A, 0x2E3B), ord("-")),
+    **dict.fromkeys((0xFE58, 0xFE63, 0xFF0D), ord("-")),
     ord("_"): ord("-"),
 }
+# Percent-encoded `-` and `_` (after case folding).
+_PERCENT_DASHES = ("%2d", "%5f")
 # The label keys Sentinel knows by name: fixed vocabulary, used when reporting a redaction.
 LABEL_KEYS = frozenset(
     {
@@ -574,9 +587,23 @@ def classify_native_time(text: str) -> str | None:
 
 # --- redaction ---------------------------------------------------------------------------------
 def fold_value(text: str) -> str:
-    """A string as label values are matched: NFKC, case-folded, invisible characters dropped,
-    `_` read as `-` (so `B02_Support_Escalation` and `SCN__...` match)."""
-    return unicodedata.normalize("NFKC", text).casefold().translate(_VALUE_FOLD)
+    """A string as label values are matched: NFKC, case-folded, combining marks (Mn) and invisible
+    characters dropped, every dash and `_` (also percent-encoded) read as `-` (so
+    `B02_Support_Escalation`, `b02\u2013support` and `SCN__...` match)."""
+    folded = unicodedata.normalize("NFKC", text).casefold()
+    if not folded.isascii():
+        decomposed = unicodedata.normalize("NFKD", folded)
+        folded = "".join(c for c in decomposed if unicodedata.category(c) != "Mn")
+    folded = folded.translate(_VALUE_FOLD)
+    for encoded in _PERCENT_DASHES:
+        folded = folded.replace(encoded, "-")
+    return folded
+
+
+def squash(folded: str) -> str:
+    """Letters and digits only: `B02 Support Escalation` and `B02SupportEscalation` both match the
+    catalogue name `b02-support-escalation` this way."""
+    return NOT_ALNUM.sub("", folded)
 
 
 class Redactor:
@@ -588,6 +615,8 @@ class Redactor:
     ) -> None:
         folded = sorted({fold_value(name) for name in names})
         self._names = re.compile("|".join(map(re.escape, folded))) if folded else None
+        squashed = sorted({squash(name) for name in folded} - {""})
+        self._squashed = re.compile("|".join(map(re.escape, squashed))) if squashed else None
         self._telemetry = telemetry  # canonical keys a source contract declares (weak words)
         self.paths = Paths(known, self.value)
 
@@ -596,7 +625,9 @@ class Redactor:
         return self._folded_value(fold_value(text))
 
     def _folded_value(self, folded: str) -> bool:
-        return bool(SCENARIO_ID.search(folded) or (self._names and self._names.search(folded)))
+        if SCENARIO_ID.search(folded) or (self._names and self._names.search(folded)):
+            return True
+        return bool(self._squashed and self._squashed.search(squash(folded)))
 
     def is_label_key(self, name: str, *, in_source: bool) -> bool:
         if self.value(name):  # a key that is a scenario ID or name is itself a label
