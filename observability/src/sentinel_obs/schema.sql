@@ -254,7 +254,11 @@ BEGIN
             AND instr(member.key, 'token') = 0 AND instr(member.key, 'secret') = 0 AND instr(member.key, 'passw') = 0 AND instr(member.key, 'key') = 0
             AND instr(member.key, 'seed') = 0 AND instr(member.key, 'label') = 0 AND instr(member.key, 'truth') = 0 AND instr(member.key, 'indicator') = 0
             AND instr(member.key, 'ioc') = 0 AND instr(member.key, 'malicious') = 0 AND instr(member.key, 'attack') = 0 AND instr(member.key, 'verdict') = 0
-            AND (member.type IN ('integer', 'true', 'false', 'null')
+            AND (member.type IN ('true', 'false', 'null')
+                -- a 64-bit integer, at most 20 characters (json_each calls a bigger one an
+                -- integer too, with a REAL atom)
+                OR (member.type = 'integer' AND typeof(member.atom) = 'integer'
+                    AND length(member.atom) <= 20)
                 OR (member.type = 'text' AND instr(member.value, char(0)) = 0 AND (
                     (length(member.value) BETWEEN 1 AND 64 AND member.value GLOB '[a-z]*'
                         AND NOT member.value GLOB '*[^a-z0-9_.]*')
@@ -265,6 +269,15 @@ BEGIN
                             GLOB '*[^a-z0-9-]*'
                         AND substr(member.value, -38) GLOB
                         '--[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'))))))
+        ELSE 0 END;
+    -- detail is canonical, minified JSON (what json() returns: no padding) with no repeated
+    -- key (json() keeps repeats, so they are counted).
+    SELECT RAISE(ABORT, 'detail must be canonical JSON without a repeated key')
+    WHERE CASE WHEN instr(NEW.detail, char(0)) = 0 AND json_valid(NEW.detail)
+            AND json_type(NEW.detail) = 'object'
+        THEN NEW.detail IS NOT json(NEW.detail)
+            OR (SELECT count(*) FROM json_each(NEW.detail))
+                <> (SELECT count(DISTINCT key) FROM json_each(NEW.detail))
         ELSE 0 END;
     SELECT RAISE(ABORT, 'event crosses organisations')
     WHERE (SELECT kind FROM principal WHERE principal_uuid = NEW.org_uuid) IS NOT 'org'

@@ -388,7 +388,7 @@ def test_the_store_and_the_schema_agree_on_detail_strings(
         else:
             store_ok = True
     try:
-        seeded.raw.execute(_RAW_EVENT, (_FRESH_UUID, None, None, json.dumps({"v": candidate})))
+        seeded.raw.execute(_RAW_EVENT, (_FRESH_UUID, None, None, _compact({"v": candidate})))
     except sqlite3.IntegrityError:
         schema_ok = False
     else:
@@ -429,7 +429,7 @@ def test_the_store_and_the_schema_agree_on_detail_keys(
         else:
             store_ok = True
     try:
-        seeded.raw.execute(_RAW_EVENT, (_FRESH_UUID, None, None, json.dumps({key: 1})))
+        seeded.raw.execute(_RAW_EVENT, (_FRESH_UUID, None, None, _compact({key: 1})))
     except sqlite3.IntegrityError:
         schema_ok = False
     else:
@@ -467,3 +467,33 @@ def test_the_schema_refuses_detail_keys_that_name_secrets_or_labels(
 ) -> None:
     with pytest.raises(sqlite3.IntegrityError, match="detail"):
         seeded.raw.execute(_RAW_EVENT, (_FRESH_UUID, None, None, detail))
+
+
+def _compact(detail: dict[str, object]) -> str:
+    """The canonical form the Store writes (and the schema requires)."""
+    return json.dumps(detail, separators=(",", ":"))
+
+
+# Re-review Info: integers stay small and detail is canonical JSON with no repeated key.
+@pytest.mark.parametrize(
+    "detail",
+    [
+        '{"n":123456789012345678901234567890}',  # json_each still calls this an integer
+        '{"n":9223372036854775808}',  # just past 64 bits
+        '{"n":-9223372036854775809}',
+        '{ "n":1}',  # padding
+        '{"n" : 1}',
+        '{"n":1,"n":2}',  # a repeated key: readers disagree on which one counts
+        '{"a":1,"b":2,"a":3}',
+    ],
+)
+def test_detail_is_canonical_with_small_integers(seeded: Seeded, detail: str) -> None:
+    with pytest.raises(sqlite3.IntegrityError, match="detail"):
+        seeded.raw.execute(_RAW_EVENT, (_FRESH_UUID, None, None, detail))
+
+
+@pytest.mark.parametrize(
+    "detail", ['{"n":-9223372036854775808}', '{"n":9223372036854775807}', '{"n":0}', "{}"]
+)
+def test_the_largest_integers_are_accepted(seeded: Seeded, detail: str) -> None:
+    seeded.raw.execute(_RAW_EVENT, (_FRESH_UUID, None, None, detail))

@@ -45,7 +45,7 @@ cannot get round them.
 
   | Field | Allowed |
   |---|---|
-  | `detail` | a flat JSON object. Keys `^[a-z][a-z0-9_]{0,63}$` that contain none of `token`, `secret`, `passw`, `key`, `seed`, `label`, `truth`, `indicator`, `ioc`, `malicious`, `attack`, `verdict` (no secrets, ground truth or indicators). Values: an integer (64-bit), `true`, `false`, `null`, or a string that is a lowercase UUID, a Sentinel ID (`<prefix>--<uuid>`, prefix `^[a-z][a-z0-9-]{0,62}$`) or a code `^[a-z][a-z0-9_.]{0,63}$`. No floats, nesting or free text. At most 4096 bytes. |
+  | `detail` | a flat JSON object in canonical, minified form (what SQLite `json()` returns), with no repeated key. Keys `^[a-z][a-z0-9_]{0,63}$` that contain none of `token`, `secret`, `passw`, `key`, `seed`, `label`, `truth`, `indicator`, `ioc`, `malicious`, `attack`, `verdict` (no secrets, ground truth or indicators). Values: an integer (64-bit, at most 20 characters), `true`, `false`, `null`, or a string that is a lowercase UUID, a Sentinel ID (`<prefix>--<uuid>`, prefix `^[a-z][a-z0-9-]{0,62}$`) or a code `^[a-z][a-z0-9_.]{0,63}$`. No floats, nesting or free text. At most 4096 bytes. |
   | `subject_id` | the form of its subject type: `epoch` its number `^[0-9]{1,20}$`; `message` its lowercase UUID; `service` its name `^[a-z][a-z0-9-]{0,63}$` (no dots, and not 16 or more hex digits alone, which is a hash); `incident`, `checkpoint`, `publish`, `analysis`, `dataset` a Sentinel ID. So an address, a hash or a domain cannot pass as an id. |
   | event `type` | `<domain>.<action>`, lowercase |
   | `state`, `reason_code` | lowercase codes |
