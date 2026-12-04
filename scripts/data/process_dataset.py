@@ -5,18 +5,25 @@ A dataset is passed along (to the pipeline, a replay, another team) only after t
 
 1. **Redact.** Label material is removed: scenario IDs and names, labels, expected outcomes,
    ground-truth documents and references, planted-indicator markers. Telemetry is kept as it is.
-   Keys match in any spelling (case, separators, Unicode width, zero-width and bidi characters;
-   see `canon`). The bare words `scenario`, `malicious` and `verdict` are also ordinary telemetry
-   in some sources (a proxy's or an intel feed's own verdict); they are treated as labels and
-   removed, failing closed, except inside source-native content (`data`, `raw_data`, `unmapped`)
-   when a source input contract declares the property as telemetry.
-   Strings are checked too: a scenario ID or catalogue name in any case, with any dash, `_`,
-   space or no separator at all, or a label key written as `key=value` / `"key":` inside free
-   text, redacts the whole string; a string that is a JSON document is parsed and redacted
-   field by field. Fail-closed cost: ordinary text such as `Expected: 3` is redacted too.
-   Known limits, not detected: label text that is encoded inside a value (base64 or UTF-16, e.g.
-   a PowerShell `-enc` argument, or URL-encoded beyond `%2D`/`%5F`), reversed or otherwise
-   transformed text, and homoglyphs from other scripts.
+   Keys match in any spelling (case, separators, Unicode width, controls, zero-width, bidi and
+   other invisible characters; see `canon`), and a label stem anywhere in a key counts
+   (`attack_scenario_id`, `is_red_team`; see LABEL_*). The bare words `scenario`, `malicious` and
+   `verdict` are also ordinary telemetry in some sources (a proxy's or an intel feed's own
+   verdict); they are treated as labels and removed, failing closed, except inside source-native
+   content (`data`, `raw_data`, `unmapped`) where the record's own source input contract
+   declares that property at that path.
+   Strings are checked too, after dropping invisible characters (Cc, Cf, Mn, Me): a scenario ID
+   or catalogue name in any case, with any separator or none at all; a label key written as
+   `key=value`, `"key":` or `<key>`; or a strong label stem (`groundtruth`, `scenario...`,
+   `expected...`, `verdict`) in any syntax (a Python repr, XML, prose) redacts the whole string.
+   A string that is a JSON document is parsed and redacted field by field; one that starts like
+   JSON but does not parse is redacted whole. Fail-closed cost: ordinary text such as
+   `Expected: 3` or `scenario 4 passed` is redacted too.
+   Known limits, not detected: label text that is encoded inside a value (base64, e.g. a
+   PowerShell `-enc` argument, or URL-encoded beyond `%2D`/`%5F`), reversed or otherwise
+   transformed text, a label key followed by neither `:` nor `=` (`is_malicious true`), and
+   homoglyphs from other scripts. `data_base64` that decodes to binary or to text holding NUL
+   (UTF-16) is rejected as uncheckable.
 2. **Normalise time.** Every Sentinel-owned timestamp becomes RFC 3339 UTC with a `Z` (the
    CloudEvents `time`, the OCSF `time_dt`). An offset is converted. A timestamp without a zone
    is never guessed: the record is rejected. Source-native timestamps inside `data` are left as
@@ -30,20 +37,26 @@ A dataset is passed along (to the pipeline, a replay, another team) only after t
      `class_uid * 100 + activity_id`, `category_uid` is the class's category (an extension
      class such as 201004 carries the extension in its high digits), and `time` equals `time_dt`.
 
-Every difference goes into `reports/data/schema-inconsistency-<UTC time>.md`. The report holds
-codes, counts, field paths and line numbers, never a field value: event content is hostile and
-may carry label material.
+Every difference goes into `reports/data/schema-inconsistency-<UTC time>.md`, created new (a
+`-<n>` suffix if the name is taken; never through a symlink, never replacing a file). The report
+holds codes, counts, field paths, canonical class and source names and line numbers, never a field
+value: event content is hostile and may carry label material.
+
+The tool never reads a ground-truth path: every input, the catalogue, each source contract file
+and every output path is refused if it is, resolves into or is the same file as ground truth.
+Files under a directory argument that are symlinks, or resolve outside it, are skipped and
+counted.
 
     uv run python scripts/data/process_dataset.py INPUT... [--out DIR] [--report-dir DIR] [--strict]
 
 Inputs are `.ndjson`/`.jsonl` files (one JSON object per line), `.json` files (an object or an
-array) or directories of them. Without `--out` the files are only checked. With it, each input is
-written (to a temp file, then linked into place) under its path relative to the cwd, or, outside
-the cwd, `<directory argument name>/<path under it>`; an input whose name is unsafe to print is
-written as `input-<n>.ndjson`. `--out` may not be or lie inside an input directory, no output may be
-an input, no two inputs may write the same file, and no existing file is ever replaced (use a new or
-empty `--out`). Exit status: 0 clean, 1 records rejected or (without `--out`) label material found,
-2 usage error.
+array, at most 4 MiB) or directories of them. Without `--out` the files are only checked. With it,
+each input is written (to a temp file, then linked into place) under its path relative to the
+cwd, or, outside the cwd, `<directory argument name>/<path under it>`; an input whose name is unsafe
+to print is written as `input-<n>.ndjson`. `--out` may not be or lie inside an input directory, no
+output may be an input, no two inputs may write the same file, and no existing file is ever
+replaced (use a new or empty `--out`). Exit status: 0 clean, 1 records rejected or (without
+`--out`) label material found, 2 usage error (or the report could not be written).
 """
 
 from __future__ import annotations
