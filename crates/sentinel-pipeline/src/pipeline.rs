@@ -22,7 +22,7 @@
 use std::convert::Infallible;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -40,6 +40,7 @@ use crate::metrics::{Channel, Metrics};
 use crate::record::{CommitToken, InputRecord};
 use crate::sink::{Sink, SinkError};
 use crate::source::{Source, SourceBatch, SourceError};
+use crate::watchdog::{Stall, Watch, watch};
 use crate::worker::{EventFn, decide};
 
 /// Ask a running pipeline to shut down.
@@ -93,6 +94,10 @@ pub enum RunEnd {
     DeadlineExceeded { uncommitted_records: u64 },
     /// A pipeline bug stopped the run; nothing after the fault was committed.
     Fault(PipelineFault),
+    /// The watchdog found a record (or a batch) over `watchdog.record_budget_ms`. The run
+    /// drained what it could commit, then stopped; the rest is redelivered. A hung worker thread
+    /// is left to the process exit.
+    Stalled(Stall),
 }
 
 /// A bug in the pipeline itself, never a data problem.
@@ -217,33 +222,18 @@ impl<F: EventFn> Pipeline<F> {
         let (commit_tx, commit_rx) = mpsc::channel::<CommitRequest>(1);
         let (phase_tx, phase_rx) = watch::channel(Phase::Running);
         let window = Arc::new(Semaphore::new(4 * workers));
+        let progress = Arc::new(Watch::new(workers));
 
-        let dispatch_rx = Arc::new(Mutex::new(dispatch_rx));
-        let mut handles = Vec::with_capacity(workers);
-        for index in 0..workers {
-            let worker = Worker {
-                event_fn: Arc::clone(&self.event_fn),
-                policy: self.policy,
-                rx: Arc::clone(&dispatch_rx),
-                tx: processed_tx.clone(),
-                metrics: Arc::clone(&self.metrics),
-            };
-            let spawned = std::thread::Builder::new()
-                .name(format!("sentinel-worker-{index}"))
-                .spawn(move || worker.run());
-            match spawned {
-                Ok(handle) => handles.push(handle),
-                Err(_) => {
-                    return RunReport {
-                        source,
-                        sink,
-                        end: RunEnd::Fault(PipelineFault::Spawn { index }),
-                    };
-                }
+        let handles = match self.spawn_workers(workers, dispatch_rx, processed_tx, &progress) {
+            Ok(handles) => handles,
+            Err(fault) => {
+                return RunReport {
+                    source,
+                    sink,
+                    end: RunEnd::Fault(fault),
+                };
             }
-        }
-        drop(processed_tx);
-        drop(dispatch_rx);
+        };
 
         let source_task = SourceTask {
             config: &self.config,
@@ -253,7 +243,13 @@ impl<F: EventFn> Pipeline<F> {
             phase: phase_rx.clone(),
         }
         .run(source, dispatch_tx, commit_rx);
-        let merge_task = merge(processed_rx, ordered_tx, phase_rx.clone(), &self.metrics);
+        let merge_task = merge(
+            processed_rx,
+            ordered_tx,
+            phase_rx.clone(),
+            &self.metrics,
+            &progress,
+        );
         let commit_task = CommitController {
             config: &self.config,
             metrics: &self.metrics,
@@ -262,21 +258,8 @@ impl<F: EventFn> Pipeline<F> {
         }
         .run(sink, ordered_rx, commit_tx);
 
-        let deadline = Duration::from_millis(self.config.shutdown.deadline_ms);
-        let health = &self.health;
-        let supervisor = async {
-            shutdown.fired().await;
-            info!("shutdown requested: draining");
-            health.set_shutting_down();
-            phase_tx.send_replace(Phase::Draining);
-            sleep(deadline).await;
-            warn!(
-                deadline_ms = self.config.shutdown.deadline_ms,
-                "shutdown deadline passed: stopping without committing the open epoch"
-            );
-            phase_tx.send_replace(Phase::Abort);
-            std::future::pending::<Infallible>().await
-        };
+        let stalled: OnceLock<Stall> = OnceLock::new();
+        let supervisor = self.supervise(shutdown, &progress, &phase_tx, &stalled);
         let main = async { tokio::join!(source_task, merge_task, commit_task) };
         let (source, merged, (sink, committed)) = tokio::select! {
             out = main => out,
@@ -296,6 +279,8 @@ impl<F: EventFn> Pipeline<F> {
             RunEnd::Fault(fault)
         } else if panicked > 0 {
             RunEnd::Fault(PipelineFault::WorkerPanicked { count: panicked })
+        } else if let Some(stall) = stalled.get() {
+            RunEnd::Stalled(*stall)
         } else if phase == Phase::Abort && uncommitted > 0 {
             RunEnd::DeadlineExceeded {
                 uncommitted_records: uncommitted,
@@ -313,6 +298,70 @@ impl<F: EventFn> Pipeline<F> {
         );
         RunReport { source, sink, end }
     }
+
+    /// Start the worker threads. They share the dispatch receiver; each holds a sender to the
+    /// merge, so the merge's input closes when the last worker stops.
+    fn spawn_workers(
+        &self,
+        workers: usize,
+        dispatch_rx: mpsc::Receiver<Dispatched>,
+        processed_tx: mpsc::Sender<Processed<F::Output>>,
+        progress: &Arc<Watch>,
+    ) -> Result<Vec<JoinHandle<()>>, PipelineFault> {
+        let dispatch_rx = Arc::new(Mutex::new(dispatch_rx));
+        let mut handles = Vec::with_capacity(workers);
+        for index in 0..workers {
+            let worker = Worker {
+                index,
+                event_fn: Arc::clone(&self.event_fn),
+                policy: self.policy,
+                rx: Arc::clone(&dispatch_rx),
+                tx: processed_tx.clone(),
+                metrics: Arc::clone(&self.metrics),
+                watch: Arc::clone(progress),
+            };
+            std::thread::Builder::new()
+                .name(format!("sentinel-worker-{index}"))
+                .spawn(move || worker.run())
+                .map(|handle| handles.push(handle))
+                .map_err(|_| PipelineFault::Spawn { index })?;
+        }
+        // Only the workers may hold a sender, or the merge would never see its input end.
+        drop(processed_tx);
+        Ok(handles)
+    }
+
+    /// Wait for a shutdown request or a stall (recorded in `stalled`), then drain; past the
+    /// shutdown deadline, abort. Never returns: the run ends when its tasks do.
+    async fn supervise(
+        &self,
+        shutdown: ShutdownSignal,
+        progress: &Watch,
+        phase_tx: &watch::Sender<Phase>,
+        stalled: &OnceLock<Stall>,
+    ) -> Infallible {
+        let budget = Duration::from_millis(self.config.watchdog.record_budget_ms);
+        tokio::select! {
+            () = shutdown.fired() => info!("shutdown requested: draining"),
+            stall = watch(progress, budget) => {
+                warn!(
+                    stall = %stall,
+                    budget_ms = self.config.watchdog.record_budget_ms,
+                    "watchdog: work over budget; draining, then stopping"
+                );
+                let _ = stalled.set(stall);
+            }
+        }
+        self.health.set_shutting_down();
+        phase_tx.send_replace(Phase::Draining);
+        sleep(Duration::from_millis(self.config.shutdown.deadline_ms)).await;
+        warn!(
+            deadline_ms = self.config.shutdown.deadline_ms,
+            "shutdown deadline passed: stopping without committing the open epoch"
+        );
+        phase_tx.send_replace(Phase::Abort);
+        std::future::pending::<Infallible>().await
+    }
 }
 
 /// Join the worker threads off the runtime; the number that panicked.
@@ -329,11 +378,13 @@ async fn join_workers(handles: Vec<JoinHandle<()>>) -> usize {
 }
 
 struct Worker<F: EventFn> {
+    index: usize,
     event_fn: Arc<F>,
     policy: ClassifyPolicy,
     rx: Arc<Mutex<mpsc::Receiver<Dispatched>>>,
     tx: mpsc::Sender<Processed<F::Output>>,
     metrics: Arc<Metrics>,
+    watch: Arc<Watch>,
 }
 
 impl<F: EventFn> Worker<F> {
@@ -347,20 +398,29 @@ impl<F: EventFn> Worker<F> {
                 .unwrap_or_else(PoisonError::into_inner)
                 .blocking_recv();
             let Some(batch) = next else { return };
+            self.watch.batch_taken(self.index, batch.seq);
             let processed = self.process(batch);
-            let processed = match self.tx.try_send(processed) {
-                Ok(()) => continue,
-                Err(mpsc::error::TrySendError::Closed(_)) => return,
-                Err(mpsc::error::TrySendError::Full(p)) => p,
-            };
-            let start = std::time::Instant::now();
-            let sent = self.tx.blocking_send(processed);
-            self.metrics
-                .record_blocked(Channel::Processed, start.elapsed());
-            if sent.is_err() {
+            self.watch.records_done(self.index);
+            let sent = self.hand_on(processed);
+            self.watch.batch_handed_on(self.index);
+            if !sent {
                 return;
             }
         }
+    }
+
+    /// Send a processed batch to the merge; `false` once the merge is gone.
+    fn hand_on(&self, processed: Processed<F::Output>) -> bool {
+        let processed = match self.tx.try_send(processed) {
+            Ok(()) => return true,
+            Err(mpsc::error::TrySendError::Closed(_)) => return false,
+            Err(mpsc::error::TrySendError::Full(p)) => p,
+        };
+        let start = std::time::Instant::now();
+        let sent = self.tx.blocking_send(processed);
+        self.metrics
+            .record_blocked(Channel::Processed, start.elapsed());
+        sent.is_ok()
     }
 
     /// Every record of the batch becomes exactly one outcome, whatever panics. Each record runs
@@ -423,6 +483,7 @@ impl<F: EventFn> Worker<F> {
     ) -> Vec<Result<Option<F::Output>, DeadLetterReason>> {
         let mut decisions = Vec::with_capacity(records.len());
         for record in records {
+            self.watch.record_started(self.index);
             let decision = decide(self.event_fn.as_ref(), &self.policy, record);
             if let Err(reason) = &decision {
                 debug!(kind = %reason.kind(), stage = %reason.stage(), reason = %reason, "record dead-lettered");
@@ -439,9 +500,12 @@ async fn merge<O>(
     tx: mpsc::Sender<Processed<O>>,
     mut phase: watch::Receiver<Phase>,
     metrics: &Metrics,
+    progress: &Watch,
 ) -> Result<(), PipelineFault> {
     let mut in_order = InOrder::new();
     loop {
+        // Waiting here with batches held means the head is late: the watchdog times it.
+        progress.merge_state(in_order.next_seq(), in_order.pending() > 0);
         let next = tokio::select! {
             biased;
             () = aborted(&mut phase) => return Ok(()),
@@ -449,6 +513,8 @@ async fn merge<O>(
         };
         let Some(batch) = next else { break };
         in_order.push(batch.seq, batch)?;
+        // Handing batches on (maybe blocked by a slow sink) is not waiting for the head.
+        progress.merge_state(in_order.next_seq(), false);
         while let Some(mut batch) = in_order.pop() {
             // Release the in-flight window only once the batch is handed on in order.
             batch.permit = None;

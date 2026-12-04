@@ -21,6 +21,7 @@ pub struct PipelineConfig {
     pub retry: BackoffConfig,
     pub shutdown: ShutdownConfig,
     pub readiness: ReadinessConfig,
+    pub watchdog: WatchdogConfig,
 }
 
 /// Source micro-batches: `max_records` or `max_wait_ms` after the first record.
@@ -91,6 +92,25 @@ impl Default for ShutdownConfig {
     }
 }
 
+/// The liveness watchdog (security review of plan 0007 P1, H1): a record that runs longer than
+/// `record_budget_ms` (or a batch missing from the merge that long) is a hang. The run then
+/// drains what it can commit and ends with `RunEnd::Stalled`; the binary exits non-zero and the
+/// orchestrator restarts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct WatchdogConfig {
+    /// Far above the S0 budget (50 µs p99 per event), so only a hang trips it.
+    pub record_budget_ms: u64,
+}
+
+impl Default for WatchdogConfig {
+    fn default() -> Self {
+        Self {
+            record_budget_ms: 30_000,
+        }
+    }
+}
+
 /// When `/readyz` fails (plan 0007 §6.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -141,6 +161,7 @@ impl PipelineConfig {
             ),
             ("shutdown.deadline_ms", self.shutdown.deadline_ms),
             ("retry.base_ms", self.retry.base_ms),
+            ("watchdog.record_budget_ms", self.watchdog.record_budget_ms),
         ];
         if let Some((field, _)) = non_zero.iter().find(|(_, v)| *v == 0) {
             return Err(ConfigError::Zero { field });
@@ -161,6 +182,7 @@ impl PipelineConfig {
                 "readiness.max_publish_failing_ms",
                 self.readiness.max_publish_failing_ms,
             ),
+            ("watchdog.record_budget_ms", self.watchdog.record_budget_ms),
         ];
         if let Some((field, _)) = durations.iter().find(|(_, v)| *v > MAX_DURATION_MS) {
             return Err(ConfigError::TooLong {
@@ -200,6 +222,7 @@ mod tests {
         assert_eq!(c.readiness.max_blocked_ms, 60_000);
         assert_eq!(c.readiness.max_publish_failing_ms, 30_000);
         assert_eq!((c.retry.base_ms, c.retry.cap_ms), (100, 30_000));
+        assert_eq!(c.watchdog.record_budget_ms, 30_000);
         assert!(c.worker_count().get() >= 1);
         c.validate().unwrap();
     }
@@ -239,6 +262,19 @@ mod tests {
             parse(r#"{"retry": {"base_ms": 0}}"#),
             Err(ConfigError::Zero {
                 field: "retry.base_ms"
+            })
+        );
+        assert_eq!(
+            parse(r#"{"watchdog": {"record_budget_ms": 0}}"#),
+            Err(ConfigError::Zero {
+                field: "watchdog.record_budget_ms"
+            })
+        );
+        assert_eq!(
+            parse(r#"{"watchdog": {"record_budget_ms": 86400001}}"#),
+            Err(ConfigError::TooLong {
+                field: "watchdog.record_budget_ms",
+                max_ms: MAX_DURATION_MS
             })
         );
         assert_eq!(

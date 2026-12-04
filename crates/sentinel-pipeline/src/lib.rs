@@ -37,6 +37,7 @@ mod pipeline;
 mod record;
 mod sink;
 mod source;
+mod watchdog;
 mod worker;
 
 pub use backoff::{Backoff, BackoffConfig};
@@ -44,7 +45,7 @@ pub use batcher::Batcher;
 pub use classify::{Admission, ClassifyPolicy, HeaderPolicy, classify};
 pub use config::{
     BatchConfig, CommitConfig, ConfigError, MAX_DURATION_MS, PipelineConfig, ReadinessConfig,
-    ShutdownConfig,
+    ShutdownConfig, WatchdogConfig,
 };
 pub use dead_letter::{DeadLetter, DeadLetterKind, DeadLetterReason, MAX_REASON_BYTES, Stage};
 pub use health::{Health, NotReady};
@@ -59,4 +60,5 @@ pub use pipeline::{
 pub use record::{CommitToken, InputRecord, RecordMeta};
 pub use sink::{Sink, SinkError, SinkHealth};
 pub use source::{BatchLimits, Source, SourceBatch, SourceError, SourceHealth};
+pub use watchdog::Stall;
 pub use worker::{EventFn, Normalise, NormaliseStage, RecordOutcome, process_record};
