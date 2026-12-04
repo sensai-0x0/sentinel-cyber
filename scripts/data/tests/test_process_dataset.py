@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from jsonschema import FormatChecker
 
 ROOT = Path(__file__).resolve().parents[3]
 SCENARIO = ROOT / "siem/incoming/synthetic/scenarios/ws-to-dc-credential-theft"
@@ -1123,3 +1124,18 @@ def test_an_input_that_fails_part_way_writes_nothing_for_it(
     assert pd.main(argv, now=NOW) == 1
     assert "input-unreadable" in _report_of(tmp_path)
     assert not list(out.rglob("*.ndjson"))
+
+
+# --- re-review L3 follow-up: no date-time checker, no run --------------------------------------
+def test_missing_date_time_format_checker_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pd, "FORMAT_CHECKER", FormatChecker(formats=()))
+    data = _write(tmp_path / "in" / "data.ndjson", [RAW])
+    reports = tmp_path / "reports"
+    assert pd.main([str(data), "--report-dir", str(reports)], now=NOW) == 2
+    assert not reports.exists()
+
+
+def test_the_installed_format_checker_asserts_date_time() -> None:
+    assert "date-time" in pd.FORMAT_CHECKER.checkers

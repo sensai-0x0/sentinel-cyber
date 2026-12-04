@@ -77,6 +77,7 @@ except ImportError:  # pragma: no cover - depends on the environment
 # `format` is an annotation unless a checker asserts it: without one `2026-02-30T00:00:00Z` passes
 # the Timestamp pattern. `date-time` is checked through rfc3339-validator (a jsonschema extra).
 FORMAT_CHECKER = Draft202012Validator.FORMAT_CHECKER
+REQUIRED_FORMATS = frozenset({"date-time"})  # checked at start-up: a missing one fails closed
 
 # Raw JSON values are attacker-controlled and untyped by nature (python.md allows Any for them).
 Json = Any
@@ -1492,6 +1493,10 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
     )
     args = parser.parse_args(argv)
     now = now or datetime.now(UTC)
+    if REQUIRED_FORMATS - set(FORMAT_CHECKER.checkers):
+        # Without rfc3339-validator jsonschema silently skips `date-time`: fail closed instead.
+        sys.stderr.write("error: the `date-time` format checker is missing (rfc3339-validator)\n")
+        return 2
     try:
         # Every path the tool reads or writes is checked before anything is read (L1, L-C).
         restricted = Restricted.scan(RESTRICTED_ROOTS)
