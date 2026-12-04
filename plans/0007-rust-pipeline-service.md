@@ -10,8 +10,8 @@
   - **ADR 0009, Accepted 2026-12-03:** staged process, epoch commits, signal log, event time with a
     Critical bypass, one replica, dead-letter publishing, OpenSearch tailing, upsert. It builds on
     ADR 0002, 0003, 0005, 0006 and 0008.
-  - **ADR 0013, Proposed 2026-12-04:** the fingerprint rule format decisions D1–D7 made before P2
-    (§4.4, §4.6, §4.7). It becomes Accepted when the lead merges them.
+  - **ADR 0013, Accepted 2026-12-04** (merged `c2f8b0a`): the fingerprint rule format decisions
+    D1–D7 made before P2 (§4.4, §4.6, §4.7).
   - **Decided by the lead on 2026-12-04:** P0 shipped the PsExec sequence at `high`. Later the same
     day the lead revised it: P0b drops the floor to `medium` (DA-R2, option a). The reference
     incident's Critical comes from its LSASS and C2 base plus the §4.6 raises.
@@ -1759,7 +1759,7 @@ P2 replaces each stub with the JSON fingerprint of the same id and adds the crit
 6 and 7 were decided by the user on 2026-12-03; the rest are open.
 
 Decided before P2 (2026-12-04). These are the rule-format questions from the detection-auditor's
-P0 review, recorded in ADR 0013 (Proposed). They are decided, not built: P0b applies them to the
+P0 review, recorded in ADR 0013 (Accepted). They are decided, not built: P0b applies them to the
 library and P2/P3 build them.
 
 They were revised the same day after the contract-guardian review (M1–M3, L1–L5) and the
