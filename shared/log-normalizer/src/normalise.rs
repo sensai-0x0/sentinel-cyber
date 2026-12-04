@@ -266,10 +266,45 @@ fn format_time(t: DateTime<Utc>) -> String {
 
 // --- text ----------------------------------------------------------------------------------
 
+/// Characters other than controls that are invisible or reorder text: every Unicode 16 format
+/// character (general category Cf: soft hyphen, bidi marks and isolates, zero-width characters,
+/// invisible operators, interlinear annotation, tag characters, …), the line and paragraph
+/// separators, and the fillers that render as nothing (combining grapheme joiner, Hangul fillers,
+/// Khmer inherent vowels, Mongolian variation selectors). Inclusive ranges, sorted. The schema's
+/// `SafeText` pattern refuses the same set (`schemas/log/v1/log-record.schema.json`).
+const INVISIBLE: &[(char, char)] = &[
+    ('\u{00AD}', '\u{00AD}'),
+    ('\u{034F}', '\u{034F}'),
+    ('\u{0600}', '\u{0605}'),
+    ('\u{061C}', '\u{061C}'),
+    ('\u{06DD}', '\u{06DD}'),
+    ('\u{070F}', '\u{070F}'),
+    ('\u{0890}', '\u{0891}'),
+    ('\u{08E2}', '\u{08E2}'),
+    ('\u{115F}', '\u{1160}'),
+    ('\u{17B4}', '\u{17B5}'),
+    ('\u{180B}', '\u{180F}'),
+    ('\u{200B}', '\u{200F}'),
+    ('\u{2028}', '\u{202E}'),
+    ('\u{2060}', '\u{206F}'),
+    ('\u{3164}', '\u{3164}'),
+    ('\u{FEFF}', '\u{FEFF}'),
+    ('\u{FFA0}', '\u{FFA0}'),
+    ('\u{FFF9}', '\u{FFFB}'),
+    ('\u{110BD}', '\u{110BD}'),
+    ('\u{110CD}', '\u{110CD}'),
+    ('\u{13430}', '\u{1343F}'),
+    ('\u{1BCA0}', '\u{1BCA3}'),
+    ('\u{1D173}', '\u{1D17A}'),
+    ('\u{E0000}', '\u{E007F}'),
+];
+
 /// Characters that can forge lines, hide text or reorder it on a terminal.
 fn is_unsafe(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+    if c.is_ascii() {
+        return c.is_ascii_control();
+    }
+    c.is_control() || INVISIBLE.iter().any(|&(lo, hi)| (lo..=hi).contains(&c))
 }
 
 /// Replace unsafe characters (whitespace controls become a space) and cut to `max` characters.

@@ -586,6 +586,36 @@
      "sentinel.log.redacted": true
     }
    }
+  },
+  {
+   "name": "invisible_format_characters_are_neutralised",
+   "raw": {
+    "time": 1796342400000000000,
+    "message": "x\udb40\udc01x\udb40\udc41x\udb40\udc7fx\udb40\udc00x\u061cx\u2060x\u2061x\u2062x\u2063x\u2064x\u180ex\u00adx\u034fx\u3164x\u115fx\u1160x\uffa0x\ufff9x\ufffax\ufffbx\u0600x\u06ddx\u070fx\u08e2x\ud804\udcbdx\ud834\udd73x\u206fx\u17b4x\u180b",
+    "scope": "s",
+    "attributes": {
+     "note": "ok\u2061",
+     "plain": "caf\u00e9 \u4e2d \ud83d\ude00"
+    }
+   },
+   "expected": {
+    "log_version": 1,
+    "timestamp": "2026-12-04T00:00:00.000000Z",
+    "observed_timestamp": "2026-12-04T00:00:00.000000Z",
+    "severity_number": 9,
+    "severity_text": "INFO",
+    "body": "x\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffd",
+    "scope": "s",
+    "resource": {
+     "service.name": "sentinel-test",
+     "service.version": "0.0.0"
+    },
+    "attributes": {
+     "note": "ok\ufffd",
+     "plain": "caf\u00e9 \u4e2d \ud83d\ude00",
+     "sentinel.log.sanitised": true
+    }
+   }
   }
  ]
 }

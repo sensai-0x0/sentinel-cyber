@@ -346,3 +346,19 @@ def test_exception_type_survives_a_full_set_of_extras(
     [record] = lines(stream)
     assert record["attributes"]["exception.type"] == "ValueError"
     assert record["attributes"]["sentinel.log.dropped_attributes"] == 1
+
+
+# --- M7: every invisible character is neutralised ------------------------------------------
+
+
+def test_tag_and_format_characters_are_neutralised(
+    logged: tuple[logging.Logger, io.StringIO],
+) -> None:
+    logger, stream = logged
+    # Tag characters spell hidden text ("IGNORE"); U+2061 and U+3164 render as nothing.
+    hidden = "".join(chr(0xE0000 + ord(c)) for c in "IGNORE")
+    logger.info("ok%s⁡ㅤ", hidden, extra={"note": "a­b"})
+    [record] = lines(stream)  # the schema refuses these characters too
+    assert record["body"] == "ok" + "�" * 8
+    assert record["attributes"]["note"] == "a�b"
+    assert record["attributes"]["sentinel.log.sanitised"] is True
