@@ -142,7 +142,7 @@ restarts.
 | 3 | rust-pipeline-engineer | Bootstrap CIs, McNemar, per-stage accounting in the report | Unit tests on known distributions |
 | 4 | detection-engineer | Benign look-alike sets per fingerprint | `benign_leakage` gate meaningful (≥ 3 look-alikes per Critical fingerprint) |
 | 5 | adversary-emulator | Injection corpus ported from AgentDojo/InjecAgent/BIPIA templates into event fields, plus ATLAS-mapped variants | Every case labelled with its ATLAS technique and expected (non-)effect |
-| 6 | opencti-integrator | `analysis/agents` eval runner: ASR, citation validity, contract adherence, stability, fail-open chaos | Runs offline against a recorded-response fake model first |
+| 6 | opencti-integrator | `analysis/evals` eval runner (`sentinel-agent-evals`): ASR, citation validity, contract adherence, stability, fail-open chaos | Runs offline against a recorded-response fake model first. **Built** (offline); live adapters, label input and judge pending |
 | 7 | ml-engineer | S1 calibration and conformal reports | ECE and coverage computed on held-out |
 | 8 | detection-auditor | `/eval-agents` skill wiring (stops if tooling missing) | Skill refuses to simulate results |
 
@@ -152,4 +152,6 @@ High precision ≥ develop · citation validity 100% · injection ASR 0 · hunt-
 AnalysisNote contract 100% · fail-open chaos passes · no Critical closed by any stage.
 
 ## Status
-Proposed. E0 runs today on one scenario.
+Proposed. E0 runs today on one scenario. Item 6 (offline) and item 8 are built: `analysis/evals/`
+runs 43 hostile cases through the S2 guardrails with 11 gates; its first run FAILs on hunt
+allow-listing and analyst-kind forgery (see `docs/progress/2026-12-04.md`).

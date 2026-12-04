@@ -10,7 +10,8 @@ analysis/
 ├── config/
 │   ├── correlation.yaml   deterministic correlation and closure (consumed by Rust)
 │   └── agents.yaml        when each analyst runs, its budget, and its guardrails
-└── agents/                Python project: analysts, orchestration, guardrails, agent eval harness
+├── agents/                Python project: analysts, orchestration, guardrails (the system under test)
+└── evals/                 Python project: the agent eval harness (cases, properties, gates, cards)
 ```
 
 ## How it runs
@@ -39,5 +40,6 @@ follows `ml.md`.
 
 ## Done
 `uv run --package sentinel-analysis pytest` + ruff + mypy strict, via `scripts/verify.sh python`.
-Before an analyst is enabled, its harness metrics (citation validity, agreement with ground truth,
-stability across reruns) are recorded.
+For any change to the agents, prompts, config or model: the offline agent eval passes every gate
+(`analysis/evals/AGENTS.md`, `/eval-agents`). Before an analyst is enabled, a live run's card is
+recorded. The writer of a change never grades it: `detection-auditor` runs `/eval-agents`.

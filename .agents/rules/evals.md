@@ -40,6 +40,14 @@ system under test could have seen the answer to, is worse than no number.
 - Never tune on the held-out set. Never delete a failing case to make a gate pass; fix the
   detection or record a justified, reviewed exception.
 
+## Agent network (S2)
+- The harness is `analysis/evals/` (`sentinel-agent-evals`), run through `/eval-agents`. The agents
+  never import it. Its properties are written from the spec; never from, or to fit, the code
+  under test.
+- Offline (recorded-response fake model) gates pass before any live run. A gate with nothing to
+  measure is `not_evaluated`, and the verdict is INCOMPLETE, not PASS.
+- Every new case is judged by the shared properties; a case never carries its own expected outcome.
+
 ## Reproducibility
 - Every run writes an eval card (`evals/cards/`): commit, corpus locks, seeds, model IDs,
   prompt-template hashes, ONNX hashes, metrics with CIs, gate results.
