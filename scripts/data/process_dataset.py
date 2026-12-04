@@ -31,11 +31,12 @@ may carry label material.
 
 Inputs are `.ndjson`/`.jsonl` files (one JSON object per line), `.json` files (an object or an
 array) or directories of them. Without `--out` the files are only checked. With it, each input is
-written (to a temp file, then renamed) under its path relative to the cwd, or, outside the cwd,
-`<directory argument name>/<path under it>`; an input whose name is unsafe to print is written as
-`input-<n>.ndjson`. `--out` may not be or lie inside an input directory, no output may be an input,
-and no two inputs may write the same file. Exit status: 0 clean, 1 records rejected or (without
-`--out`) label material found, 2 usage error.
+written (to a temp file, then linked into place) under its path relative to the cwd, or, outside
+the cwd, `<directory argument name>/<path under it>`; an input whose name is unsafe to print is
+written as `input-<n>.ndjson`. `--out` may not be or lie inside an input directory, no output may be
+an input, no two inputs may write the same file, and no existing file is ever replaced (use a new or
+empty `--out`). Exit status: 0 clean, 1 records rejected or (without `--out`) label material found,
+2 usage error.
 """
 
 from __future__ import annotations
@@ -1075,7 +1076,9 @@ def expand(
 
 def plan_outputs(inputs: list[Input], dirs: list[Path], out: Path) -> dict[int, Path]:
     """Each input's output file. Refuses (M1) an --out that is or is inside an input directory,
-    a target that is an input file, and two inputs that would write the same file."""
+    a target that is an input file, two inputs that would write the same file, and any target
+    that already exists: the tool never replaces a file it did not write in this run (a sibling
+    of an input, an earlier run's output, a symlink), so --out should be new or empty."""
     out_resolved = out.resolve()
     for directory in dirs:
         if out_resolved.is_relative_to(directory.resolve()):
@@ -1094,19 +1097,25 @@ def plan_outputs(inputs: list[Input], dirs: list[Path], out: Path) -> dict[int, 
         if key in seen:
             raise UsageError(f"inputs #{seen[key]} and #{item.index} would write the same file")
         seen[key] = item.index
+        if target.is_symlink() or target.exists():
+            raise UsageError(
+                f"input #{item.index}: its output file already exists; this tool never replaces "
+                "a file it did not write (use a new or empty --out)"
+            )
         targets[item.index] = target
     return targets
 
 
 def write_atomic(target: Path, lines: list[str]) -> None:
-    """Write via a temp file in the same directory and rename: no partial file, and an existing
-    symlink at the target is replaced, never written through."""
+    """Write via a temp file in the same directory, then link it into place: no partial file,
+    and a target that appeared since `plan_outputs` (or a symlink) is never replaced or written
+    through: linking fails with FileExistsError instead."""
     target.parent.mkdir(parents=True, exist_ok=True)
     handle, temp = tempfile.mkstemp(dir=target.parent, prefix=".process-dataset-", suffix=".tmp")
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as stream:
             stream.writelines(f"{line}\n" for line in lines)
-        Path(temp).replace(target)
+        target.hardlink_to(temp)
     finally:
         Path(temp).unlink(missing_ok=True)
 
@@ -1203,7 +1212,14 @@ def process(
                 clean.append(line)
                 report.written += 1
         if targets is not None and clean:
-            write_atomic(targets[item.index], clean)
+            try:
+                write_atomic(targets[item.index], clean)
+            except OSError:
+                # Visible, not fatal: the records were checked but are not passed along.
+                where = f"#{item.index}"
+                report.add(Finding("output-not-written", "error", "unknown", "?", "(root)"), where)
+                report.written -= len(clean)
+                report.rejected += len(clean)
     return report
 
 

@@ -629,7 +629,7 @@ def test_inputs_outside_the_cwd_keep_their_structure(tmp_path: Path) -> None:
     assert len((out / "in" / "y" / "raw.ndjson").read_text().splitlines()) == 2
 
 
-def test_output_replaces_a_symlink_instead_of_writing_through_it(tmp_path: Path) -> None:
+def test_an_existing_target_is_refused_even_a_symlink(tmp_path: Path) -> None:
     _write(tmp_path / "in" / "x.ndjson", [RAW])
     victim = tmp_path / "victim.txt"
     victim.write_text("untouched", encoding="utf-8")
@@ -637,10 +637,49 @@ def test_output_replaces_a_symlink_instead_of_writing_through_it(tmp_path: Path)
     out.mkdir()
     (out / "x.ndjson").symlink_to(victim)
     argv = [str(tmp_path / "in" / "x.ndjson"), "--out", str(out), "--report-dir", str(tmp_path)]
-    assert pd.main(argv, now=NOW) == 0
+    assert pd.main(argv, now=NOW) == 2
     assert victim.read_text(encoding="utf-8") == "untouched"
-    assert not (out / "x.ndjson").is_symlink()
+    assert (out / "x.ndjson").is_symlink()
     assert sorted(p.name for p in out.iterdir()) == ["x.ndjson"]  # no temp file left behind
+
+
+def test_an_existing_sibling_of_an_input_is_not_overwritten(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "raw.json").write_text(json.dumps(RAW), encoding="utf-8")
+    sibling = tmp_path / "sub" / "raw.ndjson"  # not an input, but where the output would go
+    sibling.write_text("keep me\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert pd.main(["sub/raw.json", "--out", ".", "--report-dir", "r"], now=NOW) == 2
+    assert sibling.read_text(encoding="utf-8") == "keep me\n"
+
+
+def test_writing_into_a_used_out_directory_is_refused(tmp_path: Path) -> None:
+    data = _write(tmp_path / "in" / "x.ndjson", [RAW])
+    argv = [str(data), "--out", str(tmp_path / "out"), "--report-dir", str(tmp_path / "r")]
+    assert pd.main(argv, now=NOW) == 0
+    assert pd.main(argv, now=NOW) == 2
+
+
+def test_an_output_that_appears_during_the_run_is_not_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = _write(tmp_path / "in" / "x.ndjson", [RAW])
+    out = tmp_path / "out"
+    real = pd.records
+
+    def racing(path: Path) -> Any:
+        target = out / "x.ndjson"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("raced\n", encoding="utf-8")
+        return real(path)
+
+    monkeypatch.setattr(pd, "records", racing)
+    argv = [str(data), "--out", str(out), "--report-dir", str(tmp_path / "reports")]
+    assert pd.main(argv, now=NOW) == 1
+    assert (out / "x.ndjson").read_text(encoding="utf-8") == "raced\n"
+    assert "output-not-written" in _report_of(tmp_path)
 
 
 # --- M2: hostile file names --------------------------------------------------------------------
