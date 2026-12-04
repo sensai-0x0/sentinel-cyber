@@ -21,8 +21,9 @@ and ADR 0008 (which cascade stage a detection belongs to). AI-related detections
    look-alike in `benign_refs` (e.g. an admin legitimately using the same binary), and
    one evasion variant. List **every** attack event and entity in `expected_incidents`; the
    completeness gate depends on it.
-4. Write the fingerprint YAML with every required field (id, version, attack, confidence,
-   severity_floor, description, references).
+4. Write the fingerprint as JSON at `fingerprints/rules/<layer>/<id>.json` (plan 0007 §4.4) with
+   every required field (id, version, layer, title, description, attack, confidence,
+   severity_floor, references), valid against `fingerprints/rule.schema.json`.
 5. Run the eval-detections skill. Iterate until Critical recall is 100% and High precision has
    not regressed.
 

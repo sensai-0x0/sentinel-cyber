@@ -2,7 +2,7 @@
 paths:
   - "fingerprints/**"
   - "siem/incoming/synthetic/**"
-  - "crates/sentinel-triage/**"
+  - "crates/sentinel-correlate/**"
   - "crates/sentinel-fingerprint/**"
   - "crates/sentinel-core/src/**"
 ---
@@ -12,7 +12,9 @@ paths:
 Accuracy is the product. Every change to triage or fingerprinting is measured, not eyeballed.
 
 ## Fingerprint model
-A fingerprint is a versioned, declarative definition (YAML under `fingerprints/`) that maps
+A fingerprint is a versioned, declarative definition (one JSON rule per file at
+`fingerprints/rules/<layer>/<id>.json`, valid against `fingerprints/rule.schema.json`; plan 0007
+§4.4, checked by the `fingerprints` gate) that maps
 observable features to one or more MITRE ATT&CK techniques. Four layers, cheapest first:
 
 1. **Atomic** — exact IOC match (hash, IP, domain, JA3/JA4) against intel pulled back from
