@@ -23,6 +23,9 @@
 //! - A suspect record (its last delivery) is isolated (plan 0007 §5.3): the source task splits
 //!   its batch around it, waits until everything dispatched before it is committed, dispatches
 //!   it alone in its own epoch, and dispatches nothing after it until it is committed.
+//!   While it waits, it asks the commit controller to close the open epoch through the last
+//!   batch it dispatched (a `watch` of that sequence number), so it never waits for the
+//!   epoch timer.
 //! - A watchdog ends the run with [`RunEnd::Stalled`] when a record runs longer than
 //!   `watchdog.record_budget_ms`, or a batch goes missing from the merge that long.
 
@@ -348,6 +351,8 @@ impl<F: EventFn> Pipeline<F> {
             mpsc::channel::<Processed<F::Output>>(self.config.commit.queue_batches.get());
         let (commit_tx, commit_rx) = mpsc::channel::<CommitRequest>(1);
         let (phase_tx, phase_rx) = watch::channel(Phase::Running);
+        // Held here, not by the source task, so the controller never sees it close mid-run.
+        let (flush_tx, flush_rx) = watch::channel::<Option<u64>>(None);
         let window = Arc::new(Semaphore::new(4 * workers));
         let budget = ByteBudget::new(self.config.inflight.max_bytes);
         let progress = Arc::new(Watch::new(workers));
@@ -371,6 +376,7 @@ impl<F: EventFn> Pipeline<F> {
             window,
             budget,
             phase: phase_rx.clone(),
+            flush: &flush_tx,
         }
         .run(source, dispatch_tx, commit_rx);
         let merge_task = merge(
@@ -385,6 +391,7 @@ impl<F: EventFn> Pipeline<F> {
             metrics: &self.metrics,
             health: &self.health,
             phase: phase_rx,
+            flush: flush_rx,
         }
         .run(sink, ordered_rx, commit_tx);
 
@@ -682,6 +689,8 @@ struct SourceTask<'a> {
     window: Arc<Semaphore>,
     budget: ByteBudget,
     phase: watch::Receiver<Phase>,
+    /// Ask the commit controller to close the open epoch through this batch sequence number.
+    flush: &'a watch::Sender<Option<u64>>,
 }
 
 /// What the source task waits for next, besides commit requests and phase changes.
@@ -788,6 +797,22 @@ impl SourceTask<'_> {
         Duration::from_millis(self.config.commit.source_commit_timeout_ms)
     }
 
+    /// Waiting for everything dispatched before `seq` to commit: ask the controller to close
+    /// the open epoch through batch `seq − 1` now, not when its timer fires (security re-review
+    /// M-b). Sends only when that raises the request, so a repeated wait is free.
+    fn flush_through(&self, seq: u64) {
+        let Some(through) = seq.checked_sub(1) else {
+            return;
+        };
+        self.flush.send_if_modified(|asked| {
+            let raise = *asked < Some(through);
+            if raise {
+                *asked = Some(through);
+            }
+            raise
+        });
+    }
+
     /// Commit for the controller; `true` if the source committed.
     async fn serve<S: Source>(&self, source: &mut S, request: CommitRequest) -> bool {
         let after = self.commit_timeout();
@@ -828,6 +853,9 @@ impl SourceTask<'_> {
             let need = out
                 .need(&self.budget)
                 .unwrap_or_else(|| retry_at.map_or(Need::Batch, Need::RetryAt));
+            if matches!(need, Need::Quiet) {
+                self.flush_through(out.seq);
+            }
             if matches!(need, Need::Permit | Need::Bytes(_) | Need::Slot) && blocked_since.is_none()
             {
                 blocked_since = Some(Instant::now());
@@ -913,6 +941,8 @@ struct Epoch<O> {
     records: u64,
     outputs: Vec<O>,
     dead_letters: Vec<DeadLetter>,
+    /// The first batch's sequence number.
+    first: Option<u64>,
     /// The last batch's token and sequence number.
     last: Option<(CommitToken, u64)>,
     closes_at: Option<Instant>,
@@ -927,6 +957,7 @@ impl<O> Epoch<O> {
             records: 0,
             outputs: Vec::new(),
             dead_letters: Vec::new(),
+            first: None,
             last: None,
             closes_at: None,
             bytes: Vec::new(),
@@ -937,17 +968,39 @@ impl<O> Epoch<O> {
         if self.closes_at.is_none() {
             self.closes_at = Some(Instant::now() + interval);
         }
+        self.first.get_or_insert(batch.seq);
         self.records += batch.records;
         self.outputs.extend(batch.outputs);
         self.dead_letters.extend(batch.dead_letters);
         self.last = Some((batch.token, batch.seq));
         self.bytes.push(batch.bytes);
     }
+
+    /// Where a request to close through batch `through` stands against this epoch.
+    fn flush(&self, through: u64) -> Flush {
+        match (self.first, &self.last) {
+            (Some(first), _) if first > through => Flush::Stale,
+            (Some(_), Some((_, last))) if *last >= through => Flush::Now,
+            _ => Flush::Later,
+        }
+    }
+}
+
+/// A flush request against the open epoch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Flush {
+    /// The epoch holds the batch: close it.
+    Now,
+    /// The batch has not reached the epoch yet.
+    Later,
+    /// An earlier epoch held the batch and has closed.
+    Stale,
 }
 
 /// What woke the commit controller.
 enum Wake<O> {
     Timer,
+    Flush,
     Input(Option<Processed<O>>),
 }
 
@@ -956,6 +1009,8 @@ struct CommitController<'a> {
     metrics: &'a Metrics,
     health: &'a Health,
     phase: watch::Receiver<Phase>,
+    /// The source task's requests to close the open epoch through a batch.
+    flush: watch::Receiver<Option<u64>>,
 }
 
 /// The run was aborted mid-commit.
@@ -977,11 +1032,15 @@ impl CommitController<'_> {
         self.health.set_sink(sink.health());
         let interval = Duration::from_millis(self.config.commit.interval_ms);
         let mut epoch = Epoch::new();
+        // A flush request not yet met: close the epoch once it holds this batch.
+        let mut flush: Option<u64> = None;
         loop {
             let closes_at = epoch.closes_at;
             let wake = tokio::select! {
                 biased;
                 () = aborted(&mut self.phase) => return (sink, Ok(())),
+                // The sender lives as long as the run, so this never fails before it ends.
+                Ok(()) = self.flush.changed() => Wake::Flush,
                 () = async {
                     match closes_at {
                         Some(at) => sleep_until(at).await,
@@ -992,6 +1051,10 @@ impl CommitController<'_> {
             };
             let close = match wake {
                 Wake::Timer => true,
+                Wake::Flush => {
+                    flush = *self.flush.borrow_and_update();
+                    false
+                }
                 Wake::Input(None) => {
                     // Input finished: commit the last epoch, then stop.
                     let result = self.commit(&mut sink, epoch, &commit_tx).await;
@@ -1011,6 +1074,18 @@ impl CommitController<'_> {
                     close_after || epoch.records >= self.config.commit.max_records
                 }
             };
+            let flush_now = match flush.map(|through| epoch.flush(through)) {
+                Some(Flush::Now) => {
+                    flush = None;
+                    true
+                }
+                Some(Flush::Stale) => {
+                    flush = None;
+                    false
+                }
+                Some(Flush::Later) | None => false,
+            };
+            let close = close || flush_now;
             if close && let Some(end) = self.close(&mut sink, &mut epoch, &commit_tx).await {
                 return (sink, end);
             }
@@ -1186,5 +1261,44 @@ impl CommitController<'_> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn processed(seq: u64, budget: &Arc<Semaphore>) -> Processed<u64> {
+        Processed {
+            seq,
+            records: 1,
+            outputs: vec![seq],
+            dead_letters: Vec::new(),
+            token: CommitToken::Memory(seq + 1),
+            permit: None,
+            bytes: Bytes {
+                bytes: 1,
+                _permit: Arc::clone(budget).try_acquire_owned().unwrap(),
+            },
+            isolated: false,
+            close_after: false,
+        }
+    }
+
+    /// Security re-review M-b: a flush closes the epoch once it holds the batch, waits while
+    /// the batch is still in a worker, and is dropped once an earlier epoch closed with it.
+    #[test]
+    fn a_flush_closes_the_epoch_that_holds_its_batch() {
+        let budget = Arc::new(Semaphore::new(8));
+        let interval = Duration::from_secs(1);
+        let mut epoch = Epoch::new();
+        assert_eq!(epoch.flush(3), Flush::Later, "empty: not arrived yet");
+        epoch.add(processed(2, &budget), interval);
+        assert_eq!(epoch.flush(3), Flush::Later);
+        assert_eq!(epoch.flush(1), Flush::Stale);
+        epoch.add(processed(3, &budget), interval);
+        assert_eq!(epoch.flush(3), Flush::Now);
+        assert_eq!(epoch.flush(2), Flush::Now);
+        assert_eq!(epoch.flush(4), Flush::Later);
     }
 }

@@ -190,3 +190,40 @@ fn a_delivery_limit_below_two_is_refused() {
     let policy = ClassifyPolicy::bus(CONTENT_TYPE, "raw.", 1 << 20, 2);
     assert!(Pipeline::new(fast_config(1, 8), policy, f).is_ok());
 }
+
+/// Security re-review M-b: a suspect at the start of a source batch cannot mark the segment
+/// before it (in the previous batch, already dispatched) to close its epoch, so the source
+/// waited for that epoch's timer: with a 1 s interval, one second per suspect. Waiting for quiet
+/// now asks the commit controller to close the open epoch at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_suspect_at_a_batch_start_does_not_wait_for_the_epoch_timer() {
+    let n = 64;
+    // Batches of 8: every suspect starts one.
+    let suspects: Vec<u64> = (1..8).map(|k| k * 8).collect();
+    let set: BTreeSet<u64> = suspects.iter().copied().collect();
+    let mut config = fast_config(2, 8);
+    config.commit.interval_ms = 1_000;
+    config.commit.max_records = 1_000_000;
+    let f = |r: &InputRecord| -> Result<Option<u64>, DeadLetterReason> {
+        Ok(Some(std::str::from_utf8(&r.body).unwrap().parse().unwrap()))
+    };
+    let pipeline = Pipeline::new(config, policy(1 << 20), f).unwrap();
+    let source = MemorySource::from_records((0..n).map(|i| record(i, &set)).collect());
+    let started = std::time::Instant::now();
+    let report = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        pipeline.run(source, MemorySink::new(), ShutdownSignal::never()),
+    )
+    .await
+    .unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(report.end, RunEnd::EndOfStream);
+    assert_eq!(report.source.committed_end(), n);
+    assert_isolated(report.source.committed(), &suspects);
+    // Seven suspects took seven epoch intervals (7 s) before; well under one interval now.
+    assert!(
+        elapsed < std::time::Duration::from_millis(700),
+        "{} ms for {n} records",
+        elapsed.as_millis()
+    );
+}
