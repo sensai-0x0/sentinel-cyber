@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import warnings
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, cast
@@ -396,3 +397,25 @@ def test_huge_and_negative_levels_map_to_fatal_and_trace() -> None:
         "TRACE",
         "TRACE",
     ]
+
+
+# --- L5: warnings are captured only on request ---------------------------------------------
+
+
+def test_configure_leaves_warnings_alone_unless_asked() -> None:
+    root = logging.getLogger()
+    before = list(root.handlers), root.level, warnings.showwarning
+    stream = io.StringIO()
+    try:
+        configure("sentinel-analysis", "0.1.0", stream=stream)
+        # A warning's text quotes the source line that raised it: not captured by default.
+        assert warnings.showwarning is before[2]
+        configure("sentinel-analysis", "0.1.0", stream=stream, capture_warnings=True)
+        assert warnings.showwarning is not before[2]
+    finally:
+        logging.captureWarnings(capture=False)
+        for h in [h for h in root.handlers if isinstance(h, SentinelHandler)]:
+            root.removeHandler(h)
+        root.handlers[:] = before[0]
+        root.setLevel(before[1])
+    assert warnings.showwarning is before[2]

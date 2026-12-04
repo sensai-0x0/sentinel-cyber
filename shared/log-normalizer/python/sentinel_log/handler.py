@@ -294,11 +294,16 @@ def configure(
     *,
     level: int | None = None,
     stream: IO[str] | None = None,
+    capture_warnings: bool = False,
 ) -> SentinelHandler:
     """Send every log record in the process through the Sentinel normaliser.
 
     Replaces any handler this function installed before, so calling it twice is safe. The level is
     ``level`` if given, else ``SENTINEL_LOG`` (a level name), else ``INFO``.
+
+    ``capture_warnings`` (off by default) routes ``warnings`` through logging. It is opt-in because
+    a warning's text quotes the source line that raised it, and in code that handles events that
+    line can hold event content; the normaliser would still sanitise and redact it.
     """
     handler = SentinelHandler(service_name, service_version, stream=stream)
     root = logging.getLogger()
@@ -306,5 +311,6 @@ def configure(
         root.removeHandler(old)
     root.addHandler(handler)
     root.setLevel(level if level is not None else _level_from_env())
-    logging.captureWarnings(capture=True)
+    if capture_warnings:
+        logging.captureWarnings(capture=True)
     return handler
