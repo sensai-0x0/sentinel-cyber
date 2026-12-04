@@ -1170,6 +1170,76 @@
      "sentinel.log.redacted": true
     }
    }
+  },
+  {
+   "name": "named_secret_spacing_and_arrows_are_redacted",
+   "raw": {
+    "time": 1796342400000000000,
+    "message": "Password      : hunter2 | password => hunter2 | password=\u00a0hunter2 | password\u00a0: hunter2 | password := hunter2",
+    "scope": "s"
+   },
+   "expected": {
+    "log_version": 1,
+    "timestamp": "2026-12-04T00:00:00.000000Z",
+    "observed_timestamp": "2026-12-04T00:00:00.000000Z",
+    "severity_number": 9,
+    "severity_text": "INFO",
+    "body": "Password      : [redacted] | password => [redacted] | password=\u00a0[redacted] | password\u00a0: [redacted] | password := [redacted]",
+    "scope": "s",
+    "resource": {
+     "service.name": "sentinel-test",
+     "service.version": "0.0.0"
+    },
+    "attributes": {
+     "sentinel.log.redacted": true
+    }
+   }
+  },
+  {
+   "name": "cli_secret_flags_are_redacted",
+   "raw": {
+    "time": 1796342400000000000,
+    "message": "run --password hunter2 --api-token\u00a0 'x y' --db-password=hunter2 --verbose",
+    "scope": "s"
+   },
+   "expected": {
+    "log_version": 1,
+    "timestamp": "2026-12-04T00:00:00.000000Z",
+    "observed_timestamp": "2026-12-04T00:00:00.000000Z",
+    "severity_number": 9,
+    "severity_text": "INFO",
+    "body": "run --password [redacted] --api-token\u00a0 '[redacted]' --db-password=[redacted] --verbose",
+    "scope": "s",
+    "resource": {
+     "service.name": "sentinel-test",
+     "service.version": "0.0.0"
+    },
+    "attributes": {
+     "sentinel.log.redacted": true
+    }
+   }
+  },
+  {
+   "name": "cli_flag_look_alikes_are_kept",
+   "raw": {
+    "time": 1796342400000000000,
+    "message": "run --max-tokens 512 --user admin --no-password --verbose a--token x -- password x",
+    "scope": "s"
+   },
+   "expected": {
+    "log_version": 1,
+    "timestamp": "2026-12-04T00:00:00.000000Z",
+    "observed_timestamp": "2026-12-04T00:00:00.000000Z",
+    "severity_number": 9,
+    "severity_text": "INFO",
+    "body": "run --max-tokens 512 --user admin --no-password --verbose a--token x -- password x",
+    "scope": "s",
+    "resource": {
+     "service.name": "sentinel-test",
+     "service.version": "0.0.0"
+    },
+    "attributes": {}
+   }
   }
  ]
 }
