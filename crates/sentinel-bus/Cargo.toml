@@ -17,5 +17,5 @@ workspace = true
 [dev-dependencies]
 serde_json.workspace = true
 # The dead-letter header values here must equal what the pipeline produces (tests/dead_letter_contract.rs).
-# A path dependency, not a new external crate; P6b's AmqpSink makes it a normal dependency.
-sentinel-pipeline = { path = "../sentinel-pipeline" }
+# A workspace member, not a new external crate; P6b's AmqpSink makes it a normal dependency.
+sentinel-pipeline.workspace = true
