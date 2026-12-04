@@ -27,6 +27,21 @@ fn v2_examples() -> PathBuf {
     repo().join("schemas/udm/v2/examples")
 }
 
+/// How many example files there are, so a skipped file fails the count rather than a new
+/// example breaking it.
+fn example_count() -> usize {
+    fs::read_dir(v2_examples())
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|x| x == "json")
+        })
+        .count()
+}
+
 fn scenario_src() -> PathBuf {
     repo().join("siem/incoming/synthetic/scenarios").join(NAME)
 }
@@ -89,7 +104,7 @@ fn repo_examples_and_scenarios_are_clean() {
     let report = validate(&[v2_examples(), repo().join("siem/incoming/synthetic")]);
     assert!(report.is_clean(), "{:#?}", lines(&report));
     assert_eq!(report.scenarios, 1);
-    assert_eq!(report.files, 20);
+    assert_eq!(report.files, example_count() + 5); // + the scenario's five files
     assert!(report.objects > 50);
 }
 
@@ -106,7 +121,7 @@ fn every_example_dispatches_to_a_type() {
     let report = validate(&[v2_examples()]);
     assert!(report.is_clean(), "{:#?}", lines(&report));
     assert_eq!(report.skipped, 0);
-    assert_eq!(report.files, 15);
+    assert_eq!(report.files, example_count());
 }
 
 #[test]
@@ -121,7 +136,7 @@ fn observable_without_entity_is_reported_without_its_value() {
     });
     let report = validate(&[dir]);
     let found = lines(&report);
-    assert!(!found.is_empty());
+    assert!(!found.is_empty(), "expected validation errors, got none");
     for line in &found {
         assert!(line.contains("events.ndjson:"), "{line}");
         assert!(
@@ -350,7 +365,7 @@ fn hostile_text_is_escaped_in_output() {
     .unwrap();
     let report = validate(&[root]);
     let found = lines(&report);
-    assert!(!found.is_empty());
+    assert!(!found.is_empty(), "expected validation errors, got none");
     assert!(found.iter().all(|l| !l.contains('\u{1b}')), "{found:#?}");
 }
 

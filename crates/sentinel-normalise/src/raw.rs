@@ -63,12 +63,16 @@ impl<'a> RawRecordRef<'a> {
         record.checked()
     }
 
-    /// The checks the schema makes that serde does not: `source` and `subject` are non-empty.
+    /// The checks serde does not make: `source` and `subject` are non-empty (the schema), and
+    /// the `type` segment names `sentinelsourcetype` (contract review F5; the schema cannot).
     fn checked(self) -> Result<Self, NormaliseError> {
         for (field, value) in [("source", &self.source), ("subject", &self.subject)] {
             if value.is_empty() {
                 return Err(NormaliseError::EmptyEnvelopeField { field });
             }
+        }
+        if !self.event_type.names(&self.sentinelsourcetype) {
+            return Err(NormaliseError::TypeSourceTypeMismatch);
         }
         Ok(self)
     }

@@ -1,0 +1,164 @@
+# Events
+
+Sentinel has traces, logs and dead-letter queues for every event that flows through it. This is
+the one for the people and agents building it.
+
+Every work session starts with an entry here. The entry says what the hour is trying to move and
+pays the mandatory toll: one dry, nerdy aside. The substance lives one hop away in
+`progress/YYYY-MM-DD.md`. The destination lives in [`objectives.md`](objectives.md) and is allowed
+to move — silently is not.
+
+## Rules of the log
+
+- **Newest first.** Add new entries directly under this section. Never rewrite an old entry;
+  a correction is a new entry that points at the old number.
+- **One entry per session**, and at least one per hour of continuous work — the log is a pulse,
+  not a post-mortem. A session that crosses midnight UTC keeps the hour it started in.
+- **The joke is mandatory.** If an hour cannot be described in one dry aside, it has not been
+  understood yet.
+- **Substance over ceremony.** The linked hourly record carries intent, changes, evidence and
+  next steps. This file is the index, not the essay.
+- **Evidence, not vibes.** Status claims point at a path, a command, or a commit.
+
+Template:
+
+```
+### NNNN · YYYY-MM-DD HH:MMZ · Title
+`branch` @ `base-sha` → [hourly record](progress/YYYY-MM-DD.md#s-nnnn-slug)
+
+> one-line nerdy aside
+
+**Intent.** What this session is trying to move, in two sentences at most.
+```
+
+---
+
+### 0011 · 2026-12-04 05:59Z · Step C stops guessing what the source meant (numbered 0008 on its branch; renumbered at merge)
+`docs/plan-0006-step-c` @ `8c603d4` → [hourly record](progress/2026-12-04.md#s-0011-step-c-stops-guessing-what-the-source-meant)
+
+> OCSF has no observable type for a domain, only for a host name, so `dc01.corp.example` is a
+> host when it logs on and a domain when someone asks DNS about it. Identity is contextual, even
+> for strings.
+
+**Intent.** Settle plan 0006 step C's open design questions (M1, 7045 actor, empty endpoints,
+observable types, subjects, optional fields, case, who writes expected OCSF). Turn them into a
+work breakdown that agents can build without guessing.
+### 0010 · 2026-12-04 06:07Z · The pipeline learns to write its own obituaries (numbered 0008 on its branch; renumbered at merge)
+`feat/pipeline-p6a` @ `8c603d4` → [hourly record](progress/2026-12-04.md#s-0010-the-pipeline-learns-to-write-its-own-obituaries)
+
+> The broker's own dead-letter note says only `x-death`, which is accurate in the way a coroner
+> writing "stopped" is accurate.
+
+**Intent.** Plan 0007 P6a: the topology contract lets the `pipeline` user publish to
+`sentinel.raw.dlx` and names the dead-letter headers, in the schema and both mirrors at once.
+### 0009 · 2026-12-04 06:17Z · The gates leave the laptop
+`ci/verify-workflow` @ `8c603d4` → [hourly record](progress/2026-12-04.md#s-0009-the-gates-leave-the-laptop)
+
+> Every guard in this repo ran only on machines that had opted in, and one of them was not even
+> executable. Security by honour system: robust right up until the first person who has not read
+> the honour system.
+
+**Intent.** Run `scripts/verify.sh` and the sensitive-data check on GitHub for every PR and every
+push to `develop` and `main`, so branch protection can require them and PR #5 is checked once.
+
+---
+
+### 0008 · 2026-12-04 06:15Z · Three loops, one name each
+`docs/detection-loops-and-gt-record` @ `8c603d4` → [hourly record](progress/2026-12-04.md#s-0008-three-loops-one-name-each)
+
+> "Stage" already meant four things here. Naming the loops before anyone wrote `LoopInner` was the
+> cheapest refactor this repository will ever get.
+
+**Intent.** Name the inner, middle and outer detection loops once, spell them one way per language,
+and gate it. Close the ground-truth exposure: retired, recorded, no history rewrite.
+
+---
+
+### 0007 · 2026-12-04 04:22Z · Two lines of history meet, and every review closes
+`feat/logging` → `develop` @ `1c9eaf0` → [hourly record](progress/2026-12-04.md#s-0007-two-lines-of-history-meet-and-every-review-closes)
+
+> The dataset tool needed six review rounds to stop leaking labels; the last bug was a file whose
+> name, under Unicode normalisation, grew eighteen times longer than itself. Some inputs are not
+> data so much as a dare.
+
+**Intent.** Merge the logging, known-threat stub, pipeline P1, observability and dataset work into
+`develop`, reconcile it with the parallel simulator line, and drive every open review to a
+verdict before proposing the release PR.
+
+### 0006 · 2026-12-04 03:35Z · The emitter gets a front door
+`feat/simulator-entrypoint` @ `0e15db8` → [hourly record](progress/2026-12-04.md#s-0006-the-emitter-gets-a-front-door)
+
+> The console script pointed at a module that did not exist, which is one way to keep a simulator
+> from simulating. The first envelope then omitted `sentinelsourcetype`, so the pipeline would
+> have rejected 108,000 beautifully formed events for the same reason.
+
+**Intent.** Wire the day generators into `emitter/main.py`, make the envelope canonical, and put
+the simulator behind `scripts/verify.sh` so "it runs" is a gate rather than a memory.
+
+---
+
+### 0005 · 2026-12-04 03:32Z · The spec pack goes home
+`chore/untrack-synthetic-enterprise` @ `0e15db8` → [hourly record](progress/2026-12-04.md#s-0005-the-spec-pack-goes-home)
+
+> `git rm --cached`: the polite way to tell a folder it can stay, just not in the photo.
+
+**Intent.** Stop tracking `simulator/sentinel_synthetic_enterprise/` and keep it local only, by
+owner decision, reversing the tracking choice in `44acf6d` for this folder alone.
+
+---
+
+### 0004 · 2026-12-04 03:10Z · The simulator learns to have a day
+`feat/simulator-generators` @ `353c7d4` → [hourly record](progress/2026-12-04.md#s-0004-the-simulator-learns-to-have-a-day)
+
+> The emitter could describe a person's day, but crashed the moment it tried to have one. A cache
+> keyed on a Pydantic model is a very confident way to say "I have never run this".
+
+**Intent.** Fold the last unmerged branch into develop: the human, service and background day
+generators. Fix what stopped them running, prove them with a test, and retire the branch that
+still carried restricted ground truth.
+
+**Finding.** The branch's ground truth is also in the published history of `develop` and `main`.
+Recorded in the hourly record; the history rewrite is left to the owner.
+
+---
+
+### 0003 · 2026-12-04 02:57Z · One develop, no forks in the timeline
+`reconcile/develop-2026-12-04` @ `18bcc78` → [hourly record](progress/2026-12-04.md#s-0003-one-develop-no-forks-in-the-timeline)
+
+> The repository had more alternate timelines than a comic-book reboot. We kept the one where the
+> gates pass and the secrets stay ignored.
+
+**Intent.** Reconcile the local develop line (7 ahead, 30 behind) with origin: keep the Clippy fix
+and the security ignores, drop the superseded parallel workspace, merge the log, remove stale
+worktrees, and push a green develop.
+
+---
+
+### 0002 · 2026-12-04 02:05Z · The map grew faster than the territory
+`docs/hourly-progress-log` @ `18bcc78` → [hourly record](progress/2026-12-04.md#s-0002-the-map-grew-faster-than-the-territory)
+
+> Thirty commits landed while the flight recorder was still doing pre-flight checks. The map says
+> v2 now; the territory has already moved on to ATLAS and a detection cascade.
+
+**Intent.** Rebase the log onto `origin/develop` and record what actually landed: canonical model
+v2, the Rust normaliser, the Python workspace, ATLAS and the cascade plans. Then restate the
+objectives against that reality instead of the v1 world entry 0001 described.
+
+---
+
+### 0001 · 2026-12-03 13:12Z · Cold boot: the repo grows a flight recorder
+`docs/hourly-progress-log` @ `ff25050` → [hourly record](progress/2026-12-03.md#s-0001-cold-boot)
+
+> Two agents walked into the same working tree. The index left first.
+
+**Intent.** Give Sentinel a memory of its own construction: one hour, one entry, one honest
+account of what we were trying to achieve and what actually happened. The code says *how*, the
+ADRs say *why*; this says *where were we, and what does the next hour owe*.
+
+**What it establishes.** `docs/EVENTS.md` is the index and the ritual; `docs/progress/` holds the
+hourly detail; `docs/objectives.md` holds the evolving destination; `AGENTS.md` tells every future
+session to start here. Git remains the source of truth for the diff — this is the commentary track.
+
+**Why now.** The system under construction is aggressively observable. Its builders were not.
+The first entry was written during a concurrent session in the shared checkout, which is either
+irony or a requirements document.

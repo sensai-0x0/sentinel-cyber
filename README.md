@@ -81,12 +81,16 @@ False positives come from different places, so Sentinel uses a cascade of differ
 (ADR 0008). Each stage is cheaper and faster than the next. It decides what it can with confidence
 and passes the uncertain residue up.
 
-| Stage | What | Where | Speed |
-|---|---|---|---|
-| **S0** | Decode and normalise to OCSF; IOC matching; Sigma-style predicates; per-entity sequences; risk accumulation; asset and identity context; rarity sketches; dedup and clustering | Rust, every event | microseconds |
-| **S1** | Calibrated gradient-boosted ranking, anomaly detection, command-line and domain classifiers, conformal "uncertain band" | ONNX models embedded in Rust | sub-millisecond |
-| **S2** | LLM analysts adjudicate the uncertain band per cluster, deobfuscate, explain chains, propose hunts | Python agent network, async | seconds, on ≤ 5% of incidents |
-| **S3** | Distil S2 decisions into S1, propose new rules, active learning | Offline | hours |
+| Stage | What | Where | Speed | Loop |
+|---|---|---|---|---|
+| **S0** | Decode and normalise to OCSF; IOC matching; Sigma-style predicates; per-entity sequences; risk accumulation; asset and identity context; rarity sketches; dedup and clustering | Rust, every event | microseconds | inner |
+| **S1** | Calibrated gradient-boosted ranking, anomaly detection, command-line and domain classifiers, conformal "uncertain band" | ONNX models embedded in Rust | sub-millisecond | inner |
+| **S2** | LLM analysts adjudicate the uncertain band per cluster, deobfuscate, explain chains, propose hunts | Python agent network, async | seconds, on ≤ 5% of incidents | inner, middle |
+| **S3** | Distil S2 decisions into S1, propose new rules, active learning | Offline | hours | outer |
+
+The loops (ADR 0010) are the time horizons the stages serve: the **inner loop** per event, the
+**middle loop** over the recent past, the **outer loop** over days, and it only proposes changes
+through gates.
 
 Rust's speed is the point: because the cheap stages see **every** event, the expensive ones see
 very few. Two rules hold throughout:
@@ -156,6 +160,9 @@ The repository includes its own AI development team: makers and independent, rea
 plus skills such as `/ship`, `/verify`, `/new-fingerprint`, `/eval-detections`, `/eval-agents` and
 `/atlas-lookup`. Start with [`AGENTS.md`](AGENTS.md) and [`CLAUDE.md`](CLAUDE.md). Changes reach
 `main` only through a pull request a human merges.
+
+The hour-by-hour record of how this is being built — intent, evidence, dead ends — is in
+[`docs/EVENTS.md`](docs/EVENTS.md).
 
 ## On the importance of a Chief Dabbling Officer
 

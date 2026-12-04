@@ -1,0 +1,38 @@
+{
+  "data": {
+    "callerIpAddress": "not-an-ip",
+    "category": "Administrative",
+    "correlationId": "8683e4b1-9228-5075-afef-d194cdf76931",
+    "identity": {
+      "authorization": {
+        "action": "MICROSOFT.AUTHORIZATION/ROLEASSIGNMENTS/WRITE",
+        "scope": "/subscriptions/45261cb8-02a8-538a-9d43-e0734a9fef60/resourceGroups/rg-app-01/providers/Microsoft.Authorization/roleAssignments/f957a992-126f-5c0a-a324-bdd88971c69b"
+      },
+      "claims": {
+        "http://schemas.microsoft.com/identity/claims/objectidentifier": "2e99f6a2-1387-5cb2-9380-a8620186b4d9",
+        "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn": "user_0291@corp.example"
+      }
+    },
+    "level": "Informational",
+    "operationName": "MICROSOFT.AUTHORIZATION/ROLEASSIGNMENTS/WRITE",
+    "properties": {
+      "entity": "/subscriptions/45261cb8-02a8-538a-9d43-e0734a9fef60/resourceGroups/rg-app-01/providers/Microsoft.Authorization/roleAssignments/f957a992-126f-5c0a-a324-bdd88971c69b",
+      "eventCategory": "Administrative",
+      "hierarchy": "corp"
+    },
+    "resourceId": "/SUBSCRIPTIONS/45261CB8-02A8-538A-9D43-E0734A9FEF60/RESOURCEGROUPS/RG-APP-01/PROVIDERS/MICROSOFT.AUTHORIZATION/ROLEASSIGNMENTS/F957A992-126F-5C0A-A324-BDD88971C69B",
+    "resultSignature": "Succeeded.OK",
+    "resultType": "Succeeded",
+    "time": "2026-12-01T09:01:00.000Z"
+  },
+  "datacontenttype": "application/json",
+  "id": "log--2fd42d5d-5c05-5acc-8fbb-230f55d5ff9a",
+  "sentinelorigin": "synthetic",
+  "sentinelsourcetype": "azure-activity",
+  "source": "/sentinel/simulator/data-model-v1-vectors/azure-activity",
+  "specversion": "1.0",
+  "subject": "logs-azure-activity-2026.12.01/data-model-v1-vectors-000000000012",
+  "time": "2026-12-01T09:01:00.000Z",
+  "traceparent": "00-4d4f407af4485505b594ab27236ba9fe-e115a14f0c0b587b-01",
+  "type": "com.github.sensai-0x0.sentinel.raw.azure-activity.v2"
+}

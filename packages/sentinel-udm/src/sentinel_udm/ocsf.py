@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, Strict, model_validator
 
 from sentinel_udm.primitives import (
     Bool,
@@ -38,6 +38,12 @@ from sentinel_udm.primitives import (
 
 OcsfVersion = Literal["1.10.0"]
 Profile = Literal["cloud", "datetime", "host", "osint", "record_integrity", "security_control"]
+
+Port = Annotated[int, Field(strict=True, ge=0, le=65535)]
+Count = Annotated[int, Strict(), Field(ge=0)]
+"""A non-negative count: bytes, packets, a DNS TTL."""
+StatusId = Annotated[Literal[0, 1, 2, 99], StrictIntCheck]
+"""OCSF event ``status_id``: 0 Unknown, 1 Success, 2 Failure, 99 Other."""
 
 
 class Product(StandardModel):
@@ -138,17 +144,40 @@ class Process(StandardModel):
     parent_process: Process | None = None
 
 
+class Session(StandardModel):
+    """An authenticated session (Entra ID sign-in, database session)."""
+
+    uid: str | None = None
+    uid_alt: str | None = None
+    issuer: str | None = None
+    created_time: EpochMillis | None = None
+    is_mfa: Bool | None = None
+    is_remote: Bool | None = None
+
+
 class Actor(StandardModel):
     user: User | None = None
     process: Process | None = None
+    session: Session | None = None
+    app_name: str | None = None
+
+
+class Location(StandardModel):
+    """Where an endpoint is, as far as the source knows."""
+
+    city: str | None = None
+    continent: str | None = None
+    country: str | None = None
+    region: str | None = None
 
 
 class NetworkEndpoint(StandardModel):
     ip: str | None = None
-    port: Annotated[int, Field(strict=True, ge=0, le=65535)] | None = None
+    port: Port | None = None
     hostname: str | None = None
     uid: str | None = None
     domain: str | None = None
+    location: Location | None = None
 
 
 class ConnectionInfo(StandardModel):
@@ -270,6 +299,225 @@ class WinService(StandardModel):
     service_start_name: str | None = None
 
 
+class Service(StandardModel):
+    """The application or service an event concerns (Entra ID app, Azure resource provider)."""
+
+    name: str | None = None
+    uid: str | None = None
+    version: str | None = None
+
+
+UrlCategoryId = Annotated[
+    Literal[
+        0,
+        1,
+        3,
+        4,
+        5,
+        6,
+        7,
+        9,
+        11,
+        14,
+        15,
+        16,
+        17,
+        18,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        29,
+        30,
+        31,
+        32,
+        33,
+        34,
+        35,
+        36,
+        37,
+        38,
+        40,
+        43,
+        44,
+        45,
+        46,
+        47,
+        49,
+        50,
+        51,
+        52,
+        53,
+        54,
+        55,
+        56,
+        57,
+        58,
+        59,
+        60,
+        61,
+        63,
+        64,
+        65,
+        66,
+        67,
+        68,
+        71,
+        83,
+        84,
+        85,
+        86,
+        87,
+        88,
+        89,
+        90,
+        92,
+        93,
+        95,
+        96,
+        97,
+        98,
+        99,
+        101,
+        102,
+        103,
+        106,
+        107,
+        108,
+        109,
+        110,
+        111,
+        112,
+        113,
+        114,
+        118,
+        121,
+    ],
+    StrictIntCheck,
+]
+"""OCSF ``url.category_ids``: the 87 URL category IDs of OCSF 1.10.0."""
+
+
+class Url(StandardModel):
+    """A URL. Attacker-controlled: never fetch, template or interpolate it."""
+
+    url_string: str | None = None
+    scheme: str | None = None
+    hostname: str | None = None
+    domain: str | None = None
+    subdomain: str | None = None
+    port: Port | None = None
+    path: str | None = None
+    query_string: str | None = None
+    categories: tuple[str, ...] | None = None
+    category_ids: tuple[UrlCategoryId, ...] | None = None
+
+
+class HttpRequest(StandardModel):
+    """``http_method`` is kept as the source sent it; ``activity_id`` carries the semantics."""
+
+    http_method: str | None = None
+    url: Url | None = None
+    uid: str | None = None
+    user_agent: str | None = None
+    version: str | None = None
+    referrer: str | None = None
+
+
+class HttpResponse(StandardModel):
+    code: Int
+    status: str | None = None
+    message: str | None = None
+    content_type: str | None = None
+
+
+class NetworkTraffic(StandardModel):
+    bytes: Count | None = None
+    bytes_in: Count | None = None
+    bytes_out: Count | None = None
+    packets: Count | None = None
+    packets_in: Count | None = None
+    packets_out: Count | None = None
+
+
+class DnsQuery(StandardModel):
+    """``hostname`` is the name queried: attacker-controlled. ``class_`` is OCSF ``class``."""
+
+    hostname: str
+    type: str | None = None
+    class_: Annotated[str | None, Field(alias="class")] = None
+    opcode_id: Annotated[Literal[0, 1, 2, 3, 4, 5, 6, 99], StrictIntCheck] | None = None
+    opcode: str | None = None
+
+
+class DnsAnswer(StandardModel):
+    """``class_`` is OCSF ``class``."""
+
+    rdata: str
+    type: str | None = None
+    class_: Annotated[str | None, Field(alias="class")] = None
+    hostname: str | None = None
+    ttl: Count | None = None
+
+
+class Request(StandardModel):
+    uid: str
+
+
+class Response(StandardModel):
+    code: Int | None = None
+    error: str | None = None
+    error_message: str | None = None
+    message: str | None = None
+
+
+class Api(StandardModel):
+    """The operation an API Activity performed, verbatim."""
+
+    operation: str
+    version: str | None = None
+    service: Service | None = None
+    request: Request | None = None
+    response: Response | None = None
+
+
+class ResourceDetails(StandardModel):
+    uid: str | None = None
+    uid_alt: str | None = None
+    name: str | None = None
+    type: str | None = None
+    hostname: str | None = None
+    ip: str | None = None
+    owner: User | None = None
+    role_id: Annotated[Literal[0, 1, 2, 3, 4, 99], StrictIntCheck] | None = None
+    role: str | None = None
+
+
+class Database(StandardModel):
+    type_id: Annotated[Literal[0, 1, 2, 3, 4, 5, 6, 7, 8, 99], StrictIntCheck]
+    type: str | None = None
+    name: str | None = None
+    uid: str | None = None
+
+
+class Table(StandardModel):
+    name: str | None = None
+    uid: str | None = None
+
+
+class QueryInfo(StandardModel):
+    """``query_string`` is the statement, verbatim: never execute or interpolate it."""
+
+    query_string: str
+    name: str | None = None
+    uid: str | None = None
+    query_time: EpochMillis | None = None
+
+
 # ----------------------------------------------------------------------------------- base event
 
 
@@ -292,6 +540,8 @@ class BaseEvent(StandardModel):
     severity: str | None = None
     status_id: Int | None = None
     status: str | None = None
+    status_code: str | None = None
+    status_detail: str | None = None
     message: str | None = None
     metadata: Metadata
     observables: tuple[Observable, ...]
@@ -357,6 +607,10 @@ class Authentication(BaseEvent):
     ) = None
     auth_protocol: str | None = None
     is_remote: Bool | None = None
+    status_id: StatusId | None = None
+    is_mfa: Bool | None = None
+    service: Service | None = None
+    session: Session | None = None
 
 
 class NetworkActivity(BaseEvent):
@@ -391,13 +645,186 @@ class WindowsServiceActivity(BaseEvent):
     device: Device
 
 
+class HttpActivity(BaseEvent):
+    class_uid: Literal[4002]
+    metadata: EventMetadata
+    category_uid: Annotated[Literal[4], StrictIntCheck]
+    activity_id: Annotated[
+        Literal[
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            99,
+        ],
+        StrictIntCheck,
+    ]
+    status_id: StatusId | None = None
+    http_request: HttpRequest
+    http_response: HttpResponse | None = None
+    src_endpoint: NetworkEndpoint | None = None
+    dst_endpoint: NetworkEndpoint | None = None
+    connection_info: ConnectionInfo | None = None
+    traffic: NetworkTraffic | None = None
+    action_id: Annotated[Literal[0, 1, 2, 3, 4, 99], StrictIntCheck] | None = None
+    action: str | None = None
+    disposition_id: (
+        Annotated[
+            Literal[
+                0,
+                1,
+                2,
+                3,
+                4,
+                5,
+                6,
+                7,
+                8,
+                9,
+                10,
+                11,
+                12,
+                13,
+                14,
+                15,
+                16,
+                17,
+                18,
+                19,
+                20,
+                21,
+                22,
+                23,
+                24,
+                25,
+                26,
+                27,
+                99,
+            ],
+            StrictIntCheck,
+        ]
+        | None
+    ) = None
+    disposition: str | None = None
+
+
+class DnsActivity(BaseEvent):
+    class_uid: Literal[4003]
+    metadata: EventMetadata
+    category_uid: Annotated[Literal[4], StrictIntCheck]
+    activity_id: Annotated[Literal[0, 1, 2, 6, 99], StrictIntCheck]
+    status_id: StatusId | None = None
+    query: DnsQuery
+    answers: tuple[DnsAnswer, ...] | None = None
+    rcode_id: (
+        Annotated[
+            Literal[
+                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 99
+            ],
+            StrictIntCheck,
+        ]
+        | None
+    ) = None
+    rcode: str | None = None
+    src_endpoint: NetworkEndpoint | None = None
+    dst_endpoint: NetworkEndpoint | None = None
+    connection_info: ConnectionInfo | None = None
+    query_time: EpochMillis | None = None
+    response_time: EpochMillis | None = None
+
+
+class ApiActivity(BaseEvent):
+    class_uid: Literal[6003]
+    metadata: EventMetadata
+    category_uid: Annotated[Literal[6], StrictIntCheck]
+    activity_id: Annotated[Literal[0, 1, 2, 3, 4, 5, 99], StrictIntCheck]
+    status_id: StatusId | None = None
+    actor: Actor
+    api: Api
+    resources: tuple[ResourceDetails, ...] | None = None
+    src_endpoint: NetworkEndpoint
+    dst_endpoint: NetworkEndpoint | None = None
+
+
+class DatastoreActivity(BaseEvent):
+    class_uid: Literal[6005]
+    metadata: EventMetadata
+    category_uid: Annotated[Literal[6], StrictIntCheck]
+    activity_id: Annotated[Literal[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 99], StrictIntCheck]
+    status_id: StatusId | None = None
+    actor: Actor
+    type_id: Annotated[Literal[0, 1, 2, 3, 99], StrictIntCheck] | None = None
+    type: str | None = None
+    database: Database | None = None
+    table: Table | None = None
+    query_info: QueryInfo | None = None
+    src_endpoint: NetworkEndpoint
+    dst_endpoint: NetworkEndpoint | None = None
+
+
+class FileHostingActivity(BaseEvent):
+    class_uid: Literal[6006]
+    metadata: EventMetadata
+    category_uid: Annotated[Literal[6], StrictIntCheck]
+    activity_id: Annotated[
+        Literal[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 99], StrictIntCheck
+    ]
+    status_id: StatusId | None = None
+    actor: Actor
+    file: File
+    src_endpoint: NetworkEndpoint
+    dst_endpoint: NetworkEndpoint | None = None
+
+
 Event = Annotated[
     FileActivity
     | ProcessActivity
     | Authentication
     | NetworkActivity
     | SmbActivity
-    | WindowsServiceActivity,
+    | WindowsServiceActivity
+    | HttpActivity
+    | DnsActivity
+    | ApiActivity
+    | DatastoreActivity
+    | FileHostingActivity,
     Field(discriminator="class_uid"),
 ]
 """Any supported normalised OCSF activity event (``#/$defs/ocsf.Event``), by ``class_uid``."""
@@ -409,6 +836,11 @@ EVENT_CLASSES: tuple[type[BaseEvent], ...] = (
     NetworkActivity,
     SmbActivity,
     WindowsServiceActivity,
+    HttpActivity,
+    DnsActivity,
+    ApiActivity,
+    DatastoreActivity,
+    FileHostingActivity,
 )
 
 

@@ -213,7 +213,7 @@ impl<'de, const MIN: usize, const MAX: usize> Deserialize<'de> for BoundedString
 }
 
 /// An OCSF `activity_id` of a class whose enum is `0..=MAX` plus `99` (Other). True of every
-/// class in the profile.
+/// class in the profile except DNS Activity ([`DnsActivityId`]).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ActivityId<const MAX: u8>(u8);
 
@@ -274,6 +274,65 @@ impl<'de, const MAX: u8> Deserialize<'de> for ActivityId<MAX> {
             .ok()
             .and_then(|id| Self::try_from(id).ok())
             .ok_or_else(|| de::Error::invalid_value(Unexpected::Unsigned(id), &"an activity_id"))
+    }
+}
+
+/// DNS Activity (4003) `activity_id`: OCSF 1.10.0 defines 1 Query, 2 Response and 6 Traffic
+/// (3 to 5 are unassigned), plus 0 Unknown and 99 Other. Not a range, so not an
+/// [`ActivityId`]: that would accept 3 to 5, which the schema rejects.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DnsActivityId(u8);
+
+/// Not a DNS Activity `activity_id`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("DNS activity_id must be 0, 1, 2, 6 or 99")]
+pub struct DnsActivityIdError;
+
+impl DnsActivityId {
+    pub const UNKNOWN: Self = Self(0);
+    pub const QUERY: Self = Self(1);
+    pub const RESPONSE: Self = Self(2);
+    pub const TRAFFIC: Self = Self(6);
+    pub const OTHER: Self = Self(99);
+
+    #[must_use]
+    pub const fn id(self) -> u8 {
+        self.0
+    }
+}
+
+impl TryFrom<u8> for DnsActivityId {
+    type Error = DnsActivityIdError;
+
+    fn try_from(id: u8) -> Result<Self, Self::Error> {
+        match id {
+            0 | 1 | 2 | 6 | 99 => Ok(Self(id)),
+            _ => Err(DnsActivityIdError),
+        }
+    }
+}
+
+impl fmt::Debug for DnsActivityId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl Serialize for DnsActivityId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u8(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for DnsActivityId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let id = u64::deserialize(deserializer)?;
+        u8::try_from(id)
+            .ok()
+            .and_then(|id| Self::try_from(id).ok())
+            .ok_or_else(|| {
+                de::Error::invalid_value(Unexpected::Unsigned(id), &"a DNS Activity activity_id")
+            })
     }
 }
 
@@ -499,6 +558,22 @@ mod tests {
         assert_eq!(ActivityId::<3>::OTHER.id(), 99);
         assert_eq!(ActivityId::<3>::known::<3>().id(), 3);
         assert_eq!(ActivityId::<3>::known::<99>(), ActivityId::<3>::OTHER);
+    }
+
+    #[test]
+    fn dns_activity_ids_are_the_ocsf_set() {
+        for ok in [0_u8, 1, 2, 6, 99] {
+            let id: DnsActivityId = serde_json::from_str(&ok.to_string()).unwrap();
+            assert_eq!(id.id(), ok);
+            assert_eq!(serde_json::to_string(&id).unwrap(), ok.to_string());
+            assert_eq!(DnsActivityId::try_from(ok).map(DnsActivityId::id), Ok(ok));
+        }
+        for bad in ["3", "4", "5", "7", "98", "100", "256", "-1", "\"1\""] {
+            assert!(serde_json::from_str::<DnsActivityId>(bad).is_err(), "{bad}");
+        }
+        assert!(DnsActivityId::try_from(5).is_err());
+        assert_eq!(DnsActivityId::OTHER.id(), 99);
+        assert_eq!(DnsActivityId::RESPONSE.id(), 2);
     }
 
     #[test]

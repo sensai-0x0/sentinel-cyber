@@ -1,0 +1,29 @@
+{
+  "data": {
+    "action": "allowed",
+    "bytes_in": 75460,
+    "bytes_out": 1096,
+    "category": "business",
+    "client_ip": "192.0.2.76",
+    "dest_ip": "198.51.100.12",
+    "dest_port": 443,
+    "device": "au-sim-win-189",
+    "host": "teams.saas.example",
+    "method": "GET",
+    "request_id": "20266178-2808-52b7-ab37-59ad65d80b63",
+    "status": 200,
+    "timestamp": "01/12/2026 09:00",
+    "url": "https://teams.saas.example/api/v1/presence",
+    "user": "user_0001@corp.example"
+  },
+  "datacontenttype": "application/json",
+  "id": "log--1f4b2545-07ca-5401-bb43-43b1ec34cfb9",
+  "sentinelorigin": "synthetic",
+  "sentinelsourcetype": "web-proxy",
+  "source": "/sentinel/simulator/data-model-v1-vectors/web-proxy",
+  "specversion": "1.0",
+  "subject": "logs-web-proxy-2026.12.01/data-model-v1-vectors-000000000006",
+  "time": "2026-12-01T09:00:00.000Z",
+  "traceparent": "00-ea7858053eab5253abe042b505f84d09-d101763cd7015812-01",
+  "type": "com.github.sensai-0x0.sentinel.raw.web-proxy.v2"
+}

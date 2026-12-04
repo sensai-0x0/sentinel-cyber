@@ -56,7 +56,15 @@ if has commit; then
     block "skipping commit hooks (--no-verify/-n); fix the commit instead"
   fi
   hooks=$(git -C "$root" config --get core.hooksPath || true)
-  [[ "$hooks" == scripts/git-hooks ]] \
+  # The configured hooks must be this checkout's: relative `scripts/git-hooks` (resolved per
+  # worktree), or any directory whose pre-commit and pre-push are byte-identical to this
+  # checkout's (worktree tooling may set the main checkout's absolute path).
+  [[ -n "$hooks" && "$hooks" != /* ]] && hooks="$root/$hooks"
+  hooks_ok=1
+  for h in pre-commit pre-push; do
+    [[ -x "$hooks/$h" ]] && cmp -s "$hooks/$h" "$root/scripts/git-hooks/$h" || hooks_ok=0
+  done
+  (( hooks_ok )) \
     || block "the repo's git hooks are not enabled. Run: git -C $root config core.hooksPath scripts/git-hooks"
   out=$(cd "$root" && python3 -I scripts/check_sensitive.py --pending 2>&1) || block "$out"
 fi

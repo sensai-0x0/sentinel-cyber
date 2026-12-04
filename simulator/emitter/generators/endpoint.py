@@ -28,7 +28,9 @@ _IMAGES: dict[str, dict[OperatingSystem, str]] = {
     },
     "office-suite": {
         OperatingSystem.WINDOWS: r"C:\Program Files\Microsoft Office\root\Office16\OUTLOOK.EXE",
-        OperatingSystem.MACOS: "/Applications/Microsoft Outlook.app/Contents/MacOS/Microsoft Outlook",
+        OperatingSystem.MACOS: (
+            "/Applications/Microsoft Outlook.app/Contents/MacOS/Microsoft Outlook"
+        ),
         OperatingSystem.LINUX: "/usr/bin/libreoffice",
     },
     "teams": {
@@ -42,8 +44,12 @@ _IMAGES: dict[str, dict[OperatingSystem, str]] = {
         OperatingSystem.LINUX: "/usr/share/code/code",
     },
     "terminal": {
-        OperatingSystem.WINDOWS: r"C:\Program Files\WindowsApps\WindowsTerminal\WindowsTerminal.exe",
-        OperatingSystem.MACOS: "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal",
+        OperatingSystem.WINDOWS: (
+            r"C:\Program Files\WindowsApps\WindowsTerminal\WindowsTerminal.exe"
+        ),
+        OperatingSystem.MACOS: (
+            "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"
+        ),
         OperatingSystem.LINUX: "/usr/bin/bash",
     },
     "git": {
@@ -91,13 +97,17 @@ def _user(actor: Actor, netbios: str) -> str:
     return f"{netbios}\\{sam}" if actor.device.os is OperatingSystem.WINDOWS else sam
 
 
-def sysmon_record(ctx: Context, at: datetime, actor: Actor, event_id: int, event_data: dict[str, Any]) -> Emission:
+def sysmon_record(
+    ctx: Context, at: datetime, actor: Actor, event_id: int, event_data: dict[str, Any]
+) -> Emission:
     record_id = ctx.native_id("sysmon", actor.device.hostname)
     linux = actor.device.os is OperatingSystem.LINUX
     data = {
         "@timestamp": iso_ms(at),
         "winlog": {
-            "channel": "Linux-Sysmon/Operational" if linux else "Microsoft-Windows-Sysmon/Operational",
+            "channel": "Linux-Sysmon/Operational"
+            if linux
+            else "Microsoft-Windows-Sysmon/Operational",
             "provider_name": "Linux-Sysmon" if linux else "Microsoft-Windows-Sysmon",
             "event_id": event_id,
             "record_id": record_id,
@@ -108,7 +118,15 @@ def sysmon_record(ctx: Context, at: datetime, actor: Actor, event_id: int, event
     return Emission(at, SYSMON, actor.device.fqdn, data, record_id, actor.entities())
 
 
-def _eslogger(ctx: Context, at: datetime, actor: Actor, event_type: int, event: dict[str, Any], pid: int, image: str) -> Emission:
+def _eslogger(
+    ctx: Context,
+    at: datetime,
+    actor: Actor,
+    event_type: int,
+    event: dict[str, Any],
+    pid: int,
+    image: str,
+) -> Emission:
     record_id = ctx.native_id("es", actor.device.hostname)
     data = {
         "time": iso_ms(at),
@@ -132,10 +150,15 @@ def process_start(
     image = image_for(app, os_)
     process = Process(ctx.pid(), image, f'"{image}" {args}'.strip())
     if os_ is OperatingSystem.MACOS:
-        exec_event = {"exec": {"target": {"executable": {"path": image}}, "args": [image, *args.split()]}}
+        exec_event = {
+            "exec": {"target": {"executable": {"path": image}}, "args": [image, *args.split()]}
+        }
         return _eslogger(ctx, at, actor, ES_NOTIFY_EXEC, exec_event, process.pid, image), process
     emission = sysmon_record(
-        ctx, at, actor, 1,
+        ctx,
+        at,
+        actor,
+        1,
         {
             "ProcessId": process.pid,
             "Image": image,
@@ -148,21 +171,33 @@ def process_start(
     return emission, process
 
 
-def process_end(ctx: Context, at: datetime, actor: Actor, process: Process, netbios: str) -> Emission:
+def process_end(
+    ctx: Context, at: datetime, actor: Actor, process: Process, netbios: str
+) -> Emission:
     if actor.device.os is OperatingSystem.MACOS:
-        return _eslogger(ctx, at, actor, ES_NOTIFY_EXIT, {"exit": {"stat": 0}}, process.pid, process.image)
+        return _eslogger(
+            ctx, at, actor, ES_NOTIFY_EXIT, {"exit": {"stat": 0}}, process.pid, process.image
+        )
     return sysmon_record(
-        ctx, at, actor, 5,
+        ctx,
+        at,
+        actor,
+        5,
         {"ProcessId": process.pid, "Image": process.image, "User": _user(actor, netbios)},
     )
 
 
-def file_create(ctx: Context, at: datetime, actor: Actor, process: Process, path: str, netbios: str) -> Emission:
+def file_create(
+    ctx: Context, at: datetime, actor: Actor, process: Process, path: str, netbios: str
+) -> Emission:
     if actor.device.os is OperatingSystem.MACOS:
         create = {"create": {"destination": {"existing_file": {"path": path}}}}
         return _eslogger(ctx, at, actor, ES_NOTIFY_CREATE, create, process.pid, process.image)
     return sysmon_record(
-        ctx, at, actor, 11,
+        ctx,
+        at,
+        actor,
+        11,
         {
             "ProcessId": process.pid,
             "Image": process.image,

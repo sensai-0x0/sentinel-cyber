@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/sensai-0x0/sentinel/schemas/threats/known-threats.v1.schema.json",
+  "title": "Sentinel known-threat catalogue v1",
+  "$comment": "Shape of known-threats.v1.json. Closed at every level, so a key one mirror does not know fails validation (sentinel-udm tests/test_threats.py). ATT&CK ids are checked against the pinned bundle with /attack-lookup; OCSF classes and activities by scripts/check_ocsf_profile.py.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["$comment", "version", "attack_version", "ocsf_version", "severity_floors", "threats"],
+  "properties": {
+    "$comment": { "type": "string" },
+    "version": { "const": 1 },
+    "attack_version": { "const": "20.1" },
+    "ocsf_version": { "const": "1.10.0" },
+    "severity_floors": {
+      "const": ["informational", "low", "medium", "high", "critical"]
+    },
+    "threats": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/Threat" }
+    }
+  },
+  "$defs": {
+    "Threat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id", "variant", "title", "attack", "severity_floor", "ocsf", "sources", "rust_normaliser", "stub"
+      ],
+      "properties": {
+        "id": { "type": "string", "pattern": "^fp-[a-z0-9]+(-[a-z0-9]+)*$", "maxLength": 64 },
+        "variant": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9]*$", "maxLength": 64 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "attack": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["technique", "tactic"],
+            "properties": {
+              "technique": { "type": "string", "pattern": "^T[0-9]{4}(\\.[0-9]{3})?$" },
+              "tactic": { "type": "string", "pattern": "^TA[0-9]{4}$" }
+            }
+          }
+        },
+        "severity_floor": { "enum": ["informational", "low", "medium", "high"] },
+        "ocsf": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["class_uid", "activity_ids"],
+          "properties": {
+            "class_uid": { "type": "integer", "minimum": 1 },
+            "activity_ids": {
+              "$comment": "Empty means any activity of the class.",
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "type": "integer", "minimum": 0, "maximum": 255 }
+            }
+          }
+        },
+        "sources": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["source_type", "event_code"],
+            "properties": {
+              "source_type": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$", "maxLength": 64 },
+              "event_code": { "type": "string", "minLength": 1, "maxLength": 128 }
+            }
+          }
+        },
+        "rust_normaliser": { "type": "boolean" },
+        "stub": { "type": "string", "minLength": 1, "maxLength": 400 }
+      }
+    }
+  }
+}

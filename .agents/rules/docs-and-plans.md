@@ -35,5 +35,7 @@ paths:
 - No secrets, real hostnames, customer data or model identifiers in docs, rules, agents or skills.
 
 ## Style
-- Plain, short sentences. One term per concept (e.g. "incident bundle", "fingerprint", "stage S0").
+- Plain, short sentences. One term per concept (e.g. "incident bundle", "fingerprint", "stage S0",
+  "inner loop"). Qualify "stage" (S0–S3, pipeline step, dead-letter, bus); "loop" means only the
+  detection loops of ADR 0010.
 - Tables for mappings and checklists; code blocks for commands that actually run.

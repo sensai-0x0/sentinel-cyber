@@ -171,7 +171,15 @@ mod tests {
     #[test]
     fn event_errors_name_the_failing_attribute() {
         let schema = UdmSchema::load().unwrap();
-        assert_eq!(schema.event_classes.len(), 6);
+        // The schema's ocsf.Event classes are exactly the ones the Rust mirror dispatches on.
+        let mut classes: Vec<u64> = schema.event_classes.keys().copied().collect();
+        classes.sort_unstable();
+        let mut rust: Vec<u64> = sentinel_core::udm::OcsfEvent::CLASS_UIDS
+            .iter()
+            .map(|&uid| u64::from(uid))
+            .collect();
+        rust.sort_unstable();
+        assert_eq!(classes, rust);
         let errors = schema.errors(
             EVENT,
             &serde_json::json!({"class_uid": 1007, "severity_id": 42}),
@@ -202,7 +210,7 @@ mod tests {
     fn compiles_and_masks_values() {
         let schema = UdmSchema::load().unwrap();
         let errors = schema.errors("Entity", &serde_json::json!({"id": "ent--\u{1b}evil"}));
-        assert!(!errors.is_empty());
+        assert!(!errors.is_empty(), "expected schema errors, got none");
         assert!(errors.iter().all(|e| !e.contains("evil")), "{errors:?}");
     }
 }

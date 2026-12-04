@@ -1,0 +1,33 @@
+{
+  "data": {
+    "@timestamp": "2026-12-01T09:03:00.000Z",
+    "winlog": {
+      "channel": "Microsoft-Windows-Sysmon/Operational",
+      "computer_name": "au-sim-win-189.corp.example",
+      "event_data": {
+        "DestinationIp": "198.51.100.11",
+        "DestinationPort": "443",
+        "Image": "C:\\Program Files\\Python313\\python.exe",
+        "Initiated": "true",
+        "ProcessId": 47960,
+        "Protocol": "tcp",
+        "SourceIp": "192.0.2.76",
+        "SourcePort": "49800",
+        "UtcTime": "2026-12-01T09:03:00.000Z"
+      },
+      "event_id": 3,
+      "provider_name": "Microsoft-Windows-Sysmon",
+      "record_id": "693702a8-e143-5976-baf3-fbcf1882346d"
+    }
+  },
+  "datacontenttype": "application/json",
+  "id": "log--de3025d0-ebf7-5ec7-a6b3-a32944c0af79",
+  "sentinelorigin": "synthetic",
+  "sentinelsourcetype": "sysmon",
+  "source": "/sentinel/simulator/data-model-v1-vectors/sysmon",
+  "specversion": "1.0",
+  "subject": "logs-sysmon-2026.12.01/data-model-v1-vectors-000000000018",
+  "time": "2026-12-01T09:03:00.000Z",
+  "traceparent": "00-be78f733231b5827be2d63bdb654e9a0-35099df3f83f5a65-01",
+  "type": "com.github.sensai-0x0.sentinel.raw.sysmon.v2"
+}

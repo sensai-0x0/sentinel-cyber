@@ -21,18 +21,21 @@ Context. Services are separate, each on its own network, and RabbitMQ is the onl
 
 ## Pipeline stages
 
-| # | Stage | Zone | Lang | In → out | Key properties |
-|---|---|---|---|---|---|
-| 1 | **Ingest** | data | Rust | OpenSearch or `sentinel.raw` → `RawRecord` | One `Source` trait: PIT + `search_after` (production) or AMQP (emitter, harness); checkpointed, bounded concurrency |
-| 2 | **Normalise** | data | Rust | `RawRecord` → OCSF events + `Entity` | One `Normaliser` per source (`crates/sentinel-normalise`); every source field kept (`unmapped`, `raw_data`); unknown shapes dead-lettered with a reason |
-| 3 | **Fingerprint** | analysis | Rust | OCSF events → OCSF Detection Finding (2004) | Four layers; deterministic; atomic hits carry the OCSF osint profile → STIX indicator |
-| 4 | **Correlate + close** | analysis | Rust | findings → `IncidentBundle` (OCSF Incident Finding 2005) | Groups by shared entities and time; closed under reference: nothing left behind |
-| 5 | **Score** | analysis | Rust | `IncidentBundle` | Pure, monotonic, explainable (`triage_reasons`) |
-| 6 | **Bus** | — | — | `IncidentMessage` on `sentinel.incidents` | CloudEvents, quorum queues, DLX, at-least-once (ADR 0002, topology v2) |
-| 7 | **Agentic analysis** | analysis | Python | bundle → bundle + `AnalysisNote` → `sentinel.analysed` | Only when criteria say it adds value; claims verified, raise-only, fail open (ADR 0004) |
-| 8 | **Admit** | intel | Python | `WireIncidentBundle` | High/critical only, integrity, origin policy, size limit |
-| 9 | **Publish** | intel | Python | bundle → STIX 2.1 → OpenCTI | Idempotent IDs, every member represented, TLP marking |
-| 10 | **Feedback** | intel | Python | OpenCTI → STIX `Indicator` | Compiled into the atomic fingerprint layer |
+The table is the target design. The **State** column says what exists today; plan 0007 builds the
+Rust stages and its Status section is the source of truth.
+
+| # | Stage | Zone | Lang | In → out | Key properties | State |
+|---|---|---|---|---|---|---|
+| 1 | **Ingest** | data | Rust | OpenSearch or `sentinel.raw` → `RawRecord` | One `Source` trait: PIT + `search_after` (production) or AMQP (emitter, harness); checkpointed, bounded concurrency | Partly built: the `Source` trait and an in-memory source (`crates/sentinel-pipeline`); OpenSearch client construction only (`crates/sentinel-ingest`); no AMQP source |
+| 2 | **Normalise** | data | Rust | `RawRecord` → OCSF events + `Entity` | One `Normaliser` per source (`crates/sentinel-normalise`); every source field kept (`unmapped`, `raw_data`); unknown shapes dead-lettered with a reason | Partly built: six Windows mappings; seven more sources specified in `data-model/v1` |
+| 3 | **Fingerprint** | analysis | Rust | OCSF events → OCSF Detection Finding (2004) | Four layers; deterministic; atomic hits carry the OCSF osint profile → STIX indicator | Planned |
+| 4 | **Correlate + close** | analysis | Rust | findings → `IncidentBundle` (OCSF Incident Finding 2005) | Groups by shared entities and time; closed under reference: nothing left behind | Planned |
+| 5 | **Score** | analysis | Rust | `IncidentBundle` | Pure, monotonic, explainable (`triage_reasons`) | Planned |
+| 6 | **Bus** | — | — | `IncidentMessage` on `sentinel.incidents` | CloudEvents, quorum queues, DLX, at-least-once (ADR 0002, topology v2) | Declared: topology and constants in Rust and Python; no producer or consumer runs |
+| 7 | **Agentic analysis** | analysis | Python | bundle → bundle + `AnalysisNote` → `sentinel.analysed` | Only when criteria say it adds value; claims verified, raise-only, fail open (ADR 0004) | Skeleton: guardrails, sanitiser, runner; no model provider |
+| 8 | **Admit** | intel | Python | `WireIncidentBundle` | High/critical only, integrity, origin policy, size limit | Built: admission |
+| 9 | **Publish** | intel | Python | bundle → STIX 2.1 → OpenCTI | Idempotent IDs, every member represented, TLP marking | Planned |
+| 10 | **Feedback** | intel | Python | OpenCTI → STIX `Indicator` | Compiled into the atomic fingerprint layer | Planned |
 
 ## Fingerprint layers
 
@@ -46,7 +49,10 @@ Context. Services are separate, each on its own network, and RabbitMQ is the onl
 
 The layers above are stage **S0** of the detection cascade decided in ADR 0008: S0 deterministic
 Rust on every event, S1 calibrated ML embedded in Rust (ONNX), S2 LLM analysts on the uncertain band
-only, S3 offline distillation and rule proposals. Lowering severity needs two independent keys, and
+only, S3 offline distillation and rule proposals. ADR 0010 names the loops they serve: the inner
+loop (per event: S0, S1, S2 on new incidents), the middle loop (correlation state and S2 chain
+reasoning over the recent past) and the outer loop (S3 and step 10, intel feedback), which only
+proposes changes through gates. Lowering severity needs two independent keys, and
 never the LLM alone. ADR 0007 threat-models every AI component on MITRE ATLAS 2026.11. Neither is built
 yet; plans 0003 (evaluation) and 0004 (cascade) are the work.
 

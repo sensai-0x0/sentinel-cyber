@@ -1,0 +1,29 @@
+{
+  "data": {
+    "@timestamp": "2026-12-01T09:05:00.000Z",
+    "winlog": {
+      "channel": "Microsoft-Windows-Sysmon/Operational",
+      "computer_name": "au-sim-win-189.corp.example",
+      "event_data": {
+        "Image": "C:\\Program Files\\Python313\\python.exe",
+        "ProcessId": 47960,
+        "TargetFilename": "C:\\Users\\user_0001\\Documents\\quarterly-report.docx",
+        "User": "CORP\\user_0001",
+        "UtcTime": "2026-12-01T09:05:00.000Z"
+      },
+      "event_id": 11,
+      "provider_name": "Microsoft-Windows-Sysmon",
+      "record_id": "02a508d9-a455-5840-987b-bf319ca9772a"
+    }
+  },
+  "datacontenttype": "application/json",
+  "id": "log--d4dfab2e-a31b-52eb-a87f-1b6b0ffcdd4c",
+  "sentinelorigin": "synthetic",
+  "sentinelsourcetype": "sysmon",
+  "source": "/sentinel/simulator/data-model-v1-vectors/sysmon",
+  "specversion": "1.0",
+  "subject": "logs-sysmon-2026.12.01/data-model-v1-vectors-000000000006",
+  "time": "2026-12-01T09:05:00.000Z",
+  "traceparent": "00-199f3c301fe8596dbd5a76a003fc296c-84064ef98426517e-01",
+  "type": "com.github.sensai-0x0.sentinel.raw.sysmon.v2"
+}

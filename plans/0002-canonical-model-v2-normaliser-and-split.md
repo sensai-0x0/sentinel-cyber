@@ -37,6 +37,12 @@
 | System 7045 | Windows Service Activity 201004 / Create 1 | `win_service` (name, cmd_line, start/type ids) |
 
 ## Known gaps (follow-ups, not blockers)
+- OCSF `*_id` enums kept as plain integers in Rust (`logon_type_id`, and since plan 0006 step A
+  `status_id`, `action_id`, `disposition_id`, `rcode_id`, `opcode_id`, `role_id`, `type_id`,
+  `category_ids`); the schema and Python reject values outside the enum. Plan 0006 makes closing
+  this, or the vector gate, a precondition of step C.
+- JSON Schema accepts integral floats (`2.0`) for integer fields and enums; both mirrors reject
+  them, and `sentinel-eval validate` reports the drift. Only a third-party producer could hit it.
 - Invariant 3: fields outside `winlog.event_data` (e.g. `winlog.provider_name`, `host.*`) survive only in
   `raw_data`, not in `unmapped`. Decide whether `unmapped` should carry them.
 - Resolved in review: 4624 `IpAddress`/`IpPort` of `-` means absent; digit-string process IDs are accepted;
@@ -50,8 +56,7 @@
   parity is tested rather than checked by inspection (contract review N8).
 - Not built yet, required by `ai-security.md` before a model provider is wired: decoding before a model
   sees content, per-call model telemetry, and per-entity, per-source and global budgets.
-- Schema tightening, next contract change: the RawRecord `type` segment → `[a-z0-9]+(-[a-z0-9]+)*`, tied
-  to `sentinelsourcetype`; `severity_proposal_id` → `SentinelSeverityId` (the guardrail already caps at 5);
+- Schema tightening, next contract change: the RawRecord `type` segment (done: contract F5, 2026-12-04); `severity_proposal_id` → `SentinelSeverityId` (the guardrail already caps at 5);
   type `logon_type_id` and `Analytic.uid` in Rust; `technique_proposals` maxItems; a depth and size bound on the object form of
   `HuntQuery.query` (today only the 4 MiB runner budget bounds it). Python `jsonschema` matches `$` before
   a final newline, so `"1.0\n"` passes Python schema validation of a pattern field; both typed mirrors

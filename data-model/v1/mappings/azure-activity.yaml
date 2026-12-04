@@ -1,0 +1,89 @@
+# Azure Activity Log (control plane), diagnostic-settings export shape -> OCSF 1.10.0.
+# Format: data-model/v1/README.md ("Mapping format"). Event content is hostile data.
+#
+# Rust: no normaliser exists for this source yet; every kind is `rust: new`.
+# Claim names contain `.` and `/`, so they are written in brackets: identity.claims["<name>"].
+format: sentinel-mapping/v1
+source: azure-activity
+input_schema: ../sources/azure-activity.schema.json
+ocsf_version: 1.10.0
+
+product: {name: Azure Activity Log, vendor_name: Microsoft}
+profiles: [cloud, datetime]
+time: {from: time, transform: rfc3339_utc}
+event_code: {from: operationName, transform: copy}
+
+discriminator:
+  from: category
+  transform: copy                # exact, case-sensitive
+  before_dispatch:
+    - data must be a JSON object
+    - category (string)
+  kinds: {Administrative: administrative}
+  otherwise: Unsupported
+
+kinds:
+  administrative:
+    rust: new
+    class: {uid: 6003, name: API Activity, category_uid: 6, category_name: Application Activity}
+    activity:
+      from: operationName
+      to: activity_id
+      transform: [operation_verb, lookup:azure_verb]
+      note: "ACTION and any other suffix are Other (99) with activity_name = the suffix as written"
+    type_uid: class_uid * 100 + activity_id
+    status:
+      from: resultType
+      to: status_id
+      transform: lookup:azure_result
+    fields:
+      - {from: resultType, to: status, transform: lookup:azure_result}
+      - {from: resultSignature, to: status_code, transform: truthy}
+      - {from: level, to: severity_id, transform: lookup:azure_level, note: "absent or null: 1 Informational"}
+      - {from: level, to: severity, transform: lookup:azure_level}
+      - {from: correlationId, to: metadata.correlation_uid, transform: truthy}
+      - {from: operationName, to: api.operation, transform: copy, required: true}
+      - {from: operationName, to: api.service.name, transform: provider_namespace, required: true}
+      - {from: resourceId, to: "resources[0].uid", transform: copy, required: true}
+      - {from: resourceId, to: "resources[0].type", transform: arm_resource_type}
+      - {const: Azure, to: cloud.provider}
+      - {from: resourceId, to: cloud.account.uid, transform: arm_subscription, note: "not set for a resourceId outside a subscription"}
+      - {const: 13, to: cloud.account.type_id}
+      - {const: Azure Subscription, to: cloud.account.type}
+      - {from: "identity.claims[\"http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn\"]", to: actor.user.name, transform: copy, required: true}
+      - {from: "identity.claims[\"http://schemas.microsoft.com/identity/claims/objectidentifier\"]", to: actor.user.uid, transform: truthy}
+      - {from: callerIpAddress, to: src_endpoint.ip, transform: ip, note: "absent or null: not set; not an IP: kept in unmapped"}
+    entities:
+      - {entity: user, observable: actor.user, type_id: 4, key: "lower(identity.claims[upn])"}
+      - {entity: ip, observable: src_endpoint.ip, type_id: 2, key: callerIpAddress, when: valid IP}
+      - {entity: cloud_resource, observable: "resources[0].uid", type_id: pending, key: lower(resourceId)}
+    unmapped: default        # e.g. identity.authorization, properties, other claims
+
+lookups:
+  azure_verb:                       # the last `/` segment of operationName, upper-cased
+    READ: [2, Read]
+    WRITE: [3, Update]               # ARM WRITE is create-or-update; the log does not say which
+    DELETE: [4, Delete]
+    otherwise: other                 # [99, Other]; activity_name = the segment (e.g. ACTION)
+  azure_result:                     # resultType (exact)
+    Succeeded: [1, Success]
+    Success: [1, Success]
+    Failed: [2, Failure]
+    Failure: [2, Failure]
+    otherwise: other                 # [99, <the value>] (e.g. Start, Accept)
+  azure_level:                      # level (exact)
+    Informational: [1, Informational]
+    Warning: [3, Medium]
+    Error: [4, High]
+    Critical: [5, Critical]
+    otherwise: other                 # [99, Other], kept in unmapped; absent or null: [1, Informational]
+
+transforms:
+  operation_verb: The text after the last `/` of operationName, upper-cased.
+  provider_namespace: The text before the first `/` of operationName (e.g. MICROSOFT.KEYVAULT).
+  arm_subscription: >-
+    The segment after `/subscriptions/` (any letter case) in resourceId, lower-cased (a GUID);
+    not set if there is none.
+  arm_resource_type: >-
+    The provider namespace and resource types of resourceId, `/`-joined, lower-cased, e.g.
+    microsoft.keyvault/vaults/secrets; not set when resourceId names no provider.

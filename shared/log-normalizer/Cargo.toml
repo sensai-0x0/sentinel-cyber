@@ -1,0 +1,39 @@
+[package]
+name = "sentinel-log"
+description = "Shared log normaliser: one sanitised, OpenTelemetry-shaped JSON log line for Rust (tracing) and Python (logging)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "sentinel_log"
+# rlib for Rust services; cdylib for the Python extension module built by maturin (feature `python`).
+crate-type = ["rlib", "cdylib"]
+
+[features]
+default = []
+# The PyO3 binding (`sentinel_log._native`). Off for cargo builds; maturin turns it on.
+python = ["dep:pyo3"]
+
+[dependencies]
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+# Python binding, stable ABI from 3.13 so one wheel serves every later CPython.
+pyo3 = { version = "0.30.1", optional = true, features = ["abi3-py313"] }
+
+[dev-dependencies]
+jsonschema.workspace = true
+# Property tests for the hand-written credential scanner (rules/rust.md).
+proptest.workspace = true
+# Test oracle only: the Unicode Default_Ignorable_Code_Point table, independent of the normaliser's
+# own list (review M-1). Already in the lock through jsonschema; no regex engine is compiled in.
+regex-syntax = { version = "0.8.12", default-features = false, features = ["std", "unicode-bool"] }
+
+[lints]
+workspace = true

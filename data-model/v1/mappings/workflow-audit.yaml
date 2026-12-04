@@ -1,0 +1,78 @@
+# Internal business-application audit log (Sentinel's own synthetic format) -> OCSF 1.10.0.
+# Format: data-model/v1/README.md ("Mapping format"). Event content is hostile data.
+#
+# Rust: no normaliser exists for this source yet; every kind is `rust: new`.
+format: sentinel-mapping/v1
+source: workflow-audit
+input_schema: ../sources/workflow-audit.schema.json
+ocsf_version: 1.10.0
+
+product: {name: {from: application}, vendor_name: Internal application}
+profiles: [datetime]
+time: {from: timestamp, transform: rfc3339_utc}
+event_code: {from: action, transform: copy}
+
+discriminator:
+  from: application
+  transform: copy                # exact, case-sensitive
+  before_dispatch:
+    - data must be a JSON object
+    - application (string)
+  kinds: {enterprise-workflow: enterprise_workflow}
+  otherwise: Unsupported
+
+kinds:
+  enterprise_workflow:
+    rust: new
+    class: {uid: 6003, name: API Activity, category_uid: 6, category_name: Application Activity}
+    activity:
+      from: action
+      to: activity_id
+      transform: [verb, lookup:workflow_verb]
+      note: "an unlisted verb is Other (99) with activity_name = the verb"
+    type_uid: class_uid * 100 + activity_id
+    status:
+      from: outcome
+      to: status_id
+      transform: lookup:workflow_outcome
+    fields:
+      - {from: action, to: api.operation, transform: copy, required: true}
+      - {from: application, to: api.service.name, transform: copy, required: true}
+      - {from: object_type, to: "resources[0].type", transform: copy, required: true}
+      - {from: object_id, to: "resources[0].uid", transform: copy, required: true}
+      - {from: actor, to: actor.user.name, transform: copy, required: true}
+      - {from: actor_department, to: actor.user.org.ou_name, transform: truthy}
+      - {from: client_ip, to: src_endpoint.ip, transform: ip, required: true}
+      - {from: outcome, to: status, transform: lookup:workflow_outcome}
+    entities:
+      - {entity: user, observable: actor.user, type_id: 4, key: lower(actor)}
+      - {entity: ip, observable: src_endpoint.ip, type_id: 2, key: client_ip, when: valid IP}
+    unmapped: default        # e.g. audit_id
+
+lookups:
+  workflow_verb:                    # the verb, lower-cased
+    create: [1, Create]
+    created: [1, Create]
+    submit: [1, Create]
+    read: [2, Read]
+    view: [2, Read]
+    viewed: [2, Read]
+    export: [2, Read]
+    update: [3, Update]
+    updated: [3, Update]
+    approve: [3, Update]
+    reject: [3, Update]
+    delete: [4, Delete]
+    deleted: [4, Delete]
+    list: [5, List]
+    search: [5, List]
+    otherwise: other                # [99, Other]; activity_name = the verb
+  workflow_outcome:                 # outcome, lower-cased
+    success: [1, Success]
+    failure: [2, Failure]
+    failed: [2, Failure]
+    denied: [2, Failure]
+    otherwise: other                # [99, <the value>]; absent or null: not set
+
+transforms:
+  verb: The text after the last `.` of action, lower-cased (all of action when it has no `.`).

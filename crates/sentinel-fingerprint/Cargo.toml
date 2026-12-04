@@ -1,0 +1,19 @@
+[package]
+name = "sentinel-fingerprint"
+description = "Stage S0 fingerprinting (plan 0007 §4.4). Today: the known-threat catalogue and its detection stubs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+sentinel-core.workspace = true
+
+[dev-dependencies]
+# Tests feed realistic source records through the real normaliser before the stubs see them.
+sentinel-normalise.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,26 @@
+{
+  "data": {
+    "ClientIP": "192.0.2.76",
+    "CreationTime": "2026-12-01T09:01:00.000",
+    "Id": "0109242a-a7a8-525f-b575-ae18d5c1b65f",
+    "ObjectId": "https://corp-my.sharepoint.saas.example/personal/user_0001/Documents/notes.docx",
+    "Operation": "FileUploaded",
+    "OrganizationId": "corp",
+    "RecordType": 6,
+    "ResultStatus": "Succeeded",
+    "UserId": "user_0001@corp.example",
+    "UserKey": "a9286f95-9477-5687-b0a7-182e5929d089",
+    "UserType": 0,
+    "Workload": "OneDrive"
+  },
+  "datacontenttype": "application/json",
+  "id": "log--08f7fa06-6e1e-591d-a8ff-e7baf16f6551",
+  "sentinelorigin": "synthetic",
+  "sentinelsourcetype": "m365-audit",
+  "source": "/sentinel/simulator/data-model-v1-vectors/m365-audit",
+  "specversion": "1.0",
+  "subject": "logs-m365-audit-2026.12.01/data-model-v1-vectors-000000000002",
+  "time": "2026-12-01T09:01:00.000Z",
+  "traceparent": "00-4e5abe39ac585c12b1bb284dcc6c73ae-ad70375dbc04510f-01",
+  "type": "com.github.sensai-0x0.sentinel.raw.m365-audit.v2"
+}

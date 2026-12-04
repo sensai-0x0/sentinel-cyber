@@ -5,6 +5,7 @@ paths:
   - "packages/*/pyproject.toml"
   - "threat-intel/connector/pyproject.toml"
   - "analysis/agents/pyproject.toml"
+  - "shared/*/pyproject.toml"
 ---
 
 # Python rules (uv workspace: sentinel-udm, sentinel-cti connector, sentinel-analysis agents)
@@ -29,6 +30,8 @@ paths:
 - Settings come from `pydantic-settings` with `SecretStr` for tokens. Call
   `.get_secret_value()` only at the point of use.
 - `pathlib`, f-strings, `StrEnum`, `match` where it clarifies. No mutable default args.
+- Detection loops are `DetectionLoop(StrEnum)` with `INNER = "inner"`, `MIDDLE`, `OUTER`, equal to
+  the Rust `as_str()` values (ADR 0010). Never `INNER_LOOP` or `InnerLoop`; a field is `detection_loop`.
 - Logging via `logging` with `extra={...}` structured fields. Never `print`. Never log
   tokens or full event bodies.
 

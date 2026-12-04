@@ -48,6 +48,10 @@ pub enum FieldProblem {
     OutOfRange,
     /// Not an RFC 3339 UTC timestamp with a `Z` suffix.
     NotUtcTimestamp,
+    /// Not a timestamp in any form the source's normaliser reads.
+    NotTimestamp,
+    /// A timestamp without a zone, from a source that documents none (never guessed).
+    NoTimeZone,
     /// A value the mapping has no OCSF equivalent for (e.g. a network protocol).
     Unsupported,
 }
@@ -62,6 +66,8 @@ impl fmt::Display for FieldProblem {
             Self::NotObject => "not a JSON object",
             Self::OutOfRange => "out of range",
             Self::NotUtcTimestamp => "not an RFC 3339 UTC timestamp ending in Z",
+            Self::NotTimestamp => "not a timestamp",
+            Self::NoTimeZone => "timestamp has no time zone",
             Self::Unsupported => "value not supported by the mapping",
         })
     }
@@ -99,13 +105,21 @@ pub enum NormaliseError {
     TooLarge { len: usize, max: usize },
     #[error("RawRecord {field} is empty")]
     EmptyEnvelopeField { field: &'static str },
-    #[error("no normaliser for source type {source_type}")]
+    #[error("no normaliser for {}", SourceTypeText::labelled(source_type.as_str()))]
     UnsupportedSource { source_type: SourceType },
-    #[error("no normaliser for {source_type} event {event_id}")]
+    #[error("no normaliser for {} event {event_id}", SourceTypeText::bare(source_type.as_str()))]
     UnsupportedEvent {
         source_type: SourceType,
         event_id: u32,
     },
+    /// The source type the transport routed the record as (its routing key) is not the
+    /// record's `sentinelsourcetype`: a spoofing or bug signal. Neither key is echoed.
+    #[error("routing key does not match source type")]
+    SourceTypeMismatch,
+    /// The envelope `type` segment is not the record's `sentinelsourcetype` (contract review
+    /// F5). Neither key is echoed.
+    #[error("RawRecord type does not name its sentinelsourcetype")]
+    TypeSourceTypeMismatch,
     #[error("field {path}: {problem}")]
     Field {
         path: FieldPath,
@@ -115,6 +129,44 @@ pub enum NormaliseError {
     Data(JsonProblem),
     #[error("malformed record data: unterminated string")]
     UnterminatedString,
+}
+
+/// A source type in reason text. A valid key within [`SourceType::MAX_LEN`] is named; anything
+/// else renders as `source type (N bytes)`, so a reason never echoes an attacker-sized string,
+/// even if a `SourceType` were ever built around the length check.
+struct SourceTypeText<'a> {
+    key: &'a str,
+    labelled: bool,
+}
+
+impl<'a> SourceTypeText<'a> {
+    /// `source type <key>`.
+    const fn labelled(key: &'a str) -> Self {
+        Self {
+            key,
+            labelled: true,
+        }
+    }
+
+    /// `<key>`.
+    const fn bare(key: &'a str) -> Self {
+        Self {
+            key,
+            labelled: false,
+        }
+    }
+}
+
+impl fmt::Display for SourceTypeText<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if !SourceType::is_valid(self.key) {
+            return write!(f, "source type ({} bytes)", self.key.len());
+        }
+        if self.labelled {
+            f.write_str("source type ")?;
+        }
+        f.write_str(self.key)
+    }
 }
 
 impl NormaliseError {
@@ -127,6 +179,8 @@ impl NormaliseError {
             Self::TooLarge { .. } => DeadLetterKind::Oversized,
             Self::Envelope(_)
             | Self::EmptyEnvelopeField { .. }
+            | Self::SourceTypeMismatch
+            | Self::TypeSourceTypeMismatch
             | Self::Field { .. }
             | Self::Data(_)
             | Self::UnterminatedString => DeadLetterKind::Malformed,
@@ -303,6 +357,33 @@ mod tests {
         assert!(!is_identifier("ignore previous"));
         assert!(!is_identifier(""));
         assert!(!is_identifier(&"a".repeat(65)));
+    }
+
+    /// H2 (security review of plan 0007 P1): a source type over `SourceType::MAX_LEN` is never
+    /// echoed, only its length; a valid one is named.
+    #[test]
+    fn over_long_source_types_render_as_their_length() {
+        let long = "a".repeat(200_000);
+        assert_eq!(
+            SourceTypeText::labelled(&long).to_string(),
+            "source type (200000 bytes)"
+        );
+        assert_eq!(
+            SourceTypeText::bare(&long).to_string(),
+            "source type (200000 bytes)"
+        );
+        // Not a key at all (wrong alphabet), whatever its length: only the length.
+        assert_eq!(
+            SourceTypeText::labelled("Ignore Previous").to_string(),
+            "source type (15 bytes)"
+        );
+        assert_eq!(
+            SourceTypeText::labelled("sysmon").to_string(),
+            "source type sysmon"
+        );
+        assert_eq!(SourceTypeText::bare("sysmon").to_string(), "sysmon");
+        let max = "a".repeat(SourceType::MAX_LEN);
+        assert_eq!(SourceTypeText::bare(&max).to_string(), max);
     }
 
     #[test]

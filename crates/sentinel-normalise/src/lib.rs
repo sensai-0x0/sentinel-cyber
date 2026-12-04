@@ -25,6 +25,7 @@
 mod error;
 mod raw;
 mod sysmon;
+mod time;
 mod windows_security;
 mod winlog;
 
@@ -38,6 +39,7 @@ pub use error::{
 };
 pub use raw::{CowStr, IpField, RawObject, RawRecordRef, compact_json};
 pub use sysmon::{NetworkConnect, ProcessAccess, ProcessCreate, Sysmon1, Sysmon3, Sysmon10};
+pub use time::{NaiveZone, source_time};
 pub use windows_security::{
     Logon, Security4624, Security5140, Security7045, ServiceInstalled, ShareAccess,
 };
@@ -168,6 +170,23 @@ impl Registry {
     pub fn normalise_slice(&self, body: &[u8]) -> Result<OcsfEvent, NormaliseError> {
         self.check_size(body.len())?;
         let record = RawRecordRef::parse_slice(body)?;
+        self.normalise(&record)
+    }
+
+    /// Normalise an AMQP body that the transport routed as source type `routed_as`
+    /// (`raw.<source type>`). After the envelope parse and before any normaliser runs, a record
+    /// whose `sentinelsourcetype` differs is [`NormaliseError::SourceTypeMismatch`]. `None`: the
+    /// source built the envelope itself, so there is no routing to check.
+    pub fn normalise_slice_routed(
+        &self,
+        body: &[u8],
+        routed_as: Option<&str>,
+    ) -> Result<OcsfEvent, NormaliseError> {
+        self.check_size(body.len())?;
+        let record = RawRecordRef::parse_slice(body)?;
+        if routed_as.is_some_and(|routed| routed != record.sentinelsourcetype.as_str()) {
+            return Err(NormaliseError::SourceTypeMismatch);
+        }
         self.normalise(&record)
     }
 

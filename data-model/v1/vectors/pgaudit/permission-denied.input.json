@@ -1,0 +1,27 @@
+{
+  "data": {
+    "application_name": "finance-portal",
+    "backend_type": "client backend",
+    "dbname": "finance_data",
+    "error_severity": "ERROR",
+    "message": "permission denied for table restricted_financial_records",
+    "pid": 17776,
+    "remote_host": "192.0.2.76",
+    "server": "finance-db.corp.example",
+    "session_id": "6c25dbda-78b9",
+    "state_code": "42501",
+    "statement": "SELECT * FROM public.restricted_financial_records WHERE transaction_id = $1",
+    "timestamp": "2026-12-01 09:01:00.000 UTC",
+    "user": "user_0001@corp.example"
+  },
+  "datacontenttype": "application/json",
+  "id": "log--b4d6d66f-2346-5c06-b6b4-ddeedc411022",
+  "sentinelorigin": "synthetic",
+  "sentinelsourcetype": "pgaudit",
+  "source": "/sentinel/simulator/data-model-v1-vectors/pgaudit",
+  "specversion": "1.0",
+  "subject": "logs-pgaudit-2026.12.01/data-model-v1-vectors-000000000002",
+  "time": "2026-12-01T09:01:00.000Z",
+  "traceparent": "00-c8c99e7b6d8751eeadfc532cc3ff85e3-9dcc56b95cc95982-01",
+  "type": "com.github.sensai-0x0.sentinel.raw.pgaudit.v2"
+}

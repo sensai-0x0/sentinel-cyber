@@ -1,0 +1,89 @@
+{
+  "class_uid": 6005,
+  "class_name": "Datastore Activity",
+  "category_uid": 6,
+  "category_name": "Application Activity",
+  "activity_id": 4,
+  "activity_name": "Query",
+  "type_uid": 600504,
+  "type_name": "Datastore Activity: Query",
+  "time": 1795165364120,
+  "time_dt": "2026-11-20T09:02:44.120Z",
+  "severity_id": 1,
+  "severity": "Informational",
+  "metadata": {
+    "version": "1.10.0",
+    "product": {
+      "name": "pgAudit",
+      "vendor_name": "PostgreSQL"
+    },
+    "uid": "evt--654d35c1-b9bd-59ec-89ee-87fd6c223e1d",
+    "original_event_uid": "log--8bfc4633-625d-5ea3-993b-4abcea4f583c",
+    "log_name": "logs-pgaudit-2026.11.20",
+    "log_provider": "pgaudit",
+    "labels": [
+      "origin:synthetic"
+    ],
+    "profiles": [
+      "datetime"
+    ]
+  },
+  "observables": [
+    {
+      "name": "actor.user",
+      "type_id": 4,
+      "type": "User Name",
+      "value": "jdoe@corp.example"
+    },
+    {
+      "name": "src_endpoint.ip",
+      "type_id": 2,
+      "type": "IP Address",
+      "value": "192.0.2.42"
+    },
+    {
+      "name": "dst_endpoint.hostname",
+      "type_id": 1,
+      "type": "Hostname",
+      "value": "db01.corp.example"
+    }
+  ],
+  "actor": {
+    "user": {
+      "name": "jdoe@corp.example"
+    },
+    "session": {
+      "uid": "pg-5e1f0c2a-1"
+    },
+    "app_name": "psql"
+  },
+  "type_id": 1,
+  "type": "Database",
+  "database": {
+    "name": "payroll",
+    "type_id": 1,
+    "type": "Relational"
+  },
+  "table": {
+    "name": "salaries"
+  },
+  "query_info": {
+    "query_string": "SELECT * FROM public.salaries WHERE employee_id = $1"
+  },
+  "src_endpoint": {
+    "ip": "192.0.2.42"
+  },
+  "dst_endpoint": {
+    "hostname": "db01.corp.example"
+  },
+  "status_id": 2,
+  "status": "Failure",
+  "status_code": "42501",
+  "status_detail": "permission denied for table salaries",
+  "raw_data": "{\"timestamp\":\"2026-11-20 09:02:44.120 UTC\",\"user\":\"jdoe@corp.example\",\"dbname\":\"payroll\",\"pid\":22817,\"remote_host\":\"192.0.2.42\",\"session_id\":\"pg-5e1f0c2a-1\",\"application_name\":\"psql\",\"backend_type\":\"client backend\",\"server\":\"db01.corp.example\",\"error_severity\":\"ERROR\",\"state_code\":\"42501\",\"message\":\"permission denied for table salaries\",\"statement\":\"SELECT * FROM public.salaries WHERE employee_id = $1\"}",
+  "unmapped": {
+    "pid": 22817,
+    "backend_type": "client backend",
+    "error_severity": "ERROR"
+  }
+}

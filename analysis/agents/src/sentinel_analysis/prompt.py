@@ -40,7 +40,11 @@ def end_marker(nonce: str) -> str:
 
 def serialise(obj: object) -> str:
     """Canonical, marker-proof JSON for ``obj`` (pydantic models are dumped first)."""
-    value = obj.model_dump(mode="json", exclude_unset=True) if isinstance(obj, BaseModel) else obj
+    value = (
+        obj.model_dump(mode="json", exclude_unset=True, by_alias=True)
+        if isinstance(obj, BaseModel)
+        else obj
+    )
     text = json.dumps(value, ensure_ascii=True, allow_nan=False)
     return text.replace("<", "\\u003c").replace(">", "\\u003e")
 

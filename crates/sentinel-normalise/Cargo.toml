@@ -9,6 +9,8 @@ repository.workspace = true
 
 [dependencies]
 sentinel-core.workspace = true
+# Already in the tree through sentinel-core: converts source timestamps to UTC (src/time.rs).
+chrono.workspace = true
 serde.workspace = true
 # raw_value: borrow `data` and source fields as `&RawValue`, so raw_data keeps source key
 # order and unmapped values are copied without a second full parse.

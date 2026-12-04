@@ -18,7 +18,7 @@ Everything above is shared with other agent tools. Below is specific to Claude C
     exact index and the pre-push hook checks every commit being pushed.
   - `format.sh` formats `.rs` and `.py` files on write.
   - `validate-data.sh` validates canonical-model data on write. If it reports an error, fix the data before moving on.
-- **Permissions**: `.env`, secrets and `**/restricted_ground_truth/**` are denied. Do not work around them.
+- **Permissions**: `.env`, secrets and `**/restricted_ground_truth/**` (and the legacy spelling `**/ground_truth_restricted/**`) are denied. Do not work around them.
 
 ## Subagents (`.claude/agents/`)
 The agent that writes a change never grades it. Reviewers are read-only.
@@ -47,6 +47,7 @@ The agent that writes a change never grades it. Reviewers are read-only.
 | `/eval-detections` | Score predictions against ground truth and the develop baseline; gates |
 | `/eval-agents` | Evaluate the LLM analysts and guardrails (plan 0003 §3b); gates |
 | `/contract-change` | Change the canonical model or bus topology safely |
+| `/dataset-congruency` | New datasets only: redact labels, check the CloudEvents + OCSF base and source contracts, write the inconsistency report |
 | `/attack-lookup` | Offline ATT&CK lookup (pinned v20.1) |
 | `/atlas-lookup` | Offline MITRE ATLAS lookup (pinned 2026.11) |
 | `/stix-dry-run` | Show the STIX bundle an incident would produce |

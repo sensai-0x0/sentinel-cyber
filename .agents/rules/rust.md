@@ -2,6 +2,8 @@
 paths:
   - "crates/**/*.rs"
   - "crates/**/Cargo.toml"
+  - "shared/**/*.rs"
+  - "shared/**/Cargo.toml"
   - "Cargo.toml"
 ---
 
@@ -31,6 +33,8 @@ explain every decision it makes.
 - Parse, don't validate: newtypes for IDs (`AlertId`, `TechniqueId`) with `TryFrom<&str>`
   so an invalid ATT&CK ID cannot be constructed.
 - Enums over strings and bools. `#[non_exhaustive]` on public enums that will grow.
+- Detection loops are `DetectionLoop::{Inner, Middle, Outer}` with `as_str()` → `"inner"` etc.
+  (ADR 0010). Never `Loop`, `InnerLoop` or `inner_loop`; a field is `detection_loop`.
 - Wire types derive `Serialize, Deserialize` with `#[serde(deny_unknown_fields)]`; see
   `wire-contract.md` before touching them.
 - Implement `Debug` by hand for anything holding a credential — print `<redacted>`.

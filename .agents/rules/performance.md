@@ -1,10 +1,11 @@
 ---
 paths:
   - "crates/sentinel-ingest/**"
+  - "crates/sentinel-pipeline/**"
   - "crates/sentinel-normalise/**"
   - "crates/sentinel-fingerprint/**"
-  - "crates/sentinel-triage/**"
-  - "crates/sentinel-score/**"
+  - "crates/sentinel-correlate/**"
+  - "crates/sentineld/**"
   - "crates/sentinel-bus/**"
   - "crates/**/benches/**"
 ---

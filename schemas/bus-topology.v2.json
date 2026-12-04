@@ -1,5 +1,5 @@
 {
-  "$comment": "RabbitMQ topology v2 (ADR 0005, ADR 0006): three stage exchanges, each with its own dead-letter exchange. Messages are CloudEvents 1.0 in structured mode (AMQP binding). Mirrored by crates/sentinel-bus and packages/sentinel-udm (bus module); both test suites assert their constants equal these values. Quorum-queue arguments cannot change in place: a change here needs a migration plan.",
+  "$comment": "RabbitMQ topology v2 (ADR 0005, ADR 0006): three stage exchanges, each with its own dead-letter exchange. Messages are CloudEvents 1.0 in structured mode (AMQP binding). Mirrored by crates/sentinel-bus and packages/sentinel-udm (bus module); both test suites assert their constants equal these values. Quorum-queue arguments cannot change in place: a change here needs a migration plan. Changelog: 2026-12-04, additive, topology_version stays 2 (plan 0007 P6a, ADR 0009 §6). Added: the pipeline user may publish to sentinel.raw.dlx; dead_letter_headers; each stage's dead_letter.type (fanout, as sentinel-bus already declared it). No exchange, queue, binding or queue argument changed, so no quorum-queue migration is needed. Widened: sentinel.raw.dead, which held only messages the broker dead-lettered (with x-death), will also hold dead letters the pipeline publishes itself (without x-death). Evidence that no reader breaks: sentinel.raw.dead has no reader in this repository (no code names it outside sentinel-bus's declaration and the two mirrors' tests) and none outside it, and no service produces to or consumes from the bus yet. Rollout, consumer first: readers of the dead queues accept both shapes; then the broker grants the pipeline publish on sentinel.raw.dlx; then the pipeline publishes.",
   "topology_version": "2",
   "vhost": "sentinel",
   "content_type": "application/cloudevents+json; charset=utf-8",
@@ -13,6 +13,17 @@
     "delivery_limit": 5,
     "ack": "manual, after the output is confirmed (publisher confirms)"
   },
+  "dead_letter_headers": {
+    "$comment": "ADR 0009 §6. A record the pipeline cannot process is published by the pipeline to this exchange with the original body and these headers, as AMQP strings; the original is acked once that publish is confirmed. Trust: when the broker dead-letters a message itself (delivery limit, reject, expiry) it keeps every original header and property, including any x-sentinel-* header a producer set, and only adds x-death and x-first-death-*/x-last-death-*. So these headers are authoritative only when the message has no x-death header and its AMQP user_id property is pipeline (RabbitMQ validates user_id against the connection's user); on any other message they are untrusted. The rule holds only while no user on the vhost carries the impersonator tag (RabbitMQ skips the user_id check for it) and the pipeline's broker user is named exactly pipeline; a different name fails safe, because nothing is then trusted, but voids the rule (plan 0007 Status, carried items). Content: the values name kinds, header names, sizes, field paths and validated keys (such as a source-type key), and numbers such as an event id; they never echo a body, a header value or a panic payload. kind and stage are fixed words. The reason is <kind>: <text>, where <text> is the Display of sentinel-pipeline's DeadLetterReason (for unpublishable, <text> is the original kind), cut to at most max_bytes bytes of UTF-8 on a character boundary.",
+    "exchange": "sentinel.raw.dlx",
+    "authoritative_when": { "user_id": "pipeline", "header_absent": "x-death" },
+    "kind": {
+      "header": "x-sentinel-dead-letter-kind",
+      "values": ["unsupported", "unsupported_version", "malformed", "oversized", "poison", "internal_error", "unpublishable"]
+    },
+    "reason": { "header": "x-sentinel-dead-letter-reason", "format": "<kind>: <text>", "max_bytes": 256 },
+    "stage": { "header": "x-sentinel-dead-letter-stage", "values": ["classify", "normalise", "worker"] }
+  },
   "stages": [
     {
       "name": "raw",
@@ -23,7 +34,7 @@
       "queues": [
         { "name": "sentinel.raw.normalise", "bindings": ["raw.#"], "consumer": "pipeline" }
       ],
-      "dead_letter": { "exchange": "sentinel.raw.dlx", "queue": "sentinel.raw.dead" }
+      "dead_letter": { "exchange": "sentinel.raw.dlx", "type": "fanout", "queue": "sentinel.raw.dead" }
     },
     {
       "name": "incidents",
@@ -35,7 +46,7 @@
       "queues": [
         { "name": "sentinel.incidents.analysis", "bindings": ["incident.*"], "consumer": "analysis" }
       ],
-      "dead_letter": { "exchange": "sentinel.incidents.dlx", "queue": "sentinel.incidents.dead" }
+      "dead_letter": { "exchange": "sentinel.incidents.dlx", "type": "fanout", "queue": "sentinel.incidents.dead" }
     },
     {
       "name": "analysed",
@@ -47,12 +58,12 @@
       "queues": [
         { "name": "sentinel.analysed.opencti", "bindings": ["incident.high", "incident.critical"], "consumer": "connector" }
       ],
-      "dead_letter": { "exchange": "sentinel.analysed.dlx", "queue": "sentinel.analysed.dead" }
+      "dead_letter": { "exchange": "sentinel.analysed.dlx", "type": "fanout", "queue": "sentinel.analysed.dead" }
     }
   ],
   "users": {
     "simulator": { "publish": ["sentinel.raw"], "consume": [] },
-    "pipeline": { "publish": ["sentinel.incidents"], "consume": ["sentinel.raw.normalise"] },
+    "pipeline": { "publish": ["sentinel.incidents", "sentinel.raw.dlx"], "consume": ["sentinel.raw.normalise"] },
     "analysis": { "publish": ["sentinel.analysed"], "consume": ["sentinel.incidents.analysis"] },
     "connector": { "publish": [], "consume": ["sentinel.analysed.opencti"] }
   }

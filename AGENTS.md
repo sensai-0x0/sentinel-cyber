@@ -48,6 +48,8 @@ use agents where deeper reasoning is needed, and verify their output in code.
 | `analysis/` | Python + config | Agent network: deterministic floor + LLM analysts, and their eval harness | `analysis/AGENTS.md` |
 | `threat-intel/` | Python + config | OpenCTI connector (admission, STIX) and intel feedback | `threat-intel/AGENTS.md` |
 | `packages/sentinel-udm/` | Python | Shared Python mirror of the canonical model | `packages/sentinel-udm/AGENTS.md` |
+| `shared/` | Rust + Python binding | Code both languages use: the log normaliser (`sentinel-log`) | `shared/AGENTS.md` |
+| `observability/` | Python | SQLite store of state, transactions and events | `observability/README.md` |
 | `schemas/` | JSON Schema | Canonical data model, bus topology, examples | `schemas/AGENTS.md` |
 | `docs/`, `plans/` | Markdown | Decisions (ADRs) and work in flight | |
 
@@ -68,6 +70,18 @@ uv run --package <member> pytest  # Python, per workspace member
 ```
 
 A change is done only when `scripts/verify.sh` passes.
+
+## Working log
+
+Work is observable, including ours. At the start of every work session:
+
+1. Add one entry to `docs/EVENTS.md` (newest first): what this hour moves, plus the mandatory dry
+   nerdy aside.
+2. Open or extend `docs/progress/YYYY-MM-DD.md`: intent, changes, evidence, next.
+3. Update `docs/objectives.md` when the destination or a milestone's state moves.
+
+Never rewrite an old entry; a correction is a new entry. The template is at the top of
+`docs/EVENTS.md`.
 
 ## Invariants
 1. **Never silently drop a Critical.** On internal failure, forward at rule severity and say why.
@@ -100,5 +114,6 @@ Read the ones matching the files you touch.
 
 ## Key decisions
 ADR 0006 canonical model · ADR 0007 AI threat model (MITRE ATLAS) · ADR 0008 hybrid detection
-cascade (Rust S0 → embedded ML S1 → LLM S2 → offline S3). Plans: 0003 evaluation programme,
-0004 cascade, 0005 OpenCTI configuration.
+cascade (Rust S0 → embedded ML S1 → LLM S2 → offline S3) · ADR 0010 detection loops (inner per
+event, middle over the recent past, outer over days; one spelling per language, gated). Plans: 0003
+evaluation programme, 0004 cascade, 0005 OpenCTI configuration.

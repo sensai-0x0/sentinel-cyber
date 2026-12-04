@@ -1,0 +1,27 @@
+{
+  "data": {
+    "@timestamp": "2026-12-01T09:03:00.000Z",
+    "winlog": {
+      "channel": "Security",
+      "computer_name": "au-sim-win-189.corp.example",
+      "event_data": {
+        "LogonType": 2,
+        "TargetDomainName": "CORP",
+        "TargetUserName": "user_0001"
+      },
+      "event_id": 4634,
+      "provider_name": "Microsoft-Windows-Security-Auditing",
+      "record_id": "217f1040-f4a3-5378-8008-1b9e48551107"
+    }
+  },
+  "datacontenttype": "application/json",
+  "id": "log--5ae726fe-f702-5803-aee4-d7bdf2f5b17a",
+  "sentinelorigin": "synthetic",
+  "sentinelsourcetype": "windows-security",
+  "source": "/sentinel/simulator/data-model-v1-vectors/windows-security",
+  "specversion": "1.0",
+  "subject": "logs-windows-security-2026.12.01/data-model-v1-vectors-000000000004",
+  "time": "2026-12-01T09:03:00.000Z",
+  "traceparent": "00-a702bb08d03c5b689f0dc7ab28bdffc3-7b92bc0998a6597b-01",
+  "type": "com.github.sensai-0x0.sentinel.raw.windows-security.v2"
+}

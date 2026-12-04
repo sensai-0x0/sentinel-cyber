@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "shared/log-normalizer"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,16 +11,34 @@ repository = "https://github.com/sensai-0x0/sentinel-cyber"
 
 [workspace.dependencies]
 sentinel-core = { path = "crates/sentinel-core" }
+sentinel-normalise = { path = "crates/sentinel-normalise" }
+# The pipeline runtime. sentinel-bus depends on it (its dead-letter values are a bus contract; P6b's
+# AmqpSink implements its Sink); it never depends on sentinel-bus.
+sentinel-pipeline = { path = "crates/sentinel-pipeline" }
+sentinel-log = { path = "shared/log-normalizer" }
 # Shared by several members; one version each (rules/rust.md).
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 thiserror = "2.0.21"
+# Time: sentinel-core's model types, and source-timestamp conversion to UTC in sentinel-normalise.
+chrono = { version = "0.4.45", default-features = false, features = ["serde", "std"] }
 # JSON Schema validation of canonical-model data against schemas/udm/v2 (sentinel-core and
 # sentinel-normalise tests, sentinel-eval).
 # No default features: no HTTP/file retrieval of remote $refs, the schema is self-contained.
 jsonschema = { version = "0.64.1", default-features = false }
 # Property tests (rules/rust.md): normaliser robustness against arbitrary source fields.
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+# Async runtime for the I/O crates (sentinel-ingest, sentinel-pipeline; later sentinel-bus and
+# sentineld): bounded mpsc channels, timers, watch-based shutdown. No default features; each
+# member enables only what it uses. Moved here from sentinel-ingest (plan 0007 §9).
+tokio = { version = "1.54.1", default-features = false }
+# Structured logging with IDs only, never event content (rules/rust.md). Moved here from
+# sentinel-ingest (plan 0007 §9).
+tracing = "0.1.44"
+# The subscriber framework for `tracing` (registry, per-target filters). Only the shared log
+# normaliser (shared/log-normalizer) installs it; library crates emit through `tracing` alone.
+# No `fmt` and no `env-filter`: the Sentinel layer writes the line, and no regex engine is pulled in.
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["std", "registry"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

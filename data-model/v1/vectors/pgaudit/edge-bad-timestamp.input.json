@@ -1,0 +1,26 @@
+{
+  "data": {
+    "application_name": "crm-api",
+    "backend_type": "client backend",
+    "dbname": "crm_prod",
+    "error_severity": "LOG",
+    "message": "AUDIT: SESSION,1,1,READ,SELECT,TABLE,public.customer_records,\"SELECT * FROM public.customer_records WHERE customer_id = $1\",customer_00042",
+    "pid": 55968,
+    "remote_host": "192.0.2.76",
+    "server": "crm-db.corp.example",
+    "session_id": "59e35c99-7a65",
+    "state_code": "00000",
+    "timestamp": "01/12/2026 09:00",
+    "user": "user_0001@corp.example"
+  },
+  "datacontenttype": "application/json",
+  "id": "log--7a5ae994-0f02-5d76-8949-8176158a8bd2",
+  "sentinelorigin": "synthetic",
+  "sentinelsourcetype": "pgaudit",
+  "source": "/sentinel/simulator/data-model-v1-vectors/pgaudit",
+  "specversion": "1.0",
+  "subject": "logs-pgaudit-2026.12.01/data-model-v1-vectors-000000000006",
+  "time": "2026-12-01T09:00:00.000Z",
+  "traceparent": "00-010ca61d56ff5fc18ccd5f2c574ad1cf-4b07f20a181f51b5-01",
+  "type": "com.github.sensai-0x0.sentinel.raw.pgaudit.v2"
+}

@@ -28,6 +28,9 @@ PREFETCH_COUNT: Final = 32
 
 Severity = Literal["medium", "high", "critical"]
 
+DEAD_LETTER_EXCHANGE_TYPE: Final = "fanout"
+"""Exchange type of every stage's dead-letter exchange."""
+
 
 @dataclass(frozen=True, slots=True)
 class Queue:
@@ -46,6 +49,7 @@ class Stage:
     publisher: str
     queues: tuple[Queue, ...]
     dlx: str
+    dlx_type: str
     dead_letter_queue: str
 
     def routing_key_for(self, severity: Severity) -> str:
@@ -67,6 +71,7 @@ RAW: Final = Stage(
     publisher="simulator",
     queues=(Queue("sentinel.raw.normalise", ("raw.#",), "pipeline"),),
     dlx="sentinel.raw.dlx",
+    dlx_type=DEAD_LETTER_EXCHANGE_TYPE,
     dead_letter_queue="sentinel.raw.dead",
 )
 
@@ -79,6 +84,7 @@ INCIDENTS: Final = Stage(
     publisher="pipeline",
     queues=(Queue("sentinel.incidents.analysis", ("incident.*",), "analysis"),),
     dlx="sentinel.incidents.dlx",
+    dlx_type=DEAD_LETTER_EXCHANGE_TYPE,
     dead_letter_queue="sentinel.incidents.dead",
 )
 
@@ -93,6 +99,7 @@ ANALYSED: Final = Stage(
         Queue("sentinel.analysed.opencti", ("incident.high", "incident.critical"), "connector"),
     ),
     dlx="sentinel.analysed.dlx",
+    dlx_type=DEAD_LETTER_EXCHANGE_TYPE,
     dead_letter_queue="sentinel.analysed.dead",
 )
 
@@ -101,10 +108,60 @@ STAGES: Final = (RAW, INCIDENTS, ANALYSED)
 # What the OpenCTI connector consumes.
 CONNECTOR_QUEUE: Final = ANALYSED.queues[0].name
 
+# Dead letters the pipeline publishes itself (ADR 0009 §6): to the raw stage's dead-letter exchange,
+# with the original body and these headers. The values name kinds, header names, sizes, field paths
+# and validated keys (such as a source-type key), and numbers such as an event id; they never echo a
+# body, a header value or a panic payload.
+#
+# Trust: when the broker dead-letters a message itself (delivery limit, reject, expiry) it keeps
+# every original header and property, including any ``x-sentinel-*`` header a producer set, and
+# only adds ``x-death`` and ``x-first-death-*``/``x-last-death-*``. Read the dead-letter headers
+# only when ``dead_letter_headers_authoritative`` holds.
+PIPELINE_DEAD_LETTER_EXCHANGE: Final = RAW.dlx
+HEADER_DEAD_LETTER_KIND: Final = "x-sentinel-dead-letter-kind"
+HEADER_DEAD_LETTER_REASON: Final = "x-sentinel-dead-letter-reason"
+HEADER_DEAD_LETTER_STAGE: Final = "x-sentinel-dead-letter-stage"
+"""Named ``x-sentinel-stage`` until the P6a review, before any producer existed."""
+HEADER_X_DEATH: Final = "x-death"
+"""The header the broker adds when it dead-letters a message itself."""
+DEAD_LETTER_AUTHORITATIVE_USER_ID: Final = "pipeline"
+"""The AMQP ``user_id`` a dead letter needs for its headers to count (the broker validates it)."""
+DEAD_LETTER_REASON_FORMAT: Final = "<kind>: <text>"
+"""``<kind>`` is the kind header's value; ``<text>`` the reason (for ``unpublishable``, the
+original kind)."""
+DEAD_LETTER_KINDS: Final = (
+    "unsupported",
+    "unsupported_version",
+    "malformed",
+    "oversized",
+    "poison",
+    "internal_error",
+    "unpublishable",
+)
+"""Every value of ``HEADER_DEAD_LETTER_KIND``."""
+DEAD_LETTER_STAGES: Final = ("classify", "normalise", "worker")
+"""Every value of ``HEADER_DEAD_LETTER_STAGE``: stages inside the pipeline, not bus stages."""
+DEAD_LETTER_REASON_MAX_BYTES: Final = 256
+"""The longest ``HEADER_DEAD_LETTER_REASON`` value, in bytes of UTF-8."""
+
+
+def dead_letter_headers_authoritative(user_id: str | None, *, has_x_death: bool) -> bool:
+    """Whether a dead letter's ``x-sentinel-dead-letter-*`` headers can be trusted.
+
+    Only when its AMQP ``user_id`` is exactly ``DEAD_LETTER_AUTHORITATIVE_USER_ID`` (the pipeline
+    published it) and it has no ``x-death`` (the broker did not dead-letter it). Otherwise any such
+    header came from some other producer and is untrusted.
+    """
+    return not has_x_death and user_id == DEAD_LETTER_AUTHORITATIVE_USER_ID
+
+
 # Broker permissions per service user (vhost ``sentinel``).
 USERS: Final[dict[str, dict[str, tuple[str, ...]]]] = {
     "simulator": {"publish": ("sentinel.raw",), "consume": ()},
-    "pipeline": {"publish": ("sentinel.incidents",), "consume": ("sentinel.raw.normalise",)},
+    "pipeline": {
+        "publish": ("sentinel.incidents", PIPELINE_DEAD_LETTER_EXCHANGE),
+        "consume": ("sentinel.raw.normalise",),
+    },
     "analysis": {"publish": ("sentinel.analysed",), "consume": ("sentinel.incidents.analysis",)},
     "connector": {"publish": (), "consume": ("sentinel.analysed.opencti",)},
 }

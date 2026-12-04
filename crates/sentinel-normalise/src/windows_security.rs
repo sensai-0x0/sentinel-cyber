@@ -191,6 +191,9 @@ impl Normaliser for Security4624 {
             auth_protocol_id: Some(auth_protocol_id),
             auth_protocol: Some(auth_protocol.to_owned()),
             is_remote: Some(matches!(raw.logon_type, Some(3 | 8 | 10 | 12))),
+            is_mfa: None,
+            service: None,
+            session: None,
         }
         .into())
     }
@@ -267,6 +270,8 @@ impl Normaliser for Security5140 {
         base.actor = Some(Actor {
             user: Some(user(domain, name, raw.subject_user_sid.as_deref())),
             process: None,
+            app_name: None,
+            session: None,
             extra: Extra::new(),
         });
         base.observables.extend(observable(
