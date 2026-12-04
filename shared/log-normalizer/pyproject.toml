@@ -7,7 +7,9 @@ dependencies = []
 
 [build-system]
 # maturin builds the Rust crate in this directory (feature `python`) into sentinel_log._native.
-requires = ["maturin>=1.9,<2.0"]
+# Pinned exactly: build requirements are not in uv.lock, so a range would let any future release
+# run as the build backend on every sync. Bump deliberately (supply chain, rules/security.md).
+requires = ["maturin==1.16.0"]
 build-backend = "maturin"
 
 [tool.maturin]
