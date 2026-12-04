@@ -33,6 +33,17 @@ Template:
 
 ---
 
+### 0015 · 2026-12-04 09:43Z · The product learns to refuse itself, like the code does
+`claude/inspiring-mccarthy-yy5xwp` @ `1ddfd47` → [hourly record](progress/2026-12-04.md#s-0015-the-product-learns-to-refuse-itself-like-the-code-does)
+
+> The code has scored itself against labels it is not allowed to see since day one. The pitch had
+> no such rule. Asymmetric distrust is still a hope with extra steps.
+
+**Intent.** Open a product track (`docs/product/`): a competency standard with evidence levels,
+a readiness framework for ideas and prototypes, and a register seeded from the README goals.
+
+---
+
 ### 0014 · 2026-12-04 07:10Z · Reviews close, five branches land
 `develop` @ `a6630e2` → [hourly record](progress/2026-12-04.md#s-0014-reviews-close-five-branches-land)
 
