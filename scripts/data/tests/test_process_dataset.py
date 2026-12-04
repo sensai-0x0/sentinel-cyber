@@ -407,3 +407,47 @@ def test_bare_words_are_labels_unless_the_source_contract_declares_them(
     assert clean[0]["data"][word] is True  # the contract says it is telemetry: kept in `data`
     assert "sentinel" + word.lower() not in clean[0]  # namespaced: always a label
     assert word not in clean[1]  # outside source data it is a label
+
+
+# --- H2: OCSF metadata.labels entries ----------------------------------------------------------
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "scenario_id=t02",
+        "expected_severity:critical",
+        "ground_truth_ref:y",
+        "verdict_label=malicious",
+        "Scenario-Name = x",
+        "isMalicious:true",
+        "gt:1",
+        "malicious",
+    ],
+)
+def test_metadata_label_entries_with_a_word_suffix_are_removed(tmp_path: Path, entry: str) -> None:
+    event = copy.deepcopy(EVENT)
+    event["metadata"]["labels"] = ["origin:synthetic", entry]
+    code, report, clean = _run(tmp_path, [event])
+    assert code == 0
+    assert clean[0]["metadata"]["labels"] == ["origin:synthetic"]
+    assert "label-entry" in report
+
+
+def test_metadata_label_dict_entries_are_removed(tmp_path: Path) -> None:
+    event = copy.deepcopy(EVENT)
+    event["metadata"]["labels"] = [
+        "origin:synthetic",
+        {"key": "scenario", "value": "t02"},
+        {"Name": "expected_outcome", "Value": "detected"},
+    ]
+    code, _, clean = _run(tmp_path, [event])
+    assert code == 0
+    assert clean[0]["metadata"]["labels"] == ["origin:synthetic"]
+    assert "t02" not in json.dumps(clean) and "detected" not in json.dumps(clean)
+
+
+def test_metadata_and_labels_keys_match_case_insensitively(tmp_path: Path) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"]["Metadata"] = {"Labels": ["origin:synthetic", "scenario_id=t02"]}
+    code, _, clean = _run(tmp_path, [raw])
+    assert code == 0
+    assert clean[0]["data"]["Metadata"]["Labels"] == ["origin:synthetic"]

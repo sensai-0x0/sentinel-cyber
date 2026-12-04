@@ -151,11 +151,22 @@ SOURCE_CONTENT = {
     "raw": frozenset({"data", "database64"}),
     "event": frozenset({"rawdata", "unmapped"}),
 }
-# OCSF `metadata.labels` entries that mark a label rather than describe the event.
-LABEL_ENTRY = re.compile(
-    r"^\s*(scenario|ground[_-]?truth|gt|label|expected|planted|malicious|benign|verdict)\s*[:=]",
-    re.IGNORECASE,
+# OCSF `metadata.labels` entries that mark a label rather than describe the event: `key:value` or
+# `key=value` (or a bare word) whose canonical key starts with one of these words, so a word
+# suffix (`scenario_id=`, `expected_severity:`) matches too, or is a label key by the rules above.
+LABEL_ENTRY_KEY = re.compile(r"^([^:=]*)[:=]")
+LABEL_ENTRY_WORDS = (
+    "scenario",
+    "groundtruth",
+    "label",
+    "expected",
+    "planted",
+    "malicious",
+    "benign",
+    "verdict",
 )
+# Dict entries (`{"key": "scenario", "value": ...}`): the fields that name the label.
+LABEL_ENTRY_NAME_FIELDS = frozenset({"key", "name", "k", "label", "tag"})
 SCENARIO_ID = re.compile(
     r"scn--[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.ASCII
 )
@@ -313,6 +324,29 @@ def label_key(name: str) -> str | None:
     return found
 
 
+def is_metadata_labels(path: list[str | int], name: str) -> bool:
+    """`metadata.labels` in any case or spelling (`Metadata.Labels`)."""
+    parent = path[-1] if path else None
+    return isinstance(parent, str) and canon(parent) == "metadata" and canon(name) == "labels"
+
+
+def label_entry(entry: Json) -> bool:
+    """Whether one `metadata.labels` entry is label material (see LABEL_ENTRY_*)."""
+    if isinstance(entry, str):
+        match = LABEL_ENTRY_KEY.match(entry)
+        key = canon(match.group(1) if match else entry)
+        return bool(key) and (
+            key == "gt" or key.startswith(LABEL_ENTRY_WORDS) or label_rule(key) is not None
+        )
+    if isinstance(entry, dict):
+        return any(
+            label_key(name) is not None
+            or (canon(name) in LABEL_ENTRY_NAME_FIELDS and label_entry(value))
+            for name, value in entry.items()
+        )
+    return False
+
+
 def schema_keys(node: Json) -> set[str]:
     """Every property name a JSON Schema declares (`properties` and `required`), recursively."""
     keys: set[str] = set()
@@ -411,7 +445,7 @@ class Redactor:
                     hits.append(("label-key", safe_path(here)))
                     continue
                 value = child
-                if name == "labels" and path[-1:] == ["metadata"] and isinstance(child, list):
+                if isinstance(child, list) and is_metadata_labels(path, name):
                     value = self._entries(child, here, hits)
                 kept[name] = self.walk(value, here, hits, in_source=in_source)
             return kept
@@ -427,7 +461,7 @@ class Redactor:
 
     @staticmethod
     def _entries(items: list[Any], here: list[str | int], hits: list[tuple[str, str]]) -> list[Any]:
-        kept = [x for x in items if not (isinstance(x, str) and LABEL_ENTRY.match(x))]
+        kept = [x for x in items if not label_entry(x)]
         hits.extend(("label-entry", safe_path(here)) for _ in range(len(items) - len(kept)))
         return kept
 
