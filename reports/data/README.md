@@ -8,7 +8,15 @@ Each one lists where a dataset differs from the base that every event type share
 - **Normalised events:** OCSF 1.10.0 `base_event` (Sentinel profile).
 
 Reports hold codes, counts, field paths and line numbers only, never a field value. Event content
-is hostile and may carry label material.
+is hostile and may carry label material, so:
+
+- inputs are listed by index in an "Inputs" table, and locations read `#<input>:<line>`; a file
+  name that is not plain ASCII, or matches a label, shows as `(name withheld: unsafe)`;
+- a field path prints only the key names the canonical schema, a source contract or CloudEvents
+  declares; any other key prints as `?`;
+- unknown source types are counted, not named;
+- the report says whether scenario names were checked (the catalogue must be readable, or the run
+  stops unless `--allow-missing-catalogue` is given).
 
 ```bash
 # Check only (writes a report here):
