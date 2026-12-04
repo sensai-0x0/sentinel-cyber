@@ -74,7 +74,7 @@ impl Channel {
 #[derive(Debug, Default)]
 pub struct Metrics {
     records: [AtomicU64; 3],
-    dead_letters: [AtomicU64; 6],
+    dead_letters: [AtomicU64; DeadLetterKind::ALL.len()],
     blocked_nanos: [AtomicU64; 3],
     batches: AtomicU64,
     dispatched_records: AtomicU64,
@@ -104,6 +104,14 @@ impl Metrics {
             if let Some(c) = self.dead_letters.get(kind.index()) {
                 add(c, 1);
             }
+        }
+    }
+
+    /// A dead letter republished under the last-resort `unpublishable` kind. Its original
+    /// kind was counted when the record was processed.
+    pub(crate) fn record_unpublishable(&self) {
+        if let Some(c) = self.dead_letters.get(DeadLetterKind::Unpublishable.index()) {
+            add(c, 1);
         }
     }
 
@@ -151,6 +159,12 @@ impl Metrics {
     #[must_use]
     pub fn dead_letters(&self, kind: DeadLetterKind) -> u64 {
         self.dead_letters.get(kind.index()).map_or(0, get)
+    }
+
+    /// Dead letters that fell back to the `unpublishable` kind.
+    #[must_use]
+    pub fn unpublishable(&self) -> u64 {
+        self.dead_letters(DeadLetterKind::Unpublishable)
     }
 
     /// `sentinel_channel_blocked_seconds_total{channel}`.

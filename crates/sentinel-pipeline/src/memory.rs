@@ -331,6 +331,7 @@ pub struct MemorySink<M> {
     stall_at: BTreeSet<u64>,
     stall: Duration,
     delay: Duration,
+    max_reason_bytes: Option<usize>,
     ticker: Ticker,
 }
 
@@ -345,6 +346,7 @@ impl<M> Default for MemorySink<M> {
             stall_at: BTreeSet::new(),
             stall: Duration::ZERO,
             delay: Duration::ZERO,
+            max_reason_bytes: None,
             ticker: Ticker::new(),
         }
     }
@@ -375,6 +377,14 @@ impl<M> MemorySink<M> {
     pub fn stall_at(mut self, attempts: impl IntoIterator<Item = u64>, stall: Duration) -> Self {
         self.stall_at.extend(attempts);
         self.stall = stall;
+        self
+    }
+
+    /// Refuse, permanently, a dead letter whose reason text is longer than `max` bytes (a
+    /// header that does not fit a frame): [`SinkError::Unpublishable`].
+    #[must_use]
+    pub fn with_max_reason_bytes(mut self, max: usize) -> Self {
+        self.max_reason_bytes = Some(max);
         self
     }
 
@@ -432,6 +442,11 @@ impl<M: Clone + Send + Sync + 'static> Sink for MemorySink<M> {
 
     async fn publish_dead_letters(&mut self, letters: &[DeadLetter]) -> Result<(), SinkError> {
         self.attempt(letters.len()).await?;
+        if let Some(max) = self.max_reason_bytes
+            && let Some(index) = letters.iter().position(|l| l.reason.text().len() > max)
+        {
+            return Err(SinkError::Unpublishable { index });
+        }
         for letter in letters {
             self.dead_letters.push(ConfirmedDeadLetter {
                 tick: self.ticker.tick(),

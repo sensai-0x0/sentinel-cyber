@@ -108,6 +108,11 @@ pub enum PipelineFault {
     MergeGap { next: u64 },
     #[error("the source task stopped before a commit")]
     SourceGone,
+    /// The sink refused an item permanently and it has no smaller fallback: a message, or a
+    /// dead letter already reduced to the `unpublishable` kind. Nothing from its epoch on is
+    /// committed, so the source redelivers it (and the broker dead-letters it at its limit).
+    #[error("the sink can never publish an item, and it has no fallback")]
+    Unpublishable,
 }
 
 /// What a run gives back: the source and sink (to inspect, or to close) and how it ended.
@@ -685,20 +690,26 @@ impl CommitController<'_> {
     async fn commit<K: Sink>(
         &mut self,
         sink: &mut K,
-        epoch: Epoch<K::Message>,
+        mut epoch: Epoch<K::Message>,
         commit_tx: &mpsc::Sender<CommitRequest>,
     ) -> Result<Result<(), PipelineFault>, Aborted> {
-        let Some(token) = epoch.last_token else {
+        let Some(token) = epoch.last_token.take() else {
             return Ok(Ok(()));
         };
         let started = Instant::now();
-        if !epoch.dead_letters.is_empty() {
-            self.publish(sink, Publish::DeadLetters, &epoch.dead_letters, &[])
-                .await?;
+        if !epoch.dead_letters.is_empty()
+            && let Err(fault) = self
+                .publish(sink, Publish::DeadLetters, &mut epoch.dead_letters, &[])
+                .await?
+        {
+            return Ok(Err(fault));
         }
-        if !epoch.outputs.is_empty() {
-            self.publish(sink, Publish::Messages, &[], &epoch.outputs)
-                .await?;
+        if !epoch.outputs.is_empty()
+            && let Err(fault) = self
+                .publish(sink, Publish::Messages, &mut [], &epoch.outputs)
+                .await?
+        {
+            return Ok(Err(fault));
         }
         if let Err(fault) = self.commit_source(token, commit_tx).await? {
             return Ok(Err(fault));
@@ -714,21 +725,23 @@ impl CommitController<'_> {
         Ok(Ok(()))
     }
 
-    /// Publish until every item is confirmed. Retries forever, with backoff, unless aborted.
+    /// Publish until every item is confirmed. Transient failures retry forever, with backoff,
+    /// unless aborted. A dead letter the sink can never publish falls back, once, to the
+    /// `unpublishable` kind with minimal headers; any other permanent failure is a fault.
     async fn publish<K: Sink>(
         &mut self,
         sink: &mut K,
         what: Publish,
-        letters: &[DeadLetter],
+        letters: &mut [DeadLetter],
         messages: &[K::Message],
-    ) -> Result<(), Aborted> {
+    ) -> Result<Result<(), PipelineFault>, Aborted> {
         let after = Duration::from_millis(self.config.commit.publish_timeout_ms);
         let mut backoff = Backoff::new(self.config.retry);
         loop {
             let call = async {
                 let result = match what {
                     Publish::DeadLetters => {
-                        timeout(after, sink.publish_dead_letters(letters)).await
+                        timeout(after, sink.publish_dead_letters(&*letters)).await
                     }
                     Publish::Messages => timeout(after, sink.publish(messages)).await,
                 };
@@ -746,7 +759,30 @@ impl CommitController<'_> {
             match result {
                 Ok(()) => {
                     self.health.publish_succeeded();
-                    return Ok(());
+                    return Ok(Ok(()));
+                }
+                Err(SinkError::Unpublishable { index }) => {
+                    let fell_back = match what {
+                        Publish::DeadLetters => letters.get_mut(index).and_then(|letter| {
+                            let (kind, stage) = (letter.kind(), letter.stage());
+                            letter.fall_back_to_unpublishable().then_some((kind, stage))
+                        }),
+                        Publish::Messages => None,
+                    };
+                    let Some((kind, stage)) = fell_back else {
+                        warn!(
+                            index,
+                            "the sink can never publish an item, and it has no fallback"
+                        );
+                        return Ok(Err(PipelineFault::Unpublishable));
+                    };
+                    self.metrics.record_unpublishable();
+                    warn!(
+                        index,
+                        kind = %kind,
+                        stage = %stage,
+                        "dead letter cannot be published: republishing it as unpublishable"
+                    );
                 }
                 Err(e) => {
                     self.metrics.record_publish_retry();
