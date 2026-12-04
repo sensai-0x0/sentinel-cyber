@@ -6,12 +6,15 @@
 //! What it finds:
 //!
 //! - a named secret: a name holding a [`SECRET_STEMS`] stem (with `_`, `.`, `-` removed, as for
-//!   attribute keys) or ending in the word `pass`, `pwd` or `dsn`, then `=` or `:` (an optional
-//!   closing quote and spaces before it), optional spaces and an optional quote, then the value:
-//!   `password=…`, `Password=…;` in a connection string, `?access_token=…`, `"bearer":"…"`,
-//!   `X-Api-Key: …`. Only the value is withheld. A value that is a header scheme
+//!   attribute keys) or ending in the word `pass`, `pwd` or `dsn`, then `=`, `=>`, `:` or `:=`
+//!   (an optional closing quote and any whitespace before it), any whitespace and an optional
+//!   quote, then the value: `password=…`, `Password      : …`, `password => …`, `Password=…;` in a
+//!   connection string, `?access_token=…`, `"bearer":"…"`, `X-Api-Key: …`. Only the value is
+//!   withheld. A value that is a header scheme
 //!   (`Authorization: Token abc`) is withheld with the word after it. A count under a `tokens`
 //!   name (`max_tokens=512`) is not a secret;
+//! - a long command-line flag naming a secret, then whitespace and the value: `--password …`,
+//!   `--api-token '…'` (re-review Low-1). A value that is another long flag is not withheld;
 //! - `bearer` or `basic` then whitespace, `%20`, `:` or `=`, then a token (for `basic`, at least 8
 //!   base64 characters, so `basic check` is prose, not a credential); `token` then `%20`, `:` or
 //!   `=` (not whitespace: `the token expired` is prose);
@@ -158,7 +161,9 @@ impl<'a> Scan<'a> {
             'e' => self.jwt(i),
             ':' => self.url_userinfo(i).or_else(|| self.named_secret(i)),
             '=' => self.named_secret(i),
-            '-' => keyword(text, i, "-----begin").map(|_| i..text.len()),
+            '-' => keyword(text, i, "-----begin")
+                .map(|_| i..text.len())
+                .or_else(|| self.cli_flag(i)),
             'a' if word_start(text, i) => self
                 .exact_prefix(i, "AKIA", 16, |c| {
                     c.is_ascii_uppercase() || c.is_ascii_digit()
@@ -266,11 +271,12 @@ impl<'a> Scan<'a> {
     /// `name=value` or `name: value` where the name marks a secret; `i` is the `=` or `:`.
     fn named_secret(&self, i: usize) -> Option<Range<usize>> {
         let text = self.text;
+        // Any whitespace before the delimiter (aligned columns). Linear: the run ends at the
+        // name, so no other delimiter walks it.
         let mut name_end = i;
-        for _ in 0..2 {
-            if name_end > 0 && self.at(name_end - 1) == Some(' ') {
-                name_end -= 1;
-            }
+        while name_end > 0 && self.at(name_end - 1).is_some_and(char::is_whitespace) {
+            step(1);
+            name_end -= 1;
         }
         if name_end > 0 && matches!(self.at(name_end - 1), Some('"' | '\'')) {
             name_end -= 1;
@@ -284,11 +290,49 @@ impl<'a> Scan<'a> {
             name_start -= 1;
         }
         let name = text.get(name_start..name_end)?;
-        if name.is_empty() || !names_a_secret(name, text.get(i + 1..)?) {
+        // `=>` (Ruby, PHP, Perl) and `:=` (Go, Pascal) are one delimiter.
+        let mut v = i + 1;
+        if matches!(
+            (self.at(i), self.at(v)),
+            (Some('='), Some('>')) | (Some(':'), Some('='))
+        ) {
+            v += 1;
+        }
+        if name.is_empty() || !names_a_secret(name, text.get(v..)?) {
             return None;
         }
-        let mut v = i + 1;
-        v += run(text, v, |c| c == ' ');
+        self.secret_value(v)
+    }
+
+    /// `--name value` where the name marks a secret (a command line); `i` is the first `-`. The
+    /// value is withheld; `--name=value` is a [`Self::named_secret`]. A value that is itself a
+    /// long flag (`--no-password --verbose`) is not a secret.
+    fn cli_flag(&self, i: usize) -> Option<Range<usize>> {
+        let text = self.text;
+        if self.at(i + 1) != Some('-') || (i > 0 && self.at(i - 1).is_some_and(name_char)) {
+            return None;
+        }
+        let start = i + 2;
+        let n = run_max(text, start, MAX_NAME + 1, name_char);
+        if n == 0 || n > MAX_NAME {
+            return None;
+        }
+        let name_end = start + n;
+        let v = name_end + run(text, name_end, char::is_whitespace);
+        if v == name_end || self.at(v) == Some('-') && self.at(v + 1) == Some('-') {
+            return None;
+        }
+        if !names_a_secret(text.get(start..name_end)?, text.get(name_end..)?) {
+            return None;
+        }
+        self.secret_value(v)
+    }
+
+    /// The secret value from `v`, after any whitespace: a quoted string, or up to a separator.
+    /// A header scheme (`Token abc`) continues with the word after it.
+    fn secret_value(&self, v: usize) -> Option<Range<usize>> {
+        let text = self.text;
+        let mut v = v + run(text, v, char::is_whitespace);
         let quote = self.at(v).filter(|&c| matches!(c, '"' | '\''));
         let end = if let Some(q) = quote {
             v += 1;
@@ -296,7 +340,7 @@ impl<'a> Scan<'a> {
         } else {
             let end = v + run(text, v, value_char);
             let word: String = text.get(v..end)?.iter().collect();
-            let w = end + run(text, end, |c| c == ' ');
+            let w = end + run(text, end, char::is_whitespace);
             if w > end && SCHEMES.iter().any(|s| word.eq_ignore_ascii_case(s)) {
                 // `Authorization: Token abc`: the credential is the word after the scheme.
                 w + run(text, w, value_char)
@@ -348,7 +392,7 @@ fn names_a_secret(name: &[char], rest: &[char]) -> bool {
 /// Whether the value at the start of `rest` is a number: its digits are read once, and a digit
 /// run holds no `=` or `:`, so no later check reads them again.
 fn is_count(rest: &[char]) -> bool {
-    let v = run(rest, 0, |c| c == ' ');
+    let v = run(rest, 0, char::is_whitespace);
     let n = run(rest, v, |c| c.is_ascii_digit());
     n > 0 && rest.get(v + n).is_none_or(|&c| !value_char(c))
 }
@@ -521,6 +565,22 @@ mod tests {
             ("npm_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx ok", "# ok"),
             ("hf_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx ok", "# ok"),
             ("AIzaxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx ok", "# ok"),
+            // Re-review Low-1: any whitespace around the delimiter, `=>`, `:=`, long flags.
+            ("Password      : hunter2 ok", "Password      : # ok"),
+            ("password => hunter2 ok", "password => # ok"),
+            ("password := hunter2 ok", "password := # ok"),
+            ("password=\u{A0}hunter2 ok", "password=\u{A0}# ok"),
+            (
+                "password\u{2003}:\u{3000}hunter2 ok",
+                "password\u{2003}:\u{3000}# ok",
+            ),
+            (
+                "Authorization:\u{A0}Token\u{A0}abc ok",
+                "Authorization:\u{A0}# ok",
+            ),
+            ("run --password hunter2 ok", "run --password # ok"),
+            ("--db-password  'x y' ok", "--db-password  '#' ok"),
+            ("--api-token\u{A0}abc ok", "--api-token\u{A0}# ok"),
         ];
         for (text, want) in cases {
             assert_eq!(masked(text, false), want, "{text}");
@@ -540,6 +600,10 @@ mod tests {
             "https://host.example/?email=a@b.example ok",
             "hf_model npm_run AIza basically",
             "a=b c:d",
+            "--max-tokens 512 --user admin --verbose",
+            "--no-password --verbose",
+            "a--token x -- password x --password",
+            "password => ",
         ] {
             assert_eq!(masked(text, false), text, "{text}");
         }
@@ -588,6 +652,14 @@ mod tests {
             "sk-a",
             "AKIA",
             "x",
+            " =",
+            "a =>",
+            "password ",
+            "password :",
+            "--",
+            "--a ",
+            "--password ",
+            "--password --",
         ] {
             let small = unit.repeat(1536 / unit.chars().count());
             let large = unit.repeat(8 * 1536 / unit.chars().count());
