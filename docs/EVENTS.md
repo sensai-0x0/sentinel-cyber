@@ -33,6 +33,17 @@ Template:
 
 ---
 
+### 0007 · 2026-12-04 04:22Z · Two lines of history meet, and every review closes
+`feat/logging` → `develop` @ `1c9eaf0` → [hourly record](progress/2026-12-04.md#s-0007-two-lines-of-history-meet-and-every-review-closes)
+
+> The dataset tool needed six review rounds to stop leaking labels; the last bug was a file whose
+> name, under Unicode normalisation, grew eighteen times longer than itself. Some inputs are not
+> data so much as a dare.
+
+**Intent.** Merge the logging, known-threat stub, pipeline P1, observability and dataset work into
+`develop`, reconcile it with the parallel simulator line, and drive every open review to a
+verdict before proposing the release PR.
+
 ### 0006 · 2026-12-04 03:35Z · The emitter gets a front door
 `feat/simulator-entrypoint` @ `0e15db8` → [hourly record](progress/2026-12-04.md#s-0006-the-emitter-gets-a-front-door)
 
