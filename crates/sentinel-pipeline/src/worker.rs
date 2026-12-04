@@ -53,24 +53,32 @@ pub fn process_record<F: EventFn>(
     policy: &ClassifyPolicy,
     record: InputRecord,
 ) -> RecordOutcome<F::Output> {
-    let admission = match classify(policy, &record.meta, record.body.len()) {
-        Ok(admission) => admission,
-        Err(reason) => return RecordOutcome::DeadLetter(DeadLetter { record, reason }),
-    };
-    match catch_unwind(AssertUnwindSafe(|| f.apply(&record))) {
-        Ok(Ok(Some(output))) => RecordOutcome::Output(output),
-        Ok(Ok(None)) => RecordOutcome::NoHit,
-        Ok(Err(reason)) => RecordOutcome::DeadLetter(DeadLetter { record, reason }),
+    match decide(f, policy, &record) {
+        Ok(Some(output)) => RecordOutcome::Output(output),
+        Ok(None) => RecordOutcome::NoHit,
+        Err(reason) => RecordOutcome::DeadLetter(DeadLetter { record, reason }),
+    }
+}
+
+/// [`process_record`] by reference: the record stays with the caller, so a batch can still be
+/// dead-lettered whole if something outside this function panics.
+pub(crate) fn decide<F: EventFn>(
+    f: &F,
+    policy: &ClassifyPolicy,
+    record: &InputRecord,
+) -> Result<Option<F::Output>, DeadLetterReason> {
+    let admission = classify(policy, &record.meta, record.body.len())?;
+    match catch_unwind(AssertUnwindSafe(|| f.apply(record))) {
+        Ok(result) => result,
         Err(_payload) => {
             let stage = Stage::Worker;
-            let reason = match admission {
+            Err(match admission {
                 Admission::Normal => DeadLetterReason::Panic { stage },
                 Admission::Suspect { delivery_count } => DeadLetterReason::Poison {
                     stage,
                     delivery_count,
                 },
-            };
-            RecordOutcome::DeadLetter(DeadLetter { record, reason })
+            })
         }
     }
 }

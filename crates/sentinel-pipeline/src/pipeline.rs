@@ -21,6 +21,7 @@
 
 use std::convert::Infallible;
 use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -32,14 +33,14 @@ use tracing::{debug, info, warn};
 use crate::backoff::Backoff;
 use crate::classify::ClassifyPolicy;
 use crate::config::{ConfigError, PipelineConfig};
-use crate::dead_letter::{DeadLetter, DeadLetterKind};
+use crate::dead_letter::{DeadLetter, DeadLetterKind, DeadLetterReason, Stage};
 use crate::health::Health;
 use crate::merge::{InOrder, MergeError};
 use crate::metrics::{Channel, Metrics};
 use crate::record::{CommitToken, InputRecord};
 use crate::sink::{Sink, SinkError};
 use crate::source::{Source, SourceBatch, SourceError};
-use crate::worker::{EventFn, RecordOutcome, process_record};
+use crate::worker::{EventFn, decide};
 
 /// Ask a running pipeline to shut down.
 #[derive(Debug)]
@@ -362,32 +363,73 @@ impl<F: EventFn> Worker<F> {
         }
     }
 
+    /// Every record of the batch becomes exactly one outcome, whatever panics. Each record runs
+    /// under its own `catch_unwind` ([`decide`]); the per-batch work around it (logging, for
+    /// one) runs under a second guard that leaves the records with this function, so a panic
+    /// there still yields the batch, every record dead-lettered as `internal_error`, and the
+    /// merge never waits for a lost sequence number.
     fn process(&self, batch: Dispatched) -> Processed<F::Output> {
-        let records = batch.records.len() as u64;
+        let Dispatched {
+            seq,
+            records,
+            token,
+            permit,
+        } = batch;
+        let count = records.len() as u64;
+        let decided = catch_unwind(AssertUnwindSafe(|| self.decide_all(&records)));
         let mut outputs = Vec::new();
         let mut dead_letters = Vec::new();
         let mut no_hits = 0u64;
-        for record in batch.records {
-            match process_record(self.event_fn.as_ref(), &self.policy, record) {
-                RecordOutcome::Output(o) => outputs.push(o),
-                RecordOutcome::NoHit => no_hits += 1,
-                RecordOutcome::DeadLetter(d) => {
-                    debug!(kind = %d.kind(), stage = %d.stage(), reason = %d.reason, "record dead-lettered");
-                    dead_letters.push(d);
+        match decided {
+            Ok(decisions) => {
+                for (record, decision) in records.into_iter().zip(decisions) {
+                    match decision {
+                        Ok(Some(o)) => outputs.push(o),
+                        Ok(None) => no_hits += 1,
+                        Err(reason) => dead_letters.push(DeadLetter { record, reason }),
+                    }
                 }
+            }
+            // No logging here: the log path may be what panicked. The metrics still count it.
+            Err(_payload) => {
+                dead_letters = records
+                    .into_iter()
+                    .map(|record| DeadLetter {
+                        record,
+                        reason: DeadLetterReason::Panic {
+                            stage: Stage::Worker,
+                        },
+                    })
+                    .collect();
             }
         }
         let kinds: Vec<DeadLetterKind> = dead_letters.iter().map(DeadLetter::kind).collect();
         self.metrics
             .record_outcomes(outputs.len() as u64, no_hits, &kinds);
         Processed {
-            seq: batch.seq,
-            records,
+            seq,
+            records: count,
             outputs,
             dead_letters,
-            token: batch.token,
-            permit: Some(batch.permit),
+            token,
+            permit: Some(permit),
         }
+    }
+
+    /// The outcome of each record, in order.
+    fn decide_all(
+        &self,
+        records: &[InputRecord],
+    ) -> Vec<Result<Option<F::Output>, DeadLetterReason>> {
+        let mut decisions = Vec::with_capacity(records.len());
+        for record in records {
+            let decision = decide(self.event_fn.as_ref(), &self.policy, record);
+            if let Err(reason) = &decision {
+                debug!(kind = %reason.kind(), stage = %reason.stage(), reason = %reason, "record dead-lettered");
+            }
+            decisions.push(decision);
+        }
+        decisions
     }
 }
 
