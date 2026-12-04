@@ -48,6 +48,20 @@ fn oversized_input_is_withheld() {
     let line = normalise_json(&input, &resource, DateTime::UNIX_EPOCH).to_json_line();
     assert!(!line.contains("xxxx"));
     assert!(line.contains(r#""sentinel.log.input_invalid":true"#));
+    assert!(line.contains(r#""severity_text":"ERROR""#), "{line}");
+}
+
+#[test]
+fn oversized_input_keeps_its_leading_level() {
+    let resource = Resource::new("sentinel-test", "0.0.0").unwrap_or_else(|e| unreachable!("{e}"));
+    let input = format!(
+        r#"{{"level":50,"message":"{}"}}"#,
+        "x".repeat(sentinel_log::MAX_INPUT_BYTES)
+    );
+    let line = normalise_json(&input, &resource, DateTime::UNIX_EPOCH).to_json_line();
+    assert!(!line.contains("xxxx"));
+    assert!(line.contains(r#""severity_text":"FATAL""#), "{line}");
+    assert!(line.contains(r#""sentinel.log.input_invalid":true"#));
 }
 
 #[test]

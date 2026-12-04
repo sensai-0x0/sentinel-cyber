@@ -21,12 +21,22 @@ import json
 import logging
 import math
 import os
+import re
 import sys
 import time
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from typing import IO, Any, Final
 
-from sentinel_log._native import Normaliser
+from sentinel_log._native import (
+    MAX_ATTRIBUTES,
+    MAX_BODY_CHARS,
+    MAX_INPUT_BYTES,
+    MAX_KEY_LEN,
+    MAX_SCOPE_LEN,
+    MAX_VALUE_CHARS,
+    Normaliser,
+)
 
 #: The environment variable holding the level name (``debug``, ``info``, ``warning``, ``error``).
 FILTER_ENV: Final = "SENTINEL_LOG"
@@ -37,8 +47,14 @@ _STANDARD: Final = frozenset(vars(logging.LogRecord("", logging.INFO, "", 0, "",
     "asctime",
 }
 _I64: Final = 2**63
-_FALLBACK: Final = (
-    '{"log_version":1,"severity_text":"ERROR","body":"log handler failed (record withheld)"}'
+_SURROGATE: Final = re.compile("[\ud800-\udfff]")
+# On the second attempt, string values longer than this once JSON-escaped are withheld. With the
+# other caps (1025-character message, 128-character scope, 32 ASCII keys of 64 bytes) the input
+# then stays under MAX_INPUT_BYTES whatever the text: 12 300 + 1 536 + 32 * (68 + 1 024) < 65 536.
+_WITHHELD_ABOVE: Final = 1024
+# The raw record behind the fallback line: no part of the failed record.
+_FAILED: Final = (
+    '{"level":40,"message":"log handler failed (record withheld)","scope":"sentinel_log"}'
 )
 
 
@@ -97,27 +113,112 @@ def _message(record: logging.LogRecord) -> str:
         return text
 
 
+class _Raw:
+    """Builds the JSON ``RawLog`` for one record within the normaliser's input cap.
+
+    Text is cut to one character over the normaliser's limit (so it sees, and flags, the cut) and
+    lone surrogates (``surrogateescape`` file names) become U+FFFD, so the JSON is always valid
+    UTF-8. Keys that are not short ASCII ``str`` and keys past the attribute cap are dropped and
+    counted. ``withhold`` is the second attempt for the rare record still over the cap (only
+    escaped astral text can be): string values whose escaped form is long are withheld.
+    """
+
+    def __init__(self, record: logging.LogRecord, *, withhold: bool) -> None:
+        self.record = record
+        self.withhold = withhold
+        self.dropped = 0
+        self.truncated = False
+
+    def text(self, text: str, limit: int) -> str:
+        text = str.__str__(text)  # a subclass may override slicing
+        if len(text) > limit:
+            text = text[:limit]
+            self.truncated = True
+        return _SURROGATE.sub("\ufffd", text)
+
+    def value(self, value: object) -> object:
+        value = _value(value)
+        if not isinstance(value, str):
+            return value
+        text = self.text(value, MAX_VALUE_CHARS + 1)
+        if self.withhold and len(json.dumps(text)) > _WITHHELD_ABOVE:
+            self.truncated = True
+            return "<str withheld>"
+        return text
+
+    def build(self) -> str:
+        record = self.record
+        exc_type = record.exc_info[0] if record.exc_info else None
+        room = MAX_ATTRIBUTES - (exc_type is not None)
+        attributes: dict[str, object] = {}
+        trace: dict[str, str] = {}
+        for key, value in vars(record).items():
+            if key in _STANDARD:
+                continue
+            if key in {"trace_id", "span_id"}:
+                if isinstance(value, str):
+                    trace[key] = self.text(value, 33)  # 32 hex digits; longer stays invalid
+                continue
+            if not (isinstance(key, str) and key.isascii() and len(key) <= MAX_KEY_LEN):
+                self.dropped += 1
+                continue
+            if len(attributes) == room:
+                self.dropped += 1
+                continue
+            attributes[str.__str__(key)] = self.value(value)
+        if exc_type is not None:
+            attributes["exception.type"] = self.text(exc_type.__name__, MAX_VALUE_CHARS + 1)
+        # ``level`` first: if the input is ever unreadable, the normaliser still recovers it.
+        raw: dict[str, Any] = {
+            "level": _level(record.levelno),
+            "time": round(record.created * 1_000_000) * 1_000,
+            "message": self.text(_message(record), MAX_BODY_CHARS + 1),
+            "scope": self.text(record.name, MAX_SCOPE_LEN),
+            "attributes": attributes,
+            **trace,
+        }
+        if self.dropped:
+            raw["dropped_attributes"] = self.dropped
+        if self.truncated:
+            raw["truncated"] = True
+        # ASCII-only JSON: whatever the text held, the normaliser receives valid UTF-8.
+        return json.dumps(raw, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
+
+
+def _level(levelno: object) -> object:
+    """The level number, clamped to 64 bits (the normaliser maps any number at or above 50 to
+    FATAL and below 0 to TRACE). A level that is not a number is sent as its type name."""
+    if isinstance(levelno, int) and not isinstance(levelno, bool):
+        return max(-_I64, min(int.__int__(levelno), _I64 - 1))
+    return f"<{type(levelno).__name__}>"
+
+
 def raw_json(record: logging.LogRecord) -> str:
-    """The record as the JSON ``RawLog`` the Rust normaliser reads."""
-    attributes: dict[str, object] = {
-        key: _value(value) for key, value in vars(record).items() if key not in _STANDARD
-    }
-    trace_id = attributes.pop("trace_id", None)
-    span_id = attributes.pop("span_id", None)
-    if record.exc_info and record.exc_info[0] is not None:
-        attributes["exception.type"] = record.exc_info[0].__name__
-    raw: dict[str, Any] = {
-        "time": round(record.created * 1_000_000) * 1_000,
-        "level": record.levelno,
-        "message": _message(record),
-        "scope": record.name,
-        "attributes": attributes,
-    }
-    if isinstance(trace_id, str):
-        raw["trace_id"] = trace_id
-    if isinstance(span_id, str):
-        raw["span_id"] = span_id
-    return json.dumps(raw, ensure_ascii=False, allow_nan=False)
+    """The record as the JSON ``RawLog`` the Rust normaliser reads, never over its input cap."""
+    line = _Raw(record, withhold=False).build()
+    if len(line) > MAX_INPUT_BYTES:
+        line = _Raw(record, withhold=True).build()
+    return line
+
+
+def _static_fallback(service_name: str, service_version: str) -> str:
+    """A schema-valid ERROR line built without the normaliser, for when even it cannot run."""
+    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    return json.dumps(
+        {
+            "log_version": 1,
+            "timestamp": now,
+            "observed_timestamp": now,
+            "severity_number": 17,
+            "severity_text": "ERROR",
+            "body": "log handler failed (record withheld)",
+            "scope": "sentinel_log",
+            "resource": {"service.name": service_name, "service.version": service_version},
+            "attributes": {"sentinel.log.input_invalid": True},
+        },
+        ensure_ascii=True,
+        separators=(",", ":"),
+    )
 
 
 class SentinelHandler(logging.Handler):
@@ -133,9 +234,22 @@ class SentinelHandler(logging.Handler):
         super().__init__(level)
         self._normaliser = Normaliser(service_name, service_version)  # ValueError if invalid
         self._stream = stream if stream is not None else sys.stderr
+        # The line written when a record fails, built now by the normaliser itself so it is
+        # schema-valid; a hand-built line only if even that fails.
+        try:
+            self._fallback = self._normaliser.line(_FAILED, time.time_ns())
+        except Exception:  # noqa: BLE001 (any failure: the handler must still be constructible)
+            self._fallback = _static_fallback(service_name, service_version)
 
     def format(self, record: logging.LogRecord) -> str:
         return self._normaliser.line(raw_json(record), time.time_ns())
+
+    def _fallback_line(self) -> str:
+        """The fallback with the current time; the one built at start-up if that fails too."""
+        try:
+            return self._normaliser.line(_FAILED, time.time_ns())
+        except Exception:  # noqa: BLE001 (any failure: the prebuilt line needs nothing)
+            return self._fallback
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
@@ -144,7 +258,7 @@ class SentinelHandler(logging.Handler):
         # hostile. The fallback line carries nothing from the record. (A Rust panic cannot reach
         # here: the binding turns it into an ERROR line.)
         except Exception:  # noqa: BLE001
-            line = _FALLBACK
+            line = self._fallback_line()
         try:
             self._stream.write(line + "\n")
             self._stream.flush()
@@ -155,7 +269,7 @@ class SentinelHandler(logging.Handler):
         """Never print the default traceback: it would quote the record's message and args."""
         del record
         try:
-            self._stream.write(_FALLBACK + "\n")
+            self._stream.write(self._fallback_line() + "\n")
         except (OSError, ValueError):
             return
 

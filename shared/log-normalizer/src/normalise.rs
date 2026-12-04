@@ -66,12 +66,23 @@ pub struct RawLog {
     pub trace_id: Option<String>,
     #[serde(default)]
     pub span_id: Option<String>,
+    /// Attributes the caller dropped before sending (the Python handler caps them so its input
+    /// stays under [`MAX_INPUT_BYTES`]); added to `sentinel.log.dropped_attributes`.
+    #[serde(default)]
+    pub dropped_attributes: u64,
+    /// The caller cut some text before sending; sets `sentinel.log.truncated`.
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 /// Normalise one raw log event. `observed` is when the normaliser saw it.
 #[must_use]
 pub fn normalise(raw: RawLog, resource: &Resource, observed: DateTime<Utc>) -> LogRecord {
-    let mut flags = Flags::default();
+    let mut flags = Flags {
+        dropped: raw.dropped_attributes,
+        truncated: raw.truncated,
+        ..Flags::default()
+    };
 
     let observed = clamp_year(observed).unwrap_or(DateTime::UNIX_EPOCH);
     let timestamp = raw.time.as_ref().and_then(parse_time).unwrap_or_else(|| {
@@ -115,7 +126,9 @@ pub fn normalise(raw: RawLog, resource: &Resource, observed: DateTime<Utc>) -> L
 }
 
 /// Normalise one JSON-encoded [`RawLog`] (the Python path). Never fails: input that is too large,
-/// not JSON or the wrong shape yields an ERROR record saying so, with no part of the input.
+/// not JSON or the wrong shape yields an ERROR record saying so, with no part of the input. If the
+/// input starts with a readable `level` (the Python handler writes it first), the record keeps that
+/// severity when it is above ERROR, so a FATAL is never reported lower.
 #[must_use]
 pub fn normalise_json(input: &str, resource: &Resource, observed: DateTime<Utc>) -> LogRecord {
     let parsed = if input.len() > MAX_INPUT_BYTES {
@@ -124,8 +137,9 @@ pub fn normalise_json(input: &str, resource: &Resource, observed: DateTime<Utc>)
         serde_json::from_str::<RawLog>(input).ok()
     };
     let Some(raw) = parsed else {
+        let severity = leading_level(input).map_or(Severity::Error, |s| s.max(Severity::Error));
         let raw = RawLog {
-            level: Some(Value::from("error")),
+            level: Some(Value::from(severity.text())),
             message: "log record could not be read (input withheld)".to_owned(),
             scope: "sentinel_log".to_owned(),
             ..RawLog::default()
@@ -172,6 +186,19 @@ fn guarded(resource: &Resource, observed: DateTime<Utc>, f: impl FnOnce() -> Str
         }
         .to_json_line()
     })
+}
+
+/// The severity of an input that begins `{"level": <value>,` (whitespace allowed), read without
+/// parsing the rest: the one fact worth keeping from a record that cannot be read.
+fn leading_level(input: &str) -> Option<Severity> {
+    let rest = input.trim_start().strip_prefix('{')?.trim_start();
+    let rest = rest.strip_prefix(r#""level""#)?.trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start();
+    // A level is a short number or name; anything longer is not one.
+    let window = rest.get(..rest.len().min(48)).unwrap_or(rest);
+    let end = window.find([',', '}'])?;
+    let value = serde_json::from_str::<Value>(window.get(..end)?).ok()?;
+    Severity::from_level(&value)
 }
 
 // Independent yes/no facts about one record, each written as its own attribute.

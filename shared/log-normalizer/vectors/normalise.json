@@ -428,6 +428,82 @@
      "sentinel.log.time_invalid": true
     }
    }
+  },
+  {
+   "name": "unreadable_input_keeps_a_leading_fatal_level",
+   "raw_json": "{\"level\": 50, \"message\": \"m\", \"bogus\": 1}",
+   "expected": {
+    "log_version": 1,
+    "timestamp": "2026-12-04T00:00:00.000000Z",
+    "observed_timestamp": "2026-12-04T00:00:00.000000Z",
+    "severity_number": 21,
+    "severity_text": "FATAL",
+    "body": "log record could not be read (input withheld)",
+    "scope": "sentinel_log",
+    "resource": {
+     "service.name": "sentinel-test",
+     "service.version": "0.0.0"
+    },
+    "attributes": {
+     "sentinel.log.input_invalid": true,
+     "sentinel.log.time_invalid": true,
+     "input.bytes": 41
+    }
+   }
+  },
+  {
+   "name": "unreadable_input_never_goes_below_error",
+   "raw_json": "{\"level\":10,\"message\":1}",
+   "expected": {
+    "log_version": 1,
+    "timestamp": "2026-12-04T00:00:00.000000Z",
+    "observed_timestamp": "2026-12-04T00:00:00.000000Z",
+    "severity_number": 17,
+    "severity_text": "ERROR",
+    "body": "log record could not be read (input withheld)",
+    "scope": "sentinel_log",
+    "resource": {
+     "service.name": "sentinel-test",
+     "service.version": "0.0.0"
+    },
+    "attributes": {
+     "sentinel.log.input_invalid": true,
+     "sentinel.log.time_invalid": true,
+     "input.bytes": 24
+    }
+   }
+  },
+  {
+   "name": "attributes_dropped_by_the_caller_are_counted",
+   "raw": {
+    "time": 1796342400000000000,
+    "message": "m",
+    "scope": "s",
+    "attributes": {
+     "a": 1,
+     "Bad": 2
+    },
+    "dropped_attributes": 2,
+    "truncated": true
+   },
+   "expected": {
+    "log_version": 1,
+    "timestamp": "2026-12-04T00:00:00.000000Z",
+    "observed_timestamp": "2026-12-04T00:00:00.000000Z",
+    "severity_number": 9,
+    "severity_text": "INFO",
+    "body": "m",
+    "scope": "s",
+    "resource": {
+     "service.name": "sentinel-test",
+     "service.version": "0.0.0"
+    },
+    "attributes": {
+     "a": 1,
+     "sentinel.log.dropped_attributes": 3,
+     "sentinel.log.truncated": true
+    }
+   }
   }
  ]
 }

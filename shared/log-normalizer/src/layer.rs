@@ -137,6 +137,8 @@ where
             attributes,
             trace_id,
             span_id,
+            dropped_attributes: 0,
+            truncated: false,
         };
         self.sink
             .write_line(&normalise(raw, &self.resource, observed).to_json_line());

@@ -7,7 +7,7 @@ import json
 import logging
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from jsonschema import Draft202012Validator
@@ -243,3 +243,106 @@ def test_scalar_arguments_keep_stdlib_formatting(
     logger.info("n=%d f=%.1f s=%s b=%s none=%s", 3, 1.5, "x", True, None)
     logger.info("%(count)d records", {"count": 7})
     assert [r["body"] for r in lines(stream)] == ["n=3 f=1.5 s=x b=True none=None", "7 records"]
+
+
+# --- M2: what the handler sends is always readable, and every fallback is schema-valid ------
+
+UNREADABLE = "log record could not be read (input withheld)"
+
+
+def test_lone_surrogates_and_non_str_keys_still_make_a_record(
+    logged: tuple[logging.Logger, io.StringIO],
+) -> None:
+    logger, stream = logged
+    # A surrogate-escaped file name (os.fsdecode of invalid UTF-8) in the message and an extra.
+    extra = cast("dict[str, object]", {"file_name": "x\udcff", 7: "seven"})
+    logger.warning("bad \udc80 file", extra=extra)
+    [record] = lines(stream)
+    assert record["body"] == "bad \ufffd file"
+    assert record["severity_text"] == "WARN"
+    assert record["attributes"]["file_name"] == "x\ufffd"
+    assert record["attributes"]["sentinel.log.dropped_attributes"] == 1
+
+
+def test_the_normaliser_fallback_is_schema_valid(
+    logged: tuple[logging.Logger, io.StringIO], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    logger, stream = logged
+    [handler] = [h for h in logger.handlers if isinstance(h, SentinelHandler)]
+    monkeypatch.setattr(handler, "_normaliser", FailingNormaliser())
+    logger.critical("incident dropped")
+    handler.handleError(logging.makeLogRecord({"msg": "x"}))
+    records = lines(stream)  # validates each line against the schema
+    assert len(records) == 2
+    assert all(r["resource"]["service.name"] == "sentinel-cti" for r in records)
+
+
+def test_the_static_fallback_is_schema_valid(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Broken:
+        def __init__(self, service_name: str, service_version: str) -> None:
+            del service_name, service_version
+
+        def line(self, raw_json: str, observed_unix_nano: int) -> str:
+            del raw_json, observed_unix_nano
+            raise RuntimeError("CONTENT-MARKER")
+
+    monkeypatch.setattr("sentinel_log.handler.Normaliser", Broken)
+    stream = io.StringIO()
+    handler = SentinelHandler("sentinel-cti", "0.1.0", stream=stream)
+    handler.handle(logging.makeLogRecord({"msg": "x", "levelno": logging.ERROR}))
+    [record] = lines(stream)
+    assert record["severity_text"] == "ERROR"
+    assert "CONTENT-MARKER" not in stream.getvalue()
+
+
+# --- M3: one long field never discards the record -----------------------------------------
+
+
+def test_a_huge_extra_keeps_the_message_and_severity(
+    logged: tuple[logging.Logger, io.StringIO],
+) -> None:
+    logger, stream = logged
+    iid = "incident--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c"
+    logger.critical("incident %s dropped", iid, extra={"reason": "x" * 70_000})
+    logger.critical("y" * 100_000)
+    first, second = lines(stream)
+    assert first["severity_text"] == "FATAL"
+    assert first["body"] == f"incident {iid} dropped"
+    assert len(first["attributes"]["reason"]) == 257
+    assert first["attributes"]["sentinel.log.truncated"] is True
+    assert second["severity_text"] == "FATAL"
+    assert len(second["body"]) == 1025
+
+
+def test_worst_case_input_stays_under_the_cap(
+    logged: tuple[logging.Logger, io.StringIO],
+) -> None:
+    logger, stream = logged
+    # Astral characters cost 12 bytes each once escaped; long keys are dropped, not sent.
+    extra: dict[str, object] = {f"k{n:02}_" + "a" * 58: "\U0001f600" * 300 for n in range(40)}
+    extra["b" * 10_000] = 1
+    logger.critical("\U0001f600" * 5_000, extra=extra)
+    [record] = lines(stream)
+    assert record["body"] != UNREADABLE
+    assert record["severity_text"] == "FATAL"
+    assert record["attributes"]["sentinel.log.dropped_attributes"] == 9
+    assert record["attributes"]["sentinel.log.truncated"] is True
+    assert record["attributes"]["k00_" + "a" * 58] == "<str withheld>"
+    assert len(record["body"]) == 1025
+
+
+def test_exception_type_survives_a_full_set_of_extras(
+    logged: tuple[logging.Logger, io.StringIO],
+) -> None:
+    logger, stream = logged
+
+    def fail() -> None:
+        raise ValueError
+
+    try:
+        fail()
+    except ValueError:
+        logger.exception("failed", extra={f"a{n:02}": n for n in range(32)})
+    [record] = lines(stream)
+    assert record["attributes"]["exception.type"] == "ValueError"
+    assert record["attributes"]["sentinel.log.dropped_attributes"] == 1
