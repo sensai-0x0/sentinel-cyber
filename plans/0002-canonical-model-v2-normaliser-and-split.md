@@ -114,7 +114,7 @@ and of reported violations: the table order, then member order within the bundle
 | `incident_finding_mismatch` | the set of `incident.finding_info_list[].uid` ≠ the set of member finding IDs | new |
 | `finding_event_unresolved` | `finding_info.related_events[].uid` is not a member event | yes |
 | `finding_intel_unresolved` | `osint[].uid` is not a carried indicator | yes |
-| `event_entity_unresolved` | an event observable has no entity with the same `observable_type_id` and `key` = `value` | yes (now via observables) |
+| `event_entity_unresolved` | an event observable has no entity of the type derived from its (`name`, `type_id`) with the same `observable_type_id` and `key` = `value` (narrowed 2026-12-04, plan 0006 step C2b, ADR 0012 §4) | yes (now via observables) |
 | `technique_finding_unresolved` | a chain step cites a finding that is not a member | yes |
 | `claim_evidence_unresolved` | an analysis claim cites an ID that is not a member event, entity, finding or indicator | yes |
 | `analysis_incident_mismatch` | an analysis note's `incident_ref` ≠ `bundle.id` | yes |

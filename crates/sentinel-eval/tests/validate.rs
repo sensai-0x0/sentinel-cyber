@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use sentinel_core::udm::{EntityType, ids};
 use sentinel_eval::UdmSchema;
 use sentinel_eval::validate::{ValidateReport, validate_paths};
 
@@ -148,6 +149,78 @@ fn observable_without_entity_is_reported_without_its_value() {
             "observable values are not echoed: {line}"
         );
     }
+}
+
+const DNS_EVENT: &str = "evt--0d8ab972-9305-5b97-9324-a44dc5e46341";
+const QUERY: &str = "updates.vendor.example";
+
+fn append(path: &Path, values: &[serde_json::Value]) {
+    let mut text = fs::read_to_string(path).unwrap();
+    for v in values {
+        text.push_str(&serde_json::to_string(v).unwrap());
+        text.push('\n');
+    }
+    fs::write(path, text).unwrap();
+}
+
+fn entity_line(entity_type: EntityType, observable_type_id: i64, key: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": ids::entity_id(entity_type, key),
+        "udm_version": "2",
+        "type": entity_type.as_str(),
+        "key": key,
+        "observable_type_id": observable_type_id,
+    })
+}
+
+/// ADR 0012 §4: a `query.hostname` observable resolves to a `domain` entity only, not to a
+/// `host` with the same `type_id` and key.
+#[test]
+fn query_hostname_with_only_a_host_entity_is_reported() {
+    let dir = copy_scenario("validate-dns-host-only");
+    // The DNS example, without lineage (the scenario has no raw record for it).
+    let mut dns = example("event-dns.json");
+    dns["metadata"]
+        .as_object_mut()
+        .unwrap()
+        .remove("original_event_uid");
+    append(&dir.join("events.ndjson"), &[dns]);
+    append(
+        &dir.join("entities.ndjson"),
+        &[
+            entity_line(EntityType::Ip, 2, "203.0.113.25"),
+            entity_line(EntityType::Host, 1, QUERY),
+        ],
+    );
+    let report = validate(std::slice::from_ref(&dir));
+    let found = lines(&report);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(
+        found[0].contains(&format!(
+            "{DNS_EVENT}: observables[1] (type_id 1) resolves to no entity in entities.ndjson"
+        )),
+        "{}",
+        found[0]
+    );
+    assert!(!found[0].contains("updates"), "{}", found[0]);
+    assert!(!found[0].contains("query"), "{}", found[0]);
+    // The CLI reports the same problem and fails.
+    let (code, out) = cli(&["validate", dir.to_str().unwrap()]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("FAIL: 1 problem(s)"), "{out}");
+    assert!(
+        out.contains("observables[1] (type_id 1) resolves to no entity in entities.ndjson"),
+        "{out}"
+    );
+    // Adding the domain entity resolves it.
+    append(
+        &dir.join("entities.ndjson"),
+        &[entity_line(EntityType::Domain, 1, QUERY)],
+    );
+    let report = validate(std::slice::from_ref(&dir));
+    assert!(report.is_clean(), "{:#?}", lines(&report));
+    let (code, out) = cli(&["validate", dir.to_str().unwrap()]);
+    assert_eq!(code, 0, "{out}");
 }
 
 #[test]

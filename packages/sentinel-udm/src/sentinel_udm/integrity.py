@@ -51,6 +51,7 @@ from enum import StrEnum
 from itertools import pairwise
 from typing import TYPE_CHECKING
 
+from sentinel_udm.model import entity_type_of_observable
 from sentinel_udm.primitives import (
     FORWARDED_SEVERITY_IDS,
     ORIGIN_LABEL_PREFIX,
@@ -62,7 +63,7 @@ from sentinel_udm.primitives import (
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
-    from sentinel_udm.model import IncidentBundle
+    from sentinel_udm.model import EntityType, IncidentBundle
     from sentinel_udm.ocsf import BaseEvent
 
 
@@ -257,15 +258,18 @@ def _finding_intel(bundle: IncidentBundle) -> Iterator[Violation]:
 
 
 def _event_entities(bundle: IncidentBundle) -> Iterator[Violation]:
-    entities = {(e.observable_type_id, e.key) for e in bundle.entities}
+    # ADR 0012 §4: an observable resolves to an entity whose type is the one its (name, type_id)
+    # derives, with the same observable_type_id and key. No derived type resolves to nothing.
+    entities = {(e.type, e.observable_type_id, e.key) for e in bundle.entities}
     for event in bundle.events:
-        # First position of each distinct (type_id, value). The value is event content, so the
-        # detail names the observable's position and type only, never its value.
-        first_seen: dict[tuple[int, str], int] = {}
+        # First position of each distinct (derived type, type_id, value). The name and value are
+        # event content, so the detail names the observable's position and type_id only.
+        first_seen: dict[tuple[EntityType | None, int, str], int] = {}
         for index, observable in enumerate(event.observables):
-            first_seen.setdefault((observable.type_id, observable.value), index)
-        for (type_id, value), index in first_seen.items():
-            if (type_id, value) not in entities:
+            entity_type = entity_type_of_observable(observable.name, observable.type_id)
+            first_seen.setdefault((entity_type, observable.type_id, observable.value), index)
+        for (entity_type, type_id, value), index in first_seen.items():
+            if entity_type is None or (entity_type, type_id, value) not in entities:
                 yield Violation(
                     ViolationCode.EVENT_ENTITY_UNRESOLVED,
                     event.uid,

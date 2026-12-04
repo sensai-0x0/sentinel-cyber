@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use sentinel_core::udm::{
     BenignRef, EventId, IncidentMessage, IntegrityViolation, KindError, ObjectKind, OcsfEvent,
-    RawRecord, Scenario, check_integrity, ids,
+    RawRecord, ResolutionKey, Scenario, check_integrity, ids,
 };
 
 use crate::load::{self, Format, Obj, id_of, kind_of, read_lines};
@@ -533,15 +533,17 @@ fn duplicate_ids(
     }
 }
 
-/// Each event's lineage resolves to a raw record, and each observable to an entity.
+/// Each event's lineage resolves to a raw record, and each observable to an entity: the one
+/// with the observable's derived entity type, `type_id` and `value` as key (ADR 0012 §4, the
+/// rule of integrity's `event_entity_unresolved`).
 fn event_references(files: &ScenarioFiles<'_>, problems: &mut Vec<Problem>) {
     let raw_ids = files.raw.ids();
-    let entity_keys: HashSet<(i64, &str)> = files
+    let entity_keys: HashSet<ResolutionKey<'_>> = files
         .entities
         .objects
         .iter()
         .filter_map(|o| match &o.obj {
-            Obj::Entity(e) => Some((e.observable_type_id, e.key.as_str())),
+            Obj::Entity(e) => Some(e.resolution_key()),
             _ => None,
         })
         .collect();
@@ -557,12 +559,20 @@ fn event_references(files: &ScenarioFiles<'_>, problems: &mut Vec<Problem>) {
                 files.raw.describe("raw")
             )));
         }
-        // The value is event content: name the observable's position and type, never its
-        // value (as integrity's event_entity_unresolved does).
+        // First position of each distinct (derived entity type, type_id, value). The value and
+        // name are event content: name the observable's position and type, never its value or
+        // name (as integrity's event_entity_unresolved does).
         let mut seen = HashSet::new();
         for (index, observable) in base.observables.iter().enumerate() {
-            let key = (observable.type_id, observable.value.as_str());
-            if seen.insert(key) && !entity_keys.contains(&key) {
+            let resolves = observable
+                .resolution_key()
+                .is_some_and(|k| entity_keys.contains(&k));
+            let first = seen.insert((
+                observable.entity_type(),
+                observable.type_id,
+                observable.value.as_str(),
+            ));
+            if first && !resolves {
                 problems.push(at(format!(
                     "observables[{index}] (type_id {}) resolves to no entity in {}",
                     observable.type_id,

@@ -275,11 +275,14 @@ decides:
 type without reading the name; a shared one gives the type whose `names` list the name; anything else
 gives none. The table is descriptive: nothing yet enforces it on `Entity.observable_type_id`.
 
-Resolution today: an observable resolves to an entity when its `type_id` equals the entity's
-`observable_type_id` and its `value` equals the entity's `key`. Plan 0006 step C2b narrows this to
-the derived entity type as well, so a shared `type_id` cannot resolve a domain observable to a host
-entity; until C2b lands, no normaliser emits a `domain`, `url` or `cloud_resource` observable
-(plan 0006, Rollout; steps C8, C11, C14 and C15 need C2b).
+Resolution (ADR 0012 §4, plan 0006 step C2b): an event observable resolves to an entity when the
+entity's `type` is the type derived from the observable's (`name`, `type_id`), its
+`observable_type_id` equals the observable's `type_id`, and its `key` equals the observable's
+`value`. An observable with no derived type resolves to nothing. So a shared `type_id` cannot
+resolve a domain observable to a host entity. Both mirrors expose the match as a resolution key
+(`Observable::resolution_key` and `Entity::resolution_key` in Rust; `_event_entities` in
+`sentinel_udm.integrity`). Producers of `domain`, `url` and `cloud_resource` observables come after
+this change (plan 0006, Rollout; steps C8, C11, C14 and C15).
 
 Entity keys, as the reference generator and the mappings define them: a host is the lower-cased
 host name the source vouches for (never a NetBIOS workstation name); a user is
@@ -446,7 +449,7 @@ reference is reported once per citing object.
 | 6 | `incident_finding_mismatch` | The set of `incident.finding_info_list[].uid` ≠ the set of member finding IDs. | the bundle ID |
 | 7 | `finding_event_unresolved` | A `finding_info.related_events[].uid` is not a member event. | the finding ID |
 | 8 | `finding_intel_unresolved` | An `osint[].uid` is not a carried indicator. | the finding ID |
-| 9 | `event_entity_unresolved` | An event observable has no entity with the same `observable_type_id` and `key` = `value`. | the event ID |
+| 9 | `event_entity_unresolved` | An event observable has no entity whose `type` is the one derived from the observable's (`name`, `type_id`), with the same `observable_type_id` and `key` = `value` (narrowed by plan 0006 step C2b, ADR 0012 §4). | the event ID |
 | 10 | `technique_finding_unresolved` | A chain step cites a finding that is not a member. | the step's technique ID |
 | 11 | `claim_evidence_unresolved` | An analysis claim cites an ID that is not a member event, entity, finding or indicator. | the note ID |
 | 12 | `analysis_incident_mismatch` | A note's `incident_ref` ≠ `bundle.id`. | the note ID |
