@@ -437,25 +437,49 @@ const CONTENT_WORDS: &[&str] = &[
     "prompt",
     "url",
 ];
-/// Whole `.` segments that name event content but whose words alone are too common.
-const CONTENT_SEGMENTS: &[&str] = &["data", "record", "user_agent", "event_data", "data_base64"];
-/// Words that name label material: ground truth, the simulator seed, verdicts and indicators
-/// (rules/security.md, "Labels are secrets too").
-const LABEL_WORDS: &[&str] = &[
+/// Whole `.` segments that name event content but whose words alone are too common
+/// (`message_id`, `msg_count` and `text_len` stay).
+const CONTENT_SEGMENTS: &[&str] = &[
+    "data",
+    "record",
+    "user_agent",
+    "http_user_agent",
+    "event_data",
+    "data_base64",
+    "message",
+    "msg",
+    "text",
+];
+/// Stems that name label material: ground truth, the simulator seed and random state, verdicts
+/// and indicators (rules/security.md, "Labels are secrets too"). Matched inside each word
+/// (`randomseed`, `scenarioid`); [`LABEL_JOINED_STEMS`] across words too. Not every stem across
+/// words: `use_edge` would hold `seed`.
+const LABEL_STEMS: &[&str] = &[
     "seed",
     "scenario",
-    "scenarios",
-    "ground",
-    "truth",
+    "groundtruth",
+    "randomstate",
     "label",
-    "labels",
-    "expected",
     "verdict",
-    "verdicts",
     "malicious",
     "planted",
     "indicator",
-    "indicators",
+];
+/// Label stems of two words, matched in the key with `.` and `_` removed (`ground_truth`,
+/// `random_state`).
+const LABEL_JOINED_STEMS: &[&str] = &["groundtruth", "randomstate"];
+/// Label words too short to match inside other words: `rng` (random generator state), `ioc`.
+const LABEL_WORDS: &[&str] = &["ground", "truth", "expected", "rng", "ioc", "iocs"];
+/// Whole words that name a secret without a stem above.
+const SECRET_WORDS: &[&str] = &["signature"];
+/// Words before a last word `key` that name a lookup key, not key material.
+const NOT_SECRET_KEY_KINDS: &[&str] = &[
+    "routing",
+    "partition",
+    "sort",
+    "cache",
+    "idempotency",
+    "dedup",
 ];
 
 /// Whether the value under `key` is withheld whatever it is. `value` only matters for a token
@@ -471,10 +495,25 @@ fn redact_key(key: &str, value: &Value) -> bool {
         || words.iter().any(|w| {
             !NOT_SECRET_WORDS.contains(w) && SHORT_SECRET_STEMS.iter().any(|s| w.contains(s))
         })
-        || words
-            .iter()
-            .any(|w| CONTENT_WORDS.contains(w) || LABEL_WORDS.contains(w))
+        || key_material(&words)
+        || words.iter().any(|w| {
+            SECRET_WORDS.contains(w)
+                || CONTENT_WORDS.contains(w)
+                || LABEL_WORDS.contains(w)
+                || LABEL_STEMS.iter().any(|s| w.contains(s))
+        })
+        || LABEL_JOINED_STEMS.iter().any(|s| joined.contains(s))
         || key.split('.').any(|seg| CONTENT_SEGMENTS.contains(&seg))
+}
+
+/// A key whose last word is `key` (`encryption_key`, `ssh_key`, `hmac_key`, `key`), unless the
+/// word before names a lookup key (`routing_key`, `sort_key`).
+fn key_material(words: &[&str]) -> bool {
+    match words {
+        [.., before, "key"] => !NOT_SECRET_KEY_KINDS.contains(before),
+        [.., "key"] => true,
+        _ => false,
+    }
 }
 
 fn clean_attributes(input: Map<String, Value>, flags: &mut Flags) -> BTreeMap<String, Value> {
@@ -622,6 +661,55 @@ mod tests {
             assert!(!redact_key(key, &Value::from(512)), "{key} redacted");
         }
         assert!(redact_key("access_tokens", &text));
+    }
+
+    /// Re-review L-4: label stems inside words, more seed and indicator names, keys whose last
+    /// word is `key`, signatures, and content segments; and their look-alikes.
+    #[test]
+    fn key_material_seeds_indicators_and_content_segments_are_redacted() {
+        let text = Value::from("x");
+        for key in [
+            "groundtruth",
+            "randomseed",
+            "random_seed",
+            "random_state",
+            "rng",
+            "rng_state",
+            "ioc",
+            "iocs",
+            "ioc_list",
+            "encryption_key",
+            "ssh_key",
+            "master_key",
+            "hmac_key",
+            "key",
+            "signature",
+            "request_signature",
+            "message",
+            "msg",
+            "text",
+            "http_user_agent",
+            "email.text",
+        ] {
+            assert!(redact_key(key, &text), "{key} kept");
+        }
+        for key in [
+            "message_id",
+            "msg_count",
+            "text_len",
+            "key_id",
+            "keys_loaded",
+            "routing_key",
+            "partition_key",
+            "sort_key",
+            "cache_key",
+            "idempotency_key",
+            "background_task",
+            "strong_count",
+            "succeeded",
+        ] {
+            assert!(!redact_key(key, &text), "{key} redacted");
+        }
     }
 
     fn value_after(s: &str) -> (Value, Flags) {

@@ -1116,6 +1116,60 @@
      "sentinel.log.redacted": true
     }
    }
+  },
+  {
+   "name": "label_seed_indicator_key_and_content_names_are_redacted",
+   "raw": {
+    "time": 1796342400000000000,
+    "message": "m",
+    "scope": "s",
+    "attributes": {
+     "groundtruth": "x",
+     "randomseed": "x",
+     "random_state": "x",
+     "rng": "x",
+     "iocs": "x",
+     "encryption_key": "x",
+     "ssh_key": "x",
+     "signature": "x",
+     "msg": "x",
+     "text": "x",
+     "http_user_agent": "x",
+     "routing_key": "sentinel.incidents.high",
+     "message_id": "inc-1",
+     "key_id": "k1"
+    }
+   },
+   "expected": {
+    "log_version": 1,
+    "timestamp": "2026-12-04T00:00:00.000000Z",
+    "observed_timestamp": "2026-12-04T00:00:00.000000Z",
+    "severity_number": 9,
+    "severity_text": "INFO",
+    "body": "m",
+    "scope": "s",
+    "resource": {
+     "service.name": "sentinel-test",
+     "service.version": "0.0.0"
+    },
+    "attributes": {
+     "groundtruth": "[redacted]",
+     "randomseed": "[redacted]",
+     "random_state": "[redacted]",
+     "rng": "[redacted]",
+     "iocs": "[redacted]",
+     "encryption_key": "[redacted]",
+     "ssh_key": "[redacted]",
+     "signature": "[redacted]",
+     "msg": "[redacted]",
+     "text": "[redacted]",
+     "http_user_agent": "[redacted]",
+     "routing_key": "sentinel.incidents.high",
+     "message_id": "inc-1",
+     "key_id": "k1",
+     "sentinel.log.redacted": true
+    }
+   }
   }
  ]
 }
