@@ -43,6 +43,9 @@ Template:
 generators. Fix what stopped them running, prove them with a test, and retire the branch that
 still carried restricted ground truth.
 
+**Finding.** The branch's ground truth is also in the published history of `develop` and `main`.
+Recorded in the hourly record; the history rewrite is left to the owner.
+
 ---
 
 ### 0003 · 2026-12-04 02:57Z · One develop, no forks in the timeline
