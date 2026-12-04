@@ -40,9 +40,13 @@ Then, across the library, what the schema cannot express:
   the work tree's lock alone. `--write-lock` applies the same rules, tombstones removed ids, and
   refuses rather than writing a lock the gate would reject.
 - **Coverage.** `fingerprints/coverage.json` links every rule to true-positive and true-negative
-  events in scenarios under `siem/incoming/synthetic/scenarios/`. Every rule has at least one
-  true positive; a rule without a true negative must say why in `gap`, and the gate prints it.
-  Every linked event exists in its scenario. Rule files never name a scenario.
+  events in scenarios under `siem/incoming/synthetic/scenarios/`. Every linked event exists in
+  its scenario and is of the rule's kind: its class and named activities (for a sequence, some
+  step's; for an atomic rule, an event carrying one of its fields). A true negative is never an
+  event the committed scenario.json expects in an attack. Every rule has a true positive. A `gap`
+  says what is missing; it is required when a rule has no true negative, or when a critical rule
+  has fewer than three benign look-alikes, and the gate prints every gap on every run. Rule
+  files never name a scenario.
 
 The pinned catalogues come from `.cache/` (`scripts/fetch-attack.sh`, `fetch-atlas.sh`,
 `fetch-ocsf.sh`); a missing catalogue is a failure, never a skip.
@@ -107,12 +111,17 @@ Rule = dict[str, Any]
 
 @dataclass(frozen=True)
 class OcsfClass:
-    """One OCSF class: its activity names (snake case) and a field resolver."""
+    """One OCSF class: its uid, activity ids by snake-case name, and a field resolver."""
 
-    activities: frozenset[str]
+    uid: int
+    activity_ids: Mapping[str, int]
     # Dotted path -> type: "ip_t" for IP addresses, else the base type (string_t, integer_t, ...),
     # "object" for objects; None when the path is not an attribute of the class.
     resolve: Callable[[str], str | None]
+
+    @property
+    def activities(self) -> frozenset[str]:
+        return frozenset(self.activity_ids)
 
 
 @dataclass(frozen=True)
@@ -506,21 +515,94 @@ def load_baseline(root: Path, ref: str) -> tuple[Baseline | None, list[str]]:
 
 
 # --- coverage -----------------------------------------------------------------------------------
-def _scenario_events(
-    scenarios: Path, name: str, cache: dict[str, set[str] | None]
-) -> set[str] | None:
-    if name not in cache:
-        path = scenarios / name / "events.ndjson"
-        try:
-            lines = path.read_text(encoding="utf-8").splitlines()
-            cache[name] = {json.loads(line)["metadata"]["uid"] for line in lines if line.strip()}
-        except (OSError, ValueError, KeyError, TypeError):
-            cache[name] = None
-    return cache[name]
+LOOK_ALIKES_FOR_CRITICAL = 3  # evals.md: at least three benign look-alikes for a Critical rule
+EventTest = Callable[[Mapping[str, Any]], str | None]  # None when the event fits, else why not
+
+
+@dataclass(frozen=True)
+class _Scenario:
+    events: Mapping[str, Mapping[str, Any]]  # by metadata.uid
+    # Events the committed scenario.json expects in an attack (event_refs, and raw_refs resolved
+    # through metadata.original_event_uid); None when scenario.json cannot be read.
+    expected: frozenset[str] | None
+
+
+def _load_scenario(scenarios: Path, name: str) -> _Scenario | None:
+    try:
+        lines = (scenarios / name / "events.ndjson").read_text(encoding="utf-8").splitlines()
+        loaded = [json.loads(line) for line in lines if line.strip()]
+        events = {str(e["metadata"]["uid"]): e for e in loaded}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    try:
+        truth = json.loads((scenarios / name / "scenario.json").read_text(encoding="utf-8"))
+        incidents = truth["expected_incidents"]
+        refs = {str(r) for i in incidents for r in i.get("event_refs") or []}
+        raws = {str(r) for i in incidents for r in i.get("raw_refs") or []}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return _Scenario(events, None)
+    by_raw = {
+        uid
+        for uid, e in events.items()
+        if isinstance(e.get("metadata"), dict) and e["metadata"].get("original_event_uid") in raws
+    }
+    return _Scenario(events, frozenset(refs | by_raw))
+
+
+def _get(event: Mapping[str, Any], path: str) -> object:
+    node: object = event
+    for part in path.split("."):
+        if not isinstance(node, dict):
+            return None
+        node = node.get(part)
+    return node
+
+
+def _of_kind(match: Mapping[str, Any], cat: Catalogues) -> Callable[[Mapping[str, Any]], bool]:
+    """Whether an event is of a behavioural match's class and (if named) activities."""
+    cls = cat.classes.get(match["class"])
+    named = match.get("activity", [])
+    ids = {cls.activity_ids[a] for a in named if a in cls.activity_ids} if cls else set()
+
+    def fits(event: Mapping[str, Any]) -> bool:
+        return (
+            cls is not None
+            and event.get("class_uid") == cls.uid
+            and (not named or event.get("activity_id") in ids)
+        )
+
+    return fits
+
+
+def _event_test(rule: Rule, rules: Mapping[str, Rule], cat: Catalogues) -> EventTest:
+    """What makes an event a fair true positive or true negative for this rule (H4)."""
+    if "match" in rule:
+        fits = _of_kind(rule["match"], cat)
+        return lambda e: None if fits(e) else "not of the rule's class and activity"
+    if "sequence" in rule:
+        steps = [rules.get(s["ref"]) for s in rule["sequence"]["steps"]]
+        tests = [_of_kind(s["match"], cat) for s in steps if s is not None and "match" in s]
+        return lambda e: (
+            None if any(t(e) for t in tests) else "not of any step's class and activity"
+        )
+    if "atomic" in rule:
+        fields = rule["atomic"]["fields"]
+        return lambda e: (
+            None
+            if any(_get(e, f) is not None for f in fields)
+            else "carries none of the rule's atomic fields"
+        )
+    return lambda _e: None
 
 
 def _check_links(
-    links: object, at: str, scenarios: Path, cache: dict[str, set[str] | None]
+    links: object,
+    at: str,
+    scenarios: Path,
+    cache: dict[str, _Scenario | None],
+    test: EventTest,
+    *,
+    negative: bool,
 ) -> tuple[list[str], set[tuple[str, str]]]:
     """Problems in a list of {scenario, events} links, and the (scenario, event) pairs."""
     if not isinstance(links, list):
@@ -539,22 +621,47 @@ def _check_links(
         if not isinstance(events, list) or not events:
             problems.append(f"{loc}/events: must be a non-empty list")
             continue
-        known = _scenario_events(scenarios, name, cache)
-        if known is None:
+        if name not in cache:
+            cache[name] = _load_scenario(scenarios, name)
+        scenario = cache[name]
+        if scenario is None:
             problems.append(f"{loc}/scenario: no readable events.ndjson in that scenario")
             continue
+        if negative and scenario.expected is None:
+            problems.append(f"{loc}/scenario: no readable scenario.json to check negatives against")
+            continue
         for j, event in enumerate(events):
-            if not isinstance(event, str) or not EVENT_ID.match(event) or event not in known:
-                problems.append(f"{loc}/events/{j}: not an event of the scenario")
+            why = _claim_problem(scenario, event, test, negative=negative)
+            if why is None:
+                pairs.add((name, str(event)))
             else:
-                pairs.add((name, event))
+                problems.append(f"{loc}/events/{j}: {why}")
     return problems, pairs
 
 
+def _claim_problem(
+    scenario: _Scenario, event: object, test: EventTest, *, negative: bool
+) -> str | None:
+    """Why one linked event cannot back the claim, or None when it can."""
+    found = scenario.events.get(event) if isinstance(event, str) else None
+    if found is None or not EVENT_ID.match(str(event)):
+        return "not an event of the scenario"
+    why = test(found)
+    if why is not None:
+        return why
+    if negative and scenario.expected is not None and event in scenario.expected:
+        return "an expected attack event, not a true negative"
+    return None
+
+
 def check_coverage(
-    library: Path, scenarios: Path, rules: Mapping[str, Rule], where: Mapping[str, str]
+    library: Path,
+    scenarios: Path,
+    rules: Mapping[str, Rule],
+    where: Mapping[str, str],
+    cat: Catalogues,
 ) -> tuple[list[str], list[str]]:
-    """Coverage problems, and the ids of rules whose true-negative gap is declared."""
+    """Coverage problems, and the ids of rules that declare a coverage gap."""
     path = library / COVERAGE_NAME
     name = f"fingerprints/{COVERAGE_NAME}"
     if not path.is_file():
@@ -573,7 +680,7 @@ def check_coverage(
     problems = [f"{name}: {unknown} entr(ies) under rules name no valid rule"] if unknown else []
     problems += [f"{where[i]}: no entry in {name}" for i in sorted(set(rules) - set(entries))]
     gaps: list[str] = []
-    cache: dict[str, set[str] | None] = {}
+    cache: dict[str, _Scenario | None] = {}
     for rule_id in sorted(set(entries) & set(rules)):
         entry, at = entries[rule_id], f"{name}: rules/{rule_id}"
         if not isinstance(entry, dict) or not set(entry) <= {
@@ -583,12 +690,18 @@ def check_coverage(
         }:
             problems.append(f"{at}: keys are true_positive, true_negative and gap")
             continue
+        test = _event_test(rules[rule_id], rules, cat)
         found, tp = _check_links(
-            entry.get("true_positive"), f"{at}/true_positive", scenarios, cache
+            entry.get("true_positive"),
+            f"{at}/true_positive",
+            scenarios,
+            cache,
+            test,
+            negative=False,
         )
         problems += found
         found, tn = _check_links(
-            entry.get("true_negative"), f"{at}/true_negative", scenarios, cache
+            entry.get("true_negative"), f"{at}/true_negative", scenarios, cache, test, negative=True
         )
         problems += found
         if not entry.get("true_positive"):
@@ -596,13 +709,22 @@ def check_coverage(
         if tp & tn:
             problems.append(f"{at}: an event is both a true positive and a true negative")
         gap = entry.get("gap")
-        if entry.get("true_negative"):
-            if gap is not None:
-                problems.append(f"{at}/gap: only for a rule with no true negative")
-        elif isinstance(gap, str) and gap.strip():
-            gaps.append(rule_id)
-        else:
+        has_gap = isinstance(gap, str) and bool(gap.strip())
+        if gap is not None and not has_gap:
+            problems.append(f"{at}/gap: must say what is missing")
+        if not entry.get("true_negative") and not has_gap:
             problems.append(f"{at}/true_negative: none, and no gap says why")
+        if (
+            rules[rule_id]["severity_floor"] == "critical"
+            and len(tn) < LOOK_ALIKES_FOR_CRITICAL
+            and not has_gap
+        ):
+            problems.append(
+                f"{at}: a critical rule needs {LOOK_ALIKES_FOR_CRITICAL} benign look-alikes "
+                f"({len(tn)} linked), and no gap says what is missing"
+            )
+        if has_gap:
+            gaps.append(rule_id)
     return problems, gaps
 
 
@@ -680,12 +802,12 @@ def check(
     problems += check_ocsf(rules, where, catalogues)
     found, lock_note = check_lock(library, rules, where, baseline)
     problems += found
-    found, gaps = check_coverage(library, scenarios, rules, where)
+    found, gaps = check_coverage(library, scenarios, rules, where, catalogues)
     problems += found
     problems += _scenario_names_in_rules(result.paths, scenarios, where)
     note = "; ".join(n for n in (result.note, lock_note) if n)
     if gaps:
-        note += f"; {len(gaps)} without a true negative yet (coverage gap): {', '.join(gaps)}"
+        note += f"; {len(gaps)} with a coverage gap: {', '.join(gaps)}"
     return problems, note
 
 
@@ -806,8 +928,8 @@ def _ocsf_classes(root: Path, ocsf_dir: Path) -> dict[str, OcsfClass]:
     classes: dict[str, OcsfClass] = {}
     for name in ocsf.class_by_uid().values():
         enum = ocsf.event(name).get("activity_id", {}).get("enum", {})
-        acts = {snake(v["caption"]) for v in enum.values()} | {"unknown", "other"}
-        classes[name] = OcsfClass(frozenset(acts), resolver(name))
+        acts = {snake(v["caption"]): int(k) for k, v in enum.items()} | {"unknown": 0, "other": 99}
+        classes[name] = OcsfClass(int(ocsf.class_uid(name)), acts, resolver(name))
     return classes
 
 

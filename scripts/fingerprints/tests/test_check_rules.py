@@ -18,9 +18,34 @@ import check_rules as cr
 REPO = Path(__file__).resolve().parents[3]
 SCHEMA = REPO / "fingerprints" / "rule.schema.json"
 SCENARIO = "demo-scenario"
-EVT_TP = "evt--00000000-0000-5000-8000-000000000001"
-EVT_TN = "evt--00000000-0000-5000-8000-000000000002"
-EVT_SEQ = "evt--00000000-0000-5000-8000-000000000003"
+EVT_TP = "evt--00000000-0000-5000-8000-000000000001"  # process open
+EVT_TN = "evt--00000000-0000-5000-8000-000000000002"  # process open
+EVT_LAUNCH = "evt--00000000-0000-5000-8000-000000000003"  # process launch
+EVT_AUTH_TP = "evt--00000000-0000-5000-8000-000000000004"  # logon
+EVT_AUTH_TN = "evt--00000000-0000-5000-8000-000000000005"  # logon
+EVT_NET_TP = "evt--00000000-0000-5000-8000-000000000006"  # network open, with dst_endpoint.ip
+EVT_NET_TN = "evt--00000000-0000-5000-8000-000000000007"  # network open, with dst_endpoint.ip
+EVT_NET_BARE = "evt--00000000-0000-5000-8000-000000000008"  # network open, no IP
+EVT_ATTACK = "evt--00000000-0000-5000-8000-000000000009"  # process open, an expected event
+EVT_ATTACK_RAW = "evt--00000000-0000-5000-8000-00000000000a"  # process open, expected by raw ref
+EVT_OPEN_2 = "evt--00000000-0000-5000-8000-00000000000b"  # process open
+EVT_OPEN_3 = "evt--00000000-0000-5000-8000-00000000000c"  # process open
+RAW_REF = "log--00000000-0000-5000-8000-00000000000a"
+OPEN, LAUNCH, LOGON, NET = (1007, 3), (1007, 1), (3002, 1), (4001, 1)
+EVENTS: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {
+    EVT_TP: (OPEN, {}),
+    EVT_TN: (OPEN, {}),
+    EVT_LAUNCH: (LAUNCH, {}),
+    EVT_AUTH_TP: (LOGON, {}),
+    EVT_AUTH_TN: (LOGON, {}),
+    EVT_NET_TP: (NET, {"dst_endpoint": {"ip": "203.0.113.5"}}),
+    EVT_NET_TN: (NET, {"dst_endpoint": {"ip": "198.51.100.7"}}),
+    EVT_NET_BARE: (NET, {"dst_endpoint": {"port": 443}}),
+    EVT_ATTACK: (OPEN, {}),
+    EVT_ATTACK_RAW: (OPEN, {"metadata": {"original_event_uid": RAW_REF}}),
+    EVT_OPEN_2: (OPEN, {}),
+    EVT_OPEN_3: (OPEN, {}),
+}
 
 TYPES = {
     "process_activity": {
@@ -40,8 +65,11 @@ TYPES = {
 }
 
 
-def _class(name: str, activities: set[str]) -> cr.OcsfClass:
-    return cr.OcsfClass(frozenset(activities | {"unknown", "other"}), TYPES[name].get)
+UIDS = {"process_activity": 1007, "network_activity": 4001, "authentication": 3002}
+
+
+def _class(name: str, activities: dict[str, int]) -> cr.OcsfClass:
+    return cr.OcsfClass(UIDS[name], activities | {"unknown": 0, "other": 99}, TYPES[name].get)
 
 
 FAKE = cr.Catalogues(
@@ -55,9 +83,9 @@ FAKE = cr.Catalogues(
     tactics=frozenset({"TA0006", "TA0008", "TA0011", "AML.TA0005"}),
     with_subtechniques=frozenset({"T1003"}),
     classes={
-        "process_activity": _class("process_activity", {"launch", "open"}),
-        "network_activity": _class("network_activity", {"open"}),
-        "authentication": _class("authentication", {"logon"}),
+        "process_activity": _class("process_activity", {"launch": 1, "open": 3}),
+        "network_activity": _class("network_activity", {"open": 1}),
+        "authentication": _class("authentication", {"logon": 1}),
     },
 )
 
@@ -124,17 +152,57 @@ def _rules() -> dict[str, dict[str, Any]]:
     }
 
 
+def _link(*events: str) -> list[dict[str, Any]]:
+    return [{"scenario": SCENARIO, "events": list(events)}]
+
+
+# Default links per kind of rule: events of the rule's own class and activity.
+LINKS = {
+    "process_activity": (_link(EVT_TP), _link(EVT_TN)),
+    "authentication": (_link(EVT_AUTH_TP), _link(EVT_AUTH_TN)),
+    "network_activity": (_link(EVT_NET_TP), _link(EVT_NET_TN)),
+    "sequence": (_link(EVT_TP, EVT_AUTH_TP), _link(EVT_AUTH_TN)),
+}
+KIND = {"fp-step-b": "authentication", "fp-atomic": "network_activity", "fp-seq": "sequence"}
+
+
+def _kind(body: object) -> str:
+    if not isinstance(body, dict):
+        return "process_activity"
+    if body.get("layer") in {"sequence", "atomic"}:
+        return "sequence" if body["layer"] == "sequence" else "network_activity"
+    match = body.get("match")
+    return str(match.get("class")) if isinstance(match, dict) else "process_activity"
+
+
+def _entry(kind: str) -> dict[str, Any]:
+    tp, tn = LINKS.get(kind, LINKS["process_activity"])
+    return {"true_positive": tp, "true_negative": tn}
+
+
 def _coverage(rule_ids: list[str]) -> dict[str, Any]:
-    link = {"scenario": SCENARIO, "events": [EVT_TP]}
-    return {
-        "rules": {
-            i: {
-                "true_positive": [link],
-                "true_negative": [{"scenario": SCENARIO, "events": [EVT_TN]}],
-            }
-            for i in rule_ids
-        }
+    return {"rules": {i: _entry(KIND.get(i, "process_activity")) for i in rule_ids}}
+
+
+def _coverage_of(rules: dict[str, Any]) -> dict[str, Any]:
+    bodies = [b for b in rules.values() if isinstance(b, dict) and "id" in b]
+    return {"rules": {b["id"]: _entry(_kind(b)) for b in bodies}}
+
+
+def _write_scenario(root: Path) -> None:
+    scenario = root / "scenarios" / SCENARIO
+    scenario.mkdir(parents=True)
+    lines = []
+    for uid, ((class_uid, activity_id), extra) in EVENTS.items():
+        event = {"class_uid": class_uid, "activity_id": activity_id, **extra}
+        event["metadata"] = {"uid": uid, **extra.get("metadata", {})}
+        lines.append(json.dumps(event))
+    (scenario / "events.ndjson").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    truth = {
+        "expected_incidents": [{"event_refs": [EVT_ATTACK], "raw_refs": [RAW_REF]}],
+        "benign_refs": [EVT_TN],
     }
+    (scenario / "scenario.json").write_text(json.dumps(truth), encoding="utf-8")
 
 
 def _library(
@@ -158,13 +226,9 @@ def _library(
         cr.write_lock(
             lib, baseline=None
         )  # refused for invalid fixtures; those tests assert on their own problems
-    ids = [b["id"] for b in rules.values() if isinstance(b, dict) and "id" in b]
-    cov = _coverage(ids) if coverage is None else coverage
+    cov = _coverage_of(rules) if coverage is None else coverage
     (lib / "coverage.json").write_text(json.dumps(cov), encoding="utf-8")
-    events = root / "scenarios" / SCENARIO
-    events.mkdir(parents=True)
-    lines = [json.dumps({"metadata": {"uid": e}}) for e in (EVT_TP, EVT_TN, EVT_SEQ)]
-    (events / "events.ndjson").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _write_scenario(root)
     return lib
 
 
@@ -885,9 +949,9 @@ def test_rules_and_coverage_entries_must_agree(tmp_path: Path) -> None:
             {
                 "true_positive": [{"scenario": SCENARIO, "events": [EVT_TP]}],
                 "true_negative": [{"scenario": SCENARIO, "events": [EVT_TN]}],
-                "gap": "why",
+                "gap": "",
             },
-            "gap: only for a rule with no true negative",
+            "gap: must say what is missing",
         ),
         (
             {
@@ -899,7 +963,7 @@ def test_rules_and_coverage_entries_must_agree(tmp_path: Path) -> None:
         (
             {
                 "true_positive": [
-                    {"scenario": SCENARIO, "events": ["evt--00000000-0000-5000-8000-000000000009"]}
+                    {"scenario": SCENARIO, "events": ["evt--00000000-0000-5000-8000-0000000000ff"]}
                 ]
             },
             "true_positive/0/events/0: not an event of the scenario",
@@ -930,8 +994,128 @@ def test_declared_true_negative_gap_passes_and_is_reported(tmp_path: Path) -> No
     }
     problems, note = _coverage_problems(tmp_path, entry)
     assert problems == []
-    assert "1 without a true negative yet" in note
+    assert "1 with a coverage gap: fp-cred-a" in note
+
+
+# H4: a coverage claim must be about an event of the rule's own kind, and a true negative must
+# not be an event the scenario expects in an attack.
+@pytest.mark.parametrize(
+    ("entry", "expected"),
+    [
+        (
+            {"true_positive": _link(EVT_AUTH_TP), "true_negative": _link(EVT_TN)},
+            "true_positive/0/events/0: not of the rule's class and activity",
+        ),
+        (
+            {"true_positive": _link(EVT_TP), "true_negative": _link(EVT_LAUNCH)},
+            "true_negative/0/events/0: not of the rule's class and activity",
+        ),
+        (
+            {"true_positive": _link(EVT_TP), "true_negative": _link(EVT_ATTACK)},
+            "true_negative/0/events/0: an expected attack event, not a true negative",
+        ),
+        (
+            {"true_positive": _link(EVT_TP), "true_negative": _link(EVT_ATTACK_RAW)},
+            "true_negative/0/events/0: an expected attack event, not a true negative",
+        ),
+    ],
+)
+def test_coverage_claims_must_fit_the_rule(
+    tmp_path: Path, entry: dict[str, Any], expected: str
+) -> None:
+    problems, _ = _coverage_problems(tmp_path, entry)
+    assert any(f"rules/fp-cred-a/{expected}" in p for p in problems), problems
+
+
+def test_an_expected_event_can_be_a_true_positive(tmp_path: Path) -> None:
+    entry = {"true_positive": _link(EVT_ATTACK, EVT_ATTACK_RAW), "true_negative": _link(EVT_TN)}
+    assert _coverage_problems(tmp_path, entry)[0] == []
+
+
+def test_a_rule_without_activities_takes_any_activity_of_its_class(tmp_path: Path) -> None:
+    rules = _rules()
+    rules["behavioural/fp-cred-a.json"]["match"].pop("activity")
+    cov = _coverage([b["id"] for b in rules.values()])
+    cov["rules"]["fp-cred-a"] = {"true_positive": _link(EVT_TP), "true_negative": _link(EVT_LAUNCH)}
+    assert _check(_library(tmp_path, rules, coverage=cov))[0] == []
+
+
+def test_sequence_events_must_fit_some_step(tmp_path: Path) -> None:
+    rules = _rules()
+    cov = _coverage([b["id"] for b in rules.values()])
+    cov["rules"]["fp-seq"] = {
+        "true_positive": _link(EVT_TP, EVT_AUTH_TP, EVT_NET_TP),
+        "true_negative": _link(EVT_LAUNCH),
+    }
+    problems, _ = _check(_library(tmp_path, rules, coverage=cov))
+    assert any("rules/fp-seq/true_positive/0/events/2: not of" in p for p in problems), problems
+    assert any("rules/fp-seq/true_negative/0/events/0: not of" in p for p in problems), problems
+    assert not any("events/0: not of" in p and "true_positive" in p for p in problems)
+
+
+def test_atomic_events_must_carry_a_matched_field(tmp_path: Path) -> None:
+    rules = _rules()
+    cov = _coverage([b["id"] for b in rules.values()])
+    cov["rules"]["fp-atomic"] = {
+        "true_positive": _link(EVT_NET_TP),
+        "true_negative": _link(EVT_NET_BARE),
+    }
+    problems, _ = _check(_library(tmp_path, rules, coverage=cov))
+    assert any(
+        "rules/fp-atomic/true_negative/0/events/0: carries none of the rule's atomic fields" in p
+        for p in problems
+    ), problems
+
+
+def test_true_negatives_need_the_scenario_ground_truth(tmp_path: Path) -> None:
+    lib = _library(tmp_path)
+    (tmp_path / "scenarios" / SCENARIO / "scenario.json").unlink()
+    problems, _ = _check(lib)
+    assert any("no readable scenario.json" in p for p in problems), problems
+
+
+# H5: a gap may stand beside true negatives, and a critical rule needs three benign look-alikes.
+def test_gap_beside_true_negatives_passes_and_is_reported(tmp_path: Path) -> None:
+    entry = {"true_positive": _link(EVT_TP), "true_negative": _link(EVT_TN), "gap": "more"}
+    problems, note = _coverage_problems(tmp_path, entry)
+    assert problems == []
+    assert "1 with a coverage gap: fp-cred-a" in note
+
+
+def _critical(tmp_path: Path, entry: dict[str, Any]) -> tuple[list[str], str]:
+    rules = _rules()
+    rules["behavioural/fp-cred-a.json"]["severity_floor"] = "critical"
+    cov = _coverage([b["id"] for b in rules.values()])
+    cov["rules"]["fp-cred-a"] = entry
+    return _check(_library(tmp_path, rules, coverage=cov))
+
+
+def test_critical_rule_with_few_look_alikes_needs_a_gap(tmp_path: Path) -> None:
+    problems, _ = _critical(
+        tmp_path, {"true_positive": _link(EVT_TP), "true_negative": _link(EVT_TN, EVT_OPEN_2)}
+    )
+    assert any(
+        "rules/fp-cred-a: a critical rule needs 3 benign look-alikes (2 linked)" in p
+        for p in problems
+    ), problems
+
+
+def test_critical_rule_with_a_look_alike_gap_passes_and_is_reported(tmp_path: Path) -> None:
+    entry = {
+        "true_positive": _link(EVT_TP),
+        "true_negative": _link(EVT_TN),
+        "gap": "two more look-alikes",
+    }
+    problems, note = _critical(tmp_path, entry)
+    assert problems == []
     assert "fp-cred-a" in note
+
+
+def test_critical_rule_with_three_look_alikes_needs_no_gap(tmp_path: Path) -> None:
+    entry = {"true_positive": _link(EVT_TP), "true_negative": _link(EVT_TN, EVT_OPEN_2, EVT_OPEN_3)}
+    problems, note = _critical(tmp_path, entry)
+    assert problems == []
+    assert "coverage gap" not in note
 
 
 def test_rule_files_must_not_name_scenarios(tmp_path: Path) -> None:
@@ -989,3 +1173,10 @@ def test_pinned_catalogues_resolve_what_the_library_uses() -> None:
     assert process.resolve("process.nope") is None
     assert catalogues.classes["network_activity"].resolve("dst_endpoint.ip") == "ip_t"
     assert "create" in catalogues.classes["windows_service_activity"].activities
+    assert (process.uid, process.activity_ids["open"], process.activity_ids["launch"]) == (
+        1007,
+        3,
+        1,
+    )
+    assert catalogues.classes["windows_service_activity"].uid == 201004
+    assert catalogues.classes["smb_activity"].activity_ids["other"] == 99

@@ -17,8 +17,7 @@
           "scenario": "ws-to-dc-credential-theft",
           "events": [
             "evt--52a343b6-90c2-56c6-8f89-dec425e1c40f",
-            "evt--e1efead9-03ac-5c83-9cd1-9e386c89c14d",
-            "evt--9e321644-213a-567a-b8af-4a0736790246"
+            "evt--e1efead9-03ac-5c83-9cd1-9e386c89c14d"
           ]
         }
       ]
@@ -39,8 +38,7 @@
           "scenario": "ws-to-dc-credential-theft",
           "events": [
             "evt--e1efead9-03ac-5c83-9cd1-9e386c89c14d",
-            "evt--52a343b6-90c2-56c6-8f89-dec425e1c40f",
-            "evt--0674c5e2-91c4-514c-b186-c75a0cf29a2e"
+            "evt--52a343b6-90c2-56c6-8f89-dec425e1c40f"
           ]
         }
       ]
@@ -80,7 +78,8 @@
       ],
       "true_negative": [
         { "scenario": "ws-to-dc-credential-theft", "events": ["evt--e2b385a3-db24-5bb5-8fe6-95f5ba947d3e"] }
-      ]
+      ],
+      "gap": "One weak look-alike: a Kerberos logon on which the chain never starts. Needs an admin using PsExec legitimately (Kerberos, and NTLM by IP address), an SCCM client push over NTLM (logon, ADMIN$, installer service), a PDQ Deploy push, and unrelated logon, share and service events by different users on one host inside the window."
     }
   }
 }

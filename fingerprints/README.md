@@ -155,14 +155,26 @@ the gate would reject, and never edits rules.
 { "rules": { "<id>": {
   "true_positive": [ { "scenario": "<dir>", "events": ["evt--..."] } ],
   "true_negative": [ { "scenario": "<dir>", "events": ["evt--..."] } ],
-  "gap": "only when true_negative is empty: what is missing"
+  "gap": "what coverage is still missing"
 } } }
 ```
 
-A true negative is an event of the rule's own kind (class, and activity where the rule names one)
-that the rule must not match. Every rule needs a true positive. A rule without a true negative must
-say what is missing in `gap`, and the gate prints those rules on every run until the scenario
-exists. Only `verify.sh` and `detection-auditor` read this file. The runtime never does.
+Every linked event must be of the rule's own kind:
+- behavioural: its class, and one of its activities where it names any;
+- sequence: the class and activities of one of its steps;
+- atomic: an event that carries one of its fields.
+
+A true negative is such an event that the rule must not match. It must not be an event the
+scenario expects in an attack: the `event_refs` and `raw_refs` of `expected_incidents` in the
+committed `scenario.json`.
+
+Every rule needs a true positive. A `gap` says what is still missing, and may stand beside true
+negatives. It is required:
+- when a rule has no true negative;
+- when a `critical` rule has fewer than three benign look-alikes (evals.md).
+
+The gate prints every rule with a gap on every run, until the scenarios exist. Only `verify.sh`
+and `detection-auditor` read this file. The runtime never does.
 
 ## The gate
 
