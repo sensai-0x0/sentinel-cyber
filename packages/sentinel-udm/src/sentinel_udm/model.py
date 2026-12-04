@@ -130,6 +130,14 @@ class AnalysisNote(SentinelModel):
     detection_loop: NoteLoop | None = None
     """The loop that produced the note (ADR 0010): inner or middle, never outer."""
 
+    @model_validator(mode="before")
+    @classmethod
+    def _detection_loop_absent_not_null(cls, data: Any) -> Any:
+        """Absent means no loop. An explicit null is schema-invalid, and Rust refuses it too."""
+        if isinstance(data, dict) and "detection_loop" in data and data["detection_loop"] is None:
+            raise ValueError("detection_loop is absent or a loop, never null")
+        return data
+
 
 class IncidentBundle(SentinelModel):
     """Everything one piece of malicious activity is made of, closed under reference."""

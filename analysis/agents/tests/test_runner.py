@@ -268,3 +268,10 @@ def test_an_outer_loop_run_fails_open_without_calling_the_analyst(
     assert result is bundle
     assert analyst.seen == [], "the outer loop never annotates an incident (ADR 0010)"
     assert _last_record(caplog).__dict__["outcome"] == "invalid_loop"
+
+
+def test_loop_is_compared_by_value_not_identity(bundle: IncidentBundle, note: AnalysisNote) -> None:
+    """A note built without validation may hold the plain string; it still matches its loop."""
+    unvalidated = AnalysisNote.model_construct(**{**dict(note), "detection_loop": "middle"})
+    result = _run(FakeAnalyst(note=unvalidated), bundle, detection_loop=DetectionLoop.MIDDLE)
+    assert result is not bundle

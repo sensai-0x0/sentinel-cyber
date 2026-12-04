@@ -117,7 +117,7 @@ def _in_loop(note: AnalysisNote, detection_loop: DetectionLoop) -> AnalysisNote:
     """``note`` stamped with the run's loop if it names none; rejected if it names another."""
     if note.detection_loop is None:
         return note.model_copy(update={"detection_loop": detection_loop})
-    if note.detection_loop is not detection_loop:
+    if note.detection_loop != detection_loop:
         raise NoteRejectedError("loop_mismatch", f"note {note.id} names another detection loop")
     return note
 

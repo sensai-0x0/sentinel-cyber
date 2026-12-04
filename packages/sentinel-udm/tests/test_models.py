@@ -464,3 +464,11 @@ def test_only_inner_and_middle_loops_may_annotate_incidents() -> None:
     assert DetectionLoop.INNER.may_annotate_incidents
     assert DetectionLoop.MIDDLE.may_annotate_incidents
     assert not DetectionLoop.OUTER.may_annotate_incidents
+
+
+def test_detection_loop_null_is_refused_like_the_schema_and_rust() -> None:
+    """Absent means no loop; an explicit null is schema-invalid and Rust refuses it too."""
+    note = _example("analysis-note.json")
+    note["detection_loop"] = None
+    with pytest.raises(ValidationError):
+        AnalysisNote.model_validate(note)
