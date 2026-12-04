@@ -1,0 +1,27 @@
+[package]
+name = "sentinel-pipeline"
+description = "Pipeline runtime for sentineld: sources, sinks, batching, workers, in-order merge, epoch commits and dead letters (plan 0007, ADR 0009)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+sentinel-core.workspace = true
+sentinel-normalise.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+# sync: bounded mpsc, oneshot, watch, Semaphore. time: epoch timers, timeouts, backoff sleeps.
+# rt: spawn_blocking to join worker threads. macros: select! and join!.
+tokio = { workspace = true, features = ["sync", "time", "rt", "macros"] }
+tracing.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+serde_json.workspace = true
+# The multi-thread runtime for the pipeline tests; test-util pauses time in the batcher tests.
+tokio = { workspace = true, features = ["sync", "time", "rt", "rt-multi-thread", "macros", "test-util"] }

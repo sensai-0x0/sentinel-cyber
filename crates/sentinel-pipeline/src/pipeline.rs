@@ -1,0 +1,803 @@
+//! The runtime (plan 0007 §3, ADR 0009 §1–2):
+//!
+//! ```text
+//! source task ──(2W batches, 4W in flight)──► W worker threads ──(2W)──► merge (by batch seq)
+//!    ▲                                                                       │ (commit.queue_batches)
+//!    └──── commit requests ◄──── epoch commit controller ──► Sink ◄──────────┘
+//! ```
+//!
+//! - Every channel is a bounded `tokio::sync::mpsc`. A full channel blocks its sender, and the
+//!   block reaches the source, which stops reading (back-pressure).
+//! - A semaphore of 4W permits is taken when a batch is dispatched and released only when the
+//!   merge hands it on in order, so a slow batch cannot make the merge buffer grow.
+//! - The source task owns the source. It serves the commit controller's commit requests while
+//!   it reads or waits, so a full pipeline never deadlocks against a pending commit.
+//! - Epochs commit strictly in order: dead letters published and confirmed, messages published
+//!   and confirmed, then `Source::commit` with the epoch's last token. Each step retries with
+//!   backoff until it succeeds or the shutdown deadline passes; nothing later is committed
+//!   while an earlier step fails.
+//! - Shutdown: stop reading, drain in-flight batches through the workers, commit the last
+//!   epoch. Past `shutdown.deadline_ms`, stop without committing what is left: it is redelivered.
+
+use std::convert::Infallible;
+use std::fmt;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
+use tracing::{debug, info, warn};
+
+use crate::backoff::Backoff;
+use crate::classify::ClassifyPolicy;
+use crate::config::{ConfigError, PipelineConfig};
+use crate::dead_letter::{DeadLetter, DeadLetterKind};
+use crate::health::Health;
+use crate::merge::{InOrder, MergeError};
+use crate::metrics::{Channel, Metrics};
+use crate::record::{CommitToken, InputRecord};
+use crate::sink::{Sink, SinkError};
+use crate::source::{Source, SourceBatch, SourceError};
+use crate::worker::{EventFn, RecordOutcome, process_record};
+
+/// Ask a running pipeline to shut down.
+#[derive(Debug)]
+pub struct ShutdownTrigger(watch::Sender<bool>);
+
+/// The pipeline's end of [`ShutdownTrigger`].
+#[derive(Debug, Clone)]
+pub struct ShutdownSignal(watch::Receiver<bool>);
+
+/// A trigger and the signal it fires.
+#[must_use]
+pub fn shutdown_channel() -> (ShutdownTrigger, ShutdownSignal) {
+    let (tx, rx) = watch::channel(false);
+    (ShutdownTrigger(tx), ShutdownSignal(rx))
+}
+
+impl ShutdownTrigger {
+    /// Stop reading, drain and commit; abort after `shutdown.deadline_ms`.
+    pub fn shutdown(&self) {
+        self.0.send_replace(true);
+    }
+}
+
+impl ShutdownSignal {
+    /// A signal that never fires (finite sources, tests).
+    #[must_use]
+    pub fn never() -> Self {
+        // With the sender gone, `fired` waits forever.
+        let (_, rx) = watch::channel(false);
+        Self(rx)
+    }
+
+    async fn fired(mut self) {
+        if self.0.wait_for(|fired| *fired).await.is_err() {
+            // The trigger was dropped without firing: nobody can shut down any more.
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+/// How a run ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RunEnd {
+    /// The source ended and every record was committed.
+    EndOfStream,
+    /// Shutdown was requested and every record read was drained and committed.
+    Drained,
+    /// The shutdown deadline passed with records uncommitted; they will be redelivered.
+    DeadlineExceeded { uncommitted_records: u64 },
+    /// A pipeline bug stopped the run; nothing after the fault was committed.
+    Fault(PipelineFault),
+}
+
+/// A bug in the pipeline itself, never a data problem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum PipelineFault {
+    #[error("could not start worker thread {index}")]
+    Spawn { index: usize },
+    #[error("{count} worker thread(s) panicked")]
+    WorkerPanicked { count: usize },
+    #[error(transparent)]
+    Merge(#[from] MergeError),
+    #[error("input ended with batch {next} missing")]
+    MergeGap { next: u64 },
+    #[error("the source task stopped before a commit")]
+    SourceGone,
+}
+
+/// What a run gives back: the source and sink (to inspect, or to close) and how it ended.
+#[derive(Debug)]
+pub struct RunReport<S, K> {
+    pub source: S,
+    pub sink: K,
+    pub end: RunEnd,
+}
+
+/// The configured pipeline: source → workers running `F` → merge → epoch commits → sink.
+pub struct Pipeline<F> {
+    config: PipelineConfig,
+    policy: ClassifyPolicy,
+    event_fn: Arc<F>,
+    metrics: Arc<Metrics>,
+    health: Arc<Health>,
+}
+
+impl<F> fmt::Debug for Pipeline<F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Pipeline")
+            .field("config", &self.config)
+            .field("policy", &self.policy)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Running,
+    Draining,
+    Abort,
+}
+
+struct Dispatched {
+    seq: u64,
+    records: Vec<InputRecord>,
+    token: CommitToken,
+    permit: OwnedSemaphorePermit,
+}
+
+struct Processed<O> {
+    seq: u64,
+    records: u64,
+    outputs: Vec<O>,
+    dead_letters: Vec<DeadLetter>,
+    token: CommitToken,
+    permit: Option<OwnedSemaphorePermit>,
+}
+
+struct CommitRequest {
+    token: CommitToken,
+    reply: oneshot::Sender<Result<(), SourceError>>,
+}
+
+/// Wait until the run is aborted. Never returns otherwise.
+async fn aborted(phase: &mut watch::Receiver<Phase>) {
+    if phase.wait_for(|p| *p == Phase::Abort).await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+impl<F: EventFn> Pipeline<F> {
+    pub fn new(
+        config: PipelineConfig,
+        policy: ClassifyPolicy,
+        event_fn: F,
+    ) -> Result<Self, ConfigError> {
+        config.validate()?;
+        Ok(Self {
+            config,
+            policy,
+            event_fn: Arc::new(event_fn),
+            metrics: Arc::new(Metrics::default()),
+            health: Arc::new(Health::default()),
+        })
+    }
+
+    #[must_use]
+    pub fn metrics(&self) -> Arc<Metrics> {
+        Arc::clone(&self.metrics)
+    }
+
+    #[must_use]
+    pub fn health(&self) -> Arc<Health> {
+        Arc::clone(&self.health)
+    }
+
+    /// Run until the source ends or `shutdown` fires, then drain and commit.
+    pub async fn run<S, K>(self, source: S, sink: K, shutdown: ShutdownSignal) -> RunReport<S, K>
+    where
+        S: Source,
+        K: Sink<Message = F::Output>,
+    {
+        let workers = self.config.worker_count().get();
+        let (dispatch_tx, dispatch_rx) = mpsc::channel::<Dispatched>(2 * workers);
+        let (processed_tx, processed_rx) = mpsc::channel::<Processed<F::Output>>(2 * workers);
+        let (ordered_tx, ordered_rx) =
+            mpsc::channel::<Processed<F::Output>>(self.config.commit.queue_batches.get());
+        let (commit_tx, commit_rx) = mpsc::channel::<CommitRequest>(1);
+        let (phase_tx, phase_rx) = watch::channel(Phase::Running);
+        let window = Arc::new(Semaphore::new(4 * workers));
+
+        let dispatch_rx = Arc::new(Mutex::new(dispatch_rx));
+        let mut handles = Vec::with_capacity(workers);
+        for index in 0..workers {
+            let worker = Worker {
+                event_fn: Arc::clone(&self.event_fn),
+                policy: self.policy,
+                rx: Arc::clone(&dispatch_rx),
+                tx: processed_tx.clone(),
+                metrics: Arc::clone(&self.metrics),
+            };
+            let spawned = std::thread::Builder::new()
+                .name(format!("sentinel-worker-{index}"))
+                .spawn(move || worker.run());
+            match spawned {
+                Ok(handle) => handles.push(handle),
+                Err(_) => {
+                    return RunReport {
+                        source,
+                        sink,
+                        end: RunEnd::Fault(PipelineFault::Spawn { index }),
+                    };
+                }
+            }
+        }
+        drop(processed_tx);
+        drop(dispatch_rx);
+
+        let source_task = SourceTask {
+            config: &self.config,
+            metrics: &self.metrics,
+            health: &self.health,
+            window,
+            phase: phase_rx.clone(),
+        }
+        .run(source, dispatch_tx, commit_rx);
+        let merge_task = merge(processed_rx, ordered_tx, phase_rx.clone(), &self.metrics);
+        let commit_task = CommitController {
+            config: &self.config,
+            metrics: &self.metrics,
+            health: &self.health,
+            phase: phase_rx,
+        }
+        .run(sink, ordered_rx, commit_tx);
+
+        let deadline = Duration::from_millis(self.config.shutdown.deadline_ms);
+        let health = &self.health;
+        let supervisor = async {
+            shutdown.fired().await;
+            info!("shutdown requested: draining");
+            health.set_shutting_down();
+            phase_tx.send_replace(Phase::Draining);
+            sleep(deadline).await;
+            warn!(
+                deadline_ms = self.config.shutdown.deadline_ms,
+                "shutdown deadline passed: stopping without committing the open epoch"
+            );
+            phase_tx.send_replace(Phase::Abort);
+            std::future::pending::<Infallible>().await
+        };
+        let main = async { tokio::join!(source_task, merge_task, commit_task) };
+        let (source, merged, (sink, committed)) = tokio::select! {
+            out = main => out,
+            never = supervisor => match never {},
+        };
+
+        let phase = *phase_tx.borrow();
+        // After an abort a worker may be stuck in a record (a hang is not a panic); joining it
+        // would defeat the deadline, so the threads are left to the process exit.
+        let panicked = if phase == Phase::Abort {
+            0
+        } else {
+            join_workers(handles).await
+        };
+        let uncommitted = self.metrics.uncommitted_records();
+        let end = if let Err(fault) = merged.and(committed) {
+            RunEnd::Fault(fault)
+        } else if panicked > 0 {
+            RunEnd::Fault(PipelineFault::WorkerPanicked { count: panicked })
+        } else if phase == Phase::Abort && uncommitted > 0 {
+            RunEnd::DeadlineExceeded {
+                uncommitted_records: uncommitted,
+            }
+        } else if phase == Phase::Running {
+            RunEnd::EndOfStream
+        } else {
+            RunEnd::Drained
+        };
+        info!(
+            committed_records = self.metrics.committed_records(),
+            uncommitted_records = uncommitted,
+            end = ?end,
+            "pipeline stopped"
+        );
+        RunReport { source, sink, end }
+    }
+}
+
+/// Join the worker threads off the runtime; the number that panicked.
+async fn join_workers(handles: Vec<JoinHandle<()>>) -> usize {
+    let joined = tokio::task::spawn_blocking(move || {
+        handles
+            .into_iter()
+            .map(JoinHandle::join)
+            .filter(Result::is_err)
+            .count()
+    })
+    .await;
+    joined.unwrap_or(1)
+}
+
+struct Worker<F: EventFn> {
+    event_fn: Arc<F>,
+    policy: ClassifyPolicy,
+    rx: Arc<Mutex<mpsc::Receiver<Dispatched>>>,
+    tx: mpsc::Sender<Processed<F::Output>>,
+    metrics: Arc<Metrics>,
+}
+
+impl<F: EventFn> Worker<F> {
+    /// Process whole batches until the dispatch channel closes or the merge is gone.
+    fn run(self) {
+        loop {
+            // The lock is per batch, never per event; a waiting worker holds it while idle.
+            let next = self
+                .rx
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .blocking_recv();
+            let Some(batch) = next else { return };
+            let processed = self.process(batch);
+            let processed = match self.tx.try_send(processed) {
+                Ok(()) => continue,
+                Err(mpsc::error::TrySendError::Closed(_)) => return,
+                Err(mpsc::error::TrySendError::Full(p)) => p,
+            };
+            let start = std::time::Instant::now();
+            let sent = self.tx.blocking_send(processed);
+            self.metrics
+                .record_blocked(Channel::Processed, start.elapsed());
+            if sent.is_err() {
+                return;
+            }
+        }
+    }
+
+    fn process(&self, batch: Dispatched) -> Processed<F::Output> {
+        let records = batch.records.len() as u64;
+        let mut outputs = Vec::new();
+        let mut dead_letters = Vec::new();
+        let mut no_hits = 0u64;
+        for record in batch.records {
+            match process_record(self.event_fn.as_ref(), &self.policy, record) {
+                RecordOutcome::Output(o) => outputs.push(o),
+                RecordOutcome::NoHit => no_hits += 1,
+                RecordOutcome::DeadLetter(d) => {
+                    debug!(kind = %d.kind(), stage = %d.stage(), reason = %d.reason, "record dead-lettered");
+                    dead_letters.push(d);
+                }
+            }
+        }
+        let kinds: Vec<DeadLetterKind> = dead_letters.iter().map(DeadLetter::kind).collect();
+        self.metrics
+            .record_outcomes(outputs.len() as u64, no_hits, &kinds);
+        Processed {
+            seq: batch.seq,
+            records,
+            outputs,
+            dead_letters,
+            token: batch.token,
+            permit: Some(batch.permit),
+        }
+    }
+}
+
+/// Reassemble batches in dispatch order and pass them to the commit controller.
+async fn merge<O>(
+    mut rx: mpsc::Receiver<Processed<O>>,
+    tx: mpsc::Sender<Processed<O>>,
+    mut phase: watch::Receiver<Phase>,
+    metrics: &Metrics,
+) -> Result<(), PipelineFault> {
+    let mut in_order = InOrder::new();
+    loop {
+        let next = tokio::select! {
+            biased;
+            () = aborted(&mut phase) => return Ok(()),
+            next = rx.recv() => next,
+        };
+        let Some(batch) = next else { break };
+        in_order.push(batch.seq, batch)?;
+        while let Some(mut batch) = in_order.pop() {
+            // Release the in-flight window only once the batch is handed on in order.
+            batch.permit = None;
+            let start = Instant::now();
+            let sent = tokio::select! {
+                biased;
+                () = aborted(&mut phase) => return Ok(()),
+                sent = tx.send(batch) => sent,
+            };
+            metrics.record_blocked(Channel::Commit, start.elapsed());
+            if sent.is_err() {
+                return Ok(());
+            }
+        }
+    }
+    if in_order.pending() > 0 {
+        return Err(PipelineFault::MergeGap {
+            next: in_order.next_seq(),
+        });
+    }
+    Ok(())
+}
+
+struct SourceTask<'a> {
+    config: &'a PipelineConfig,
+    metrics: &'a Metrics,
+    health: &'a Health,
+    window: Arc<Semaphore>,
+    phase: watch::Receiver<Phase>,
+}
+
+/// What the source task waits for next, besides commit requests and phase changes.
+enum Need {
+    Batch,
+    RetryAt(Instant),
+    Permit,
+    Slot,
+}
+
+enum Step<'a> {
+    Commit(Option<CommitRequest>),
+    PhaseChanged,
+    Batch(Result<Option<SourceBatch>, SourceError>),
+    Retry,
+    Permit(OwnedSemaphorePermit),
+    Slot(mpsc::Permit<'a, Dispatched>),
+    Closed,
+}
+
+impl SourceTask<'_> {
+    async fn run<S: Source>(
+        mut self,
+        mut source: S,
+        dispatch_tx: mpsc::Sender<Dispatched>,
+        mut commit_rx: mpsc::Receiver<CommitRequest>,
+    ) -> S {
+        self.health.set_source(source.health());
+        self.read(&mut source, dispatch_tx, &mut commit_rx).await;
+        // Stop reading; keep serving commits for records already handed out.
+        match timeout(self.commit_timeout(), source.shutdown()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => warn!(error = %e, "source shutdown failed"),
+            Err(_) => warn!("source shutdown timed out"),
+        }
+        while let Some(request) = commit_rx.recv().await {
+            self.serve(&mut source, request).await;
+        }
+        source
+    }
+
+    fn commit_timeout(&self) -> Duration {
+        Duration::from_millis(self.config.commit.source_commit_timeout_ms)
+    }
+
+    async fn serve<S: Source>(&self, source: &mut S, request: CommitRequest) {
+        let after = self.commit_timeout();
+        let result = match timeout(after, source.commit(request.token)).await {
+            Ok(result) => result,
+            Err(_) => Err(SourceError::Timeout {
+                operation: "source commit",
+                after,
+            }),
+        };
+        self.health.set_source(source.health());
+        // The controller may have given up (abort); then nobody needs the answer.
+        let _ = request.reply.send(result);
+    }
+
+    /// Read and dispatch batches until the source ends, shutdown is requested, or the run aborts.
+    async fn read<S: Source>(
+        &mut self,
+        source: &mut S,
+        dispatch_tx: mpsc::Sender<Dispatched>,
+        commit_rx: &mut mpsc::Receiver<CommitRequest>,
+    ) {
+        let limits = self.config.batch.limits();
+        let window = Arc::clone(&self.window);
+        let mut backoff = Backoff::new(self.config.retry);
+        let mut seq = 0u64;
+        let mut pending: Option<SourceBatch> = None;
+        let mut permit: Option<OwnedSemaphorePermit> = None;
+        let mut retry_at: Option<Instant> = None;
+        let mut blocked_since: Option<Instant> = None;
+        loop {
+            let phase = *self.phase.borrow_and_update();
+            // Draining still dispatches a batch already read; aborting drops it (redelivered).
+            if phase == Phase::Abort || (phase == Phase::Draining && pending.is_none()) {
+                return;
+            }
+            let need = match (&pending, &permit, retry_at) {
+                (None, _, Some(at)) => Need::RetryAt(at),
+                (None, _, None) => Need::Batch,
+                (Some(_), None, _) => Need::Permit,
+                (Some(_), Some(_), _) => Need::Slot,
+            };
+            if matches!(need, Need::Permit | Need::Slot) && blocked_since.is_none() {
+                blocked_since = Some(Instant::now());
+                self.health.set_blocked(blocked_since);
+            }
+            let step = tokio::select! {
+                biased;
+                request = commit_rx.recv() => Step::Commit(request),
+                changed = self.phase.changed() => match changed {
+                    Ok(()) => Step::PhaseChanged,
+                    Err(_) => Step::Closed,
+                },
+                step = async {
+                    match need {
+                        Need::Batch => Step::Batch(source.next_batch(limits).await),
+                        Need::RetryAt(at) => {
+                            sleep_until(at).await;
+                            Step::Retry
+                        }
+                        Need::Permit => match Arc::clone(&window).acquire_owned().await {
+                            Ok(p) => Step::Permit(p),
+                            Err(_) => Step::Closed,
+                        },
+                        Need::Slot => match dispatch_tx.reserve().await {
+                            Ok(slot) => Step::Slot(slot),
+                            Err(_) => Step::Closed,
+                        },
+                    }
+                } => step,
+            };
+            match step {
+                Step::Commit(Some(request)) => self.serve(source, request).await,
+                Step::Commit(None) | Step::Closed => return,
+                Step::PhaseChanged => {}
+                Step::Retry => retry_at = None,
+                Step::Batch(Ok(Some(batch))) => {
+                    backoff.reset();
+                    self.health.set_source(source.health());
+                    pending = Some(batch);
+                }
+                Step::Batch(Ok(None)) => {
+                    self.health.set_source(source.health());
+                    return;
+                }
+                Step::Batch(Err(e)) => {
+                    self.metrics.record_source_error();
+                    self.health.set_source(source.health());
+                    let delay = backoff.next_delay();
+                    warn!(error = %e, retry_in_ms = delay.as_millis(), "source read failed");
+                    retry_at = Some(Instant::now() + delay);
+                }
+                Step::Permit(p) => permit = Some(p),
+                Step::Slot(slot) => {
+                    if let (Some(batch), Some(p)) = (pending.take(), permit.take()) {
+                        let records = batch.records.len() as u64;
+                        slot.send(Dispatched {
+                            seq,
+                            records: batch.records,
+                            token: batch.commit,
+                            permit: p,
+                        });
+                        seq += 1;
+                        self.metrics.record_dispatch(records);
+                    }
+                    if let Some(since) = blocked_since.take() {
+                        self.metrics
+                            .record_blocked(Channel::Dispatch, since.elapsed());
+                        self.health.set_blocked(None);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// An epoch being assembled: the batches since the last commit.
+struct Epoch<O> {
+    records: u64,
+    outputs: Vec<O>,
+    dead_letters: Vec<DeadLetter>,
+    last_token: Option<CommitToken>,
+    closes_at: Option<Instant>,
+}
+
+impl<O> Epoch<O> {
+    fn new() -> Self {
+        Self {
+            records: 0,
+            outputs: Vec::new(),
+            dead_letters: Vec::new(),
+            last_token: None,
+            closes_at: None,
+        }
+    }
+
+    fn add(&mut self, batch: Processed<O>, interval: Duration) {
+        if self.closes_at.is_none() {
+            self.closes_at = Some(Instant::now() + interval);
+        }
+        self.records += batch.records;
+        self.outputs.extend(batch.outputs);
+        self.dead_letters.extend(batch.dead_letters);
+        self.last_token = Some(batch.token);
+    }
+}
+
+struct CommitController<'a> {
+    config: &'a PipelineConfig,
+    metrics: &'a Metrics,
+    health: &'a Health,
+    phase: watch::Receiver<Phase>,
+}
+
+/// The run was aborted mid-commit.
+struct Aborted;
+
+#[derive(Clone, Copy)]
+enum Publish {
+    DeadLetters,
+    Messages,
+}
+
+impl CommitController<'_> {
+    async fn run<K: Sink>(
+        mut self,
+        mut sink: K,
+        mut rx: mpsc::Receiver<Processed<K::Message>>,
+        commit_tx: mpsc::Sender<CommitRequest>,
+    ) -> (K, Result<(), PipelineFault>) {
+        self.health.set_sink(sink.health());
+        let interval = Duration::from_millis(self.config.commit.interval_ms);
+        let mut epoch = Epoch::new();
+        loop {
+            let closes_at = epoch.closes_at;
+            let close = tokio::select! {
+                biased;
+                () = aborted(&mut self.phase) => return (sink, Ok(())),
+                () = async {
+                    match closes_at {
+                        Some(at) => sleep_until(at).await,
+                        None => std::future::pending().await,
+                    }
+                } => true,
+                next = rx.recv() => {
+                    let Some(batch) = next else {
+                        // Input finished: commit the last epoch, then stop.
+                        let result = self.commit(&mut sink, epoch, &commit_tx).await;
+                        return (sink, result.unwrap_or(Ok(())));
+                    };
+                    epoch.add(batch, interval);
+                    epoch.records >= self.config.commit.max_records
+                },
+            };
+            if close {
+                let done = std::mem::replace(&mut epoch, Epoch::new());
+                match self.commit(&mut sink, done, &commit_tx).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(fault)) => return (sink, Err(fault)),
+                    Err(Aborted) => return (sink, Ok(())),
+                }
+            }
+        }
+    }
+
+    /// Commit one epoch: dead letters, then messages, then the source. `Err(Aborted)` when the
+    /// deadline passed first; nothing was committed then.
+    async fn commit<K: Sink>(
+        &mut self,
+        sink: &mut K,
+        epoch: Epoch<K::Message>,
+        commit_tx: &mpsc::Sender<CommitRequest>,
+    ) -> Result<Result<(), PipelineFault>, Aborted> {
+        let Some(token) = epoch.last_token else {
+            return Ok(Ok(()));
+        };
+        let started = Instant::now();
+        if !epoch.dead_letters.is_empty() {
+            self.publish(sink, Publish::DeadLetters, &epoch.dead_letters, &[])
+                .await?;
+        }
+        if !epoch.outputs.is_empty() {
+            self.publish(sink, Publish::Messages, &[], &epoch.outputs)
+                .await?;
+        }
+        if let Err(fault) = self.commit_source(token, commit_tx).await? {
+            return Ok(Err(fault));
+        }
+        self.metrics.record_commit(epoch.records);
+        debug!(
+            records = epoch.records,
+            dead_letters = epoch.dead_letters.len(),
+            messages = epoch.outputs.len(),
+            elapsed_ms = started.elapsed().as_millis(),
+            "epoch committed"
+        );
+        Ok(Ok(()))
+    }
+
+    /// Publish until every item is confirmed. Retries forever, with backoff, unless aborted.
+    async fn publish<K: Sink>(
+        &mut self,
+        sink: &mut K,
+        what: Publish,
+        letters: &[DeadLetter],
+        messages: &[K::Message],
+    ) -> Result<(), Aborted> {
+        let after = Duration::from_millis(self.config.commit.publish_timeout_ms);
+        let mut backoff = Backoff::new(self.config.retry);
+        loop {
+            let call = async {
+                let result = match what {
+                    Publish::DeadLetters => {
+                        timeout(after, sink.publish_dead_letters(letters)).await
+                    }
+                    Publish::Messages => timeout(after, sink.publish(messages)).await,
+                };
+                result.unwrap_or(Err(SinkError::Timeout {
+                    operation: "publish",
+                    after,
+                }))
+            };
+            let result = tokio::select! {
+                biased;
+                () = aborted(&mut self.phase) => return Err(Aborted),
+                result = call => result,
+            };
+            self.health.set_sink(sink.health());
+            match result {
+                Ok(()) => {
+                    self.health.publish_succeeded();
+                    return Ok(());
+                }
+                Err(e) => {
+                    self.metrics.record_publish_retry();
+                    self.health.publish_failed(Instant::now());
+                    let delay = backoff.next_delay();
+                    warn!(error = %e, retry_in_ms = delay.as_millis(), "publish failed; nothing is committed until it succeeds");
+                    tokio::select! {
+                        biased;
+                        () = aborted(&mut self.phase) => return Err(Aborted),
+                        () = sleep(delay) => {}
+                    }
+                }
+            }
+        }
+    }
+
+    /// Ask the source task to commit `token`, retrying until it succeeds.
+    async fn commit_source(
+        &mut self,
+        token: CommitToken,
+        commit_tx: &mpsc::Sender<CommitRequest>,
+    ) -> Result<Result<(), PipelineFault>, Aborted> {
+        let mut backoff = Backoff::new(self.config.retry);
+        loop {
+            let (reply, answer) = oneshot::channel();
+            let request = CommitRequest {
+                token: token.clone(),
+                reply,
+            };
+            let result = tokio::select! {
+                biased;
+                () = aborted(&mut self.phase) => return Err(Aborted),
+                result = async {
+                    commit_tx.send(request).await.map_err(|_| PipelineFault::SourceGone)?;
+                    answer.await.map_err(|_| PipelineFault::SourceGone)
+                } => result,
+            };
+            match result {
+                Err(fault) => return Ok(Err(fault)),
+                Ok(Ok(())) => return Ok(Ok(())),
+                Ok(Err(e)) => {
+                    self.metrics.record_commit_retry();
+                    let delay = backoff.next_delay();
+                    warn!(error = %e, retry_in_ms = delay.as_millis(), "source commit failed");
+                    tokio::select! {
+                        biased;
+                        () = aborted(&mut self.phase) => return Err(Aborted),
+                        () = sleep(delay) => {}
+                    }
+                }
+            }
+        }
+    }
+}
