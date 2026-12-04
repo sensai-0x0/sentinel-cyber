@@ -7,9 +7,11 @@ standard library only, four tables.
 Granularity: one row per transaction, per state change and per notable event, never one per
 pipeline record. The hot path batches; this store records what each batch did.
 
-Nothing here holds event content. Event `detail` is a flat object whose values are integers,
-booleans, null, or strings that are a UUID, a Sentinel ID (`<prefix>--<uuid>`) or a short lowercase
-code, under keys that never name secrets or labels; anything else is refused. Each subject type
+Nothing here holds event content. Event `detail` is a flat object under a closed vocabulary of
+keys (`DETAIL_KEYS`), each taking one kind of value: an id (a UUID or a Sentinel ID,
+`<prefix>--<uuid>`), a count (an integer), a code (dotted lowercase words, no digits) or a flag;
+anything else is refused. These forms bound what fits, they do not judge meaning: a code can still
+spell a word, and a UUID-shaped value could carry 128 bits of anything. Each subject type
 has its own id form (`Subject`), so an indicator (an address, a hash, a domain) cannot pass as an
 id. Principal names and transaction keys are identities, not content: short tokens without spaces.
 The schema enforces the same forms for any writer. Error messages never echo a value.
@@ -33,12 +35,13 @@ from enum import StrEnum
 from functools import cache
 from importlib.resources import files
 from pathlib import Path
+from types import MappingProxyType
 
-SCHEMA_VERSION = 3
-# No migration to version 3: version 1 enforced its rules only in the Python writer, and version 2
-# allowed subject ids and detail keys that version 3 refuses, so their rows might not meet it.
-# Neither was released (no service wrote to them). Such a file is refused, not upgraded.
-_UNMIGRATED_VERSIONS = frozenset({1, 2})
+SCHEMA_VERSION = 4
+# No migration to version 4: version 1 enforced its rules only in the Python writer, and versions
+# 2 and 3 allowed subject ids and detail keys and values that version 4 refuses, so their rows
+# might not meet it. None was released (no service wrote to them). Such a file is refused.
+_UNMIGRATED_VERSIONS = frozenset({1, 2, 3})
 # The highest time (epoch ms) and state version: 2**53 - 1, exact in JSON and JavaScript, and
 # far from SQLite's 2**63 - 1. A state at MAX_INT can never move again: version numbers belong to
 # the writer that owns the subject, which counts up from 1.
@@ -61,13 +64,13 @@ _EPOCH_ID = re.compile(r"[0-9]{1,20}")
 _SERVICE_ID = re.compile(r"[a-z][a-z0-9-]{0,63}")
 # A service id of 16 or more hex digits and nothing else looks like a hash, not a name.
 _HEX_ONLY = re.compile(r"[0-9a-f]{16,}")
-_DETAIL_KEY = re.compile(r"[a-z][a-z0-9_]{0,63}")
-# Detail keys never name secrets, labels (ground truth) or indicators.
-_DENIED_KEY = re.compile(
-    r"token|secret|passw|key|seed|label|truth|indicator|ioc|malicious|attack|verdict"
-)
-# A detail string: a UUID, a Sentinel ID, or an enum-like code (`exception.timeout`).
-_DETAIL_STRING = re.compile(rf"{_UUID_PATTERN}|{_SENTINEL_ID_PATTERN}|[a-z][a-z0-9_.]{{0,63}}")
+# Twelve hex digits in a row look like (part of) a hash. Refused in a Sentinel ID's prefix, and
+# as hex letters in a code (codes have no digits).
+_HEX_RUN = re.compile(r"[0-9a-f]{12}")
+# A code: dotted lowercase words (`exception.timeout`), 1 to 64 characters. No digits or hyphens,
+# so no address, hash or hostname with a number in it.
+_CODE = re.compile(r"[a-z_]+(?:\.[a-z_]+)*")
+_CODE_MAX = 64
 _INT64_MIN, _INT64_MAX = -(2**63), 2**63 - 1
 _EVENT_TYPE = re.compile(r"[a-z][a-z0-9_]*\.[a-z0-9_.]+")
 _STATE = re.compile(r"[a-z0-9_]{1,32}")
@@ -85,8 +88,60 @@ _STATISTICS_TABLES = {
 _FILE_MODE = 0o600
 _DIR_MODE = 0o700
 
-# A detail value. Strings must match `_DETAIL_STRING`; integers fit in 64 bits; no floats.
+# A detail value: what `DETAIL_KEYS` allows for its key. No floats.
 Scalar = int | bool | str | None
+
+
+class DetailKind(StrEnum):
+    ID = "id"  # a lowercase UUID or a Sentinel ID
+    COUNT = "count"  # a 64-bit integer
+    CODE = "code"  # dotted lowercase words, no digits, no hyphens, no 12 hex letters in a row
+    FLAG = "flag"  # true or false
+
+
+# The only keys `detail` takes, each with the one kind of value it holds (or null). A closed
+# vocabulary, not a denylist: a key that names a secret, a label, a host or a hash is simply not
+# here. schema.sql lists the same keys; adding one is a schema change (plan 0007 §6.5 logs these).
+DETAIL_KEYS: Mapping[str, DetailKind] = MappingProxyType(
+    {
+        "analysis_id": DetailKind.ID,
+        "bundle_id": DetailKind.ID,
+        "dataset_id": DetailKind.ID,
+        "event_id": DetailKind.ID,
+        "finding_id": DetailKind.ID,
+        "incident_id": DetailKind.ID,
+        "log_id": DetailKind.ID,
+        "marking_id": DetailKind.ID,
+        "message_id": DetailKind.ID,
+        "txn_id": DetailKind.ID,
+        "attempt": DetailKind.COUNT,
+        "bytes": DetailKind.COUNT,
+        "dead_lettered": DetailKind.COUNT,
+        "delta": DetailKind.COUNT,
+        "duration_ms": DetailKind.COUNT,
+        "epoch": DetailKind.COUNT,
+        "events": DetailKind.COUNT,
+        "findings": DetailKind.COUNT,
+        "incidents": DetailKind.COUNT,
+        "published": DetailKind.COUNT,
+        "records": DetailKind.COUNT,
+        "redelivered": DetailKind.COUNT,
+        "retried": DetailKind.COUNT,
+        "revisions": DetailKind.COUNT,
+        "severity_id": DetailKind.COUNT,
+        "skipped": DetailKind.COUNT,
+        "version": DetailKind.COUNT,
+        "kind": DetailKind.CODE,
+        "outcome": DetailKind.CODE,
+        "reason": DetailKind.CODE,
+        "severity": DetailKind.CODE,
+        "stage": DetailKind.CODE,
+        "status": DetailKind.CODE,
+        "partial": DetailKind.FLAG,
+        "provisional": DetailKind.FLAG,
+        "replayed": DetailKind.FLAG,
+    }
+)
 
 
 class ObservabilityError(ValueError):
@@ -147,7 +202,10 @@ class Subject:
             subject_type = SubjectType(self.type)
         except ValueError:
             raise ObservabilityError("subject type is not known") from None
-        _check(_SUBJECT_ID_FORMS.get(subject_type, _SENTINEL_ID), self.id, f"{subject_type} id")
+        form = _SUBJECT_ID_FORMS.get(subject_type, _SENTINEL_ID)
+        _check(form, self.id, f"{subject_type} id")
+        if form is _SENTINEL_ID and not _is_sentinel_id(self.id):
+            raise ObservabilityError(f"{subject_type} id is not in the allowed form")
         if subject_type is SubjectType.SERVICE and _HEX_ONLY.fullmatch(self.id):
             raise ObservabilityError("service id looks like a hash, not a name")
 
@@ -193,28 +251,45 @@ def _check(pattern: re.Pattern[str], value: str, field: str) -> None:
         raise ObservabilityError(f"{field} is not in the allowed form")
 
 
-def _check_detail_value(key: str, value: object) -> None:
-    if value is None or isinstance(value, bool):
-        return
-    if isinstance(value, int):
-        if not _INT64_MIN <= value <= _INT64_MAX:
-            raise ObservabilityError(f"detail[{key}] is out of the 64-bit integer range")
-        return
-    if isinstance(value, str) and _DETAIL_STRING.fullmatch(value):
-        return
-    raise ObservabilityError(
-        f"detail[{key}] must be an integer, bool, null, UUID, Sentinel ID or lowercase code"
+def _is_sentinel_id(value: str) -> bool:
+    """`<prefix>--<uuid>`, and the prefix (a type name) holds no hash."""
+    return bool(_SENTINEL_ID.fullmatch(value)) and not _HEX_RUN.search(value[:-38])
+
+
+def _is_code(value: str) -> bool:
+    return (
+        len(value) <= _CODE_MAX
+        and bool(_CODE.fullmatch(value))
+        and not re.search("[a-f]{12}", value)
     )
 
 
+def _check_detail_value(key: str, kind: DetailKind, value: object) -> None:
+    """`key` is from the vocabulary, so naming it echoes nothing."""
+    if value is None:
+        return
+    match kind:
+        case DetailKind.FLAG:
+            ok = type(value) is bool
+        case DetailKind.COUNT:
+            ok = type(value) is int and _INT64_MIN <= value <= _INT64_MAX
+        case DetailKind.ID:
+            ok = isinstance(value, str) and bool(_UUID.fullmatch(value) or _is_sentinel_id(value))
+        case DetailKind.CODE:
+            ok = isinstance(value, str) and _is_code(value)
+    if not ok:
+        raise ObservabilityError(f"detail[{key}] must be null or a {kind.value}")
+
+
 def _detail_json(detail: Mapping[str, Scalar] | None) -> str:
-    """IDs, counts and codes only (see the module docstring). Never event content."""
+    """Known keys with ids, counts, codes and flags only (`DETAIL_KEYS`). Never event content.
+    The text is canonical (sorted keys, minified), as the schema requires."""
     items = list((detail or {}).items())  # read once: what is checked is what is stored
     for key, value in items:
-        _check(_DETAIL_KEY, key, "detail key")
-        if _DENIED_KEY.search(key):
-            raise ObservabilityError("this detail key is not allowed: it names sensitive material")
-        _check_detail_value(key, value)
+        kind = DETAIL_KEYS.get(key) if isinstance(key, str) else None
+        if kind is None:
+            raise ObservabilityError("detail key is not in the vocabulary (DETAIL_KEYS)")
+        _check_detail_value(key, kind, value)
     flat = dict(items)
     if len(flat) != len(items):
         raise ObservabilityError("detail has a repeated key")

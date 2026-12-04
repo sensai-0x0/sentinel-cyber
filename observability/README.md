@@ -45,15 +45,27 @@ cannot get round them.
 
   | Field | Allowed |
   |---|---|
-  | `detail` | a flat JSON object in canonical, minified form (what SQLite `json()` returns), with no repeated key. Keys `^[a-z][a-z0-9_]{0,63}$` that contain none of `token`, `secret`, `passw`, `key`, `seed`, `label`, `truth`, `indicator`, `ioc`, `malicious`, `attack`, `verdict` (no secrets, ground truth or indicators). Values: an integer (64-bit, at most 20 characters), `true`, `false`, `null`, or a string that is a lowercase UUID, a Sentinel ID (`<prefix>--<uuid>`, prefix `^[a-z][a-z0-9-]{0,62}$`) or a code `^[a-z][a-z0-9_.]{0,63}$`. No floats, nesting or free text. At most 4096 bytes. |
+  | `detail` | a flat JSON object in canonical form: minified (what SQLite `json()` returns) with its keys in strictly ascending order, so no key repeats. Keys come only from a closed vocabulary, `DETAIL_KEYS` (listed below), and each key takes `null` or one kind of value: an **id** (a lowercase UUID, or a Sentinel ID), a **count** (an integer, 64-bit, at most 20 characters), a **code** (dotted lowercase words `^[a-z_]+(\.[a-z_]+)*$`, 1 to 64 characters, with no 12 hex letters in a row) or a **flag** (`true`, `false`). No floats, nesting or free text. At most 4096 bytes. |
   | `subject_id` | the form of its subject type: `epoch` its number `^[0-9]{1,20}$`; `message` its lowercase UUID; `service` its name `^[a-z][a-z0-9-]{0,63}$` (no dots, and not 16 or more hex digits alone, which is a hash); `incident`, `checkpoint`, `publish`, `analysis`, `dataset` a Sentinel ID. So an address, a hash or a domain cannot pass as an id. |
+  | Sentinel ID | `<prefix>--<uuid>`: prefix `^[a-z][a-z0-9-]{0,62}$` with no 12 hex digits in a row (a type name, not a hash), then a lowercase UUID. |
   | event `type` | `<domain>.<action>`, lowercase |
   | `state`, `reason_code` | lowercase codes |
   | principal `name` | an identity, not content: `^[A-Za-z0-9_.:/@-]{1,128}$` (an org, user or service name). The transaction `key` has the same form and is only hashed into the transaction UUID. |
 
-  A code can still spell words (`ignore_previous_instructions` is a valid code): the forms bound
-  what can be stored to short, space-free identifiers, they do not judge meaning. Abort reasons
-  are codes.
+  The `detail` vocabulary (`DETAIL_KEYS`; schema.sql lists the same keys, so adding one is a
+  schema change). The ids are those plan 0007 §6.5 logs:
+
+  | Kind | Keys |
+  |---|---|
+  | id | `analysis_id`, `bundle_id`, `dataset_id`, `event_id`, `finding_id`, `incident_id`, `log_id`, `marking_id`, `message_id`, `txn_id` |
+  | count | `attempt`, `bytes`, `dead_lettered`, `delta`, `duration_ms`, `epoch`, `events`, `findings`, `incidents`, `published`, `records`, `redelivered`, `retried`, `revisions`, `severity_id`, `skipped`, `version` |
+  | code | `kind`, `outcome`, `reason`, `severity`, `stage`, `status` |
+  | flag | `partial`, `provisional`, `replayed` |
+
+  The forms bound what fits; they do not judge meaning. A code can still spell words
+  (`ignore_previous_instructions`) or a hostname without digits (`evil.example`), and a
+  UUID-shaped id could carry 128 bits of anything, such as an MD5 written as a UUID. A source
+  type with a hyphen (`windows-security`) is not a code. Abort reasons are codes.
 
 ## Every writer must
 The schema cannot set connection state. Every connection that writes, in any language, must set:
@@ -126,8 +138,8 @@ with Store.open("observability/data/sentinel.sqlite3") as store:
   `Store.unreadable_events`.
 
 ## Status
-Built: the schema (version 3) and the Python writer and reader, with tests. Not built: a Rust
+Built: the schema (version 4) and the Python writer and reader, with tests. Not built: a Rust
 writer for `sentineld`, wiring into the services, retention, and dashboards. Changing the schema
 needs a new `PRAGMA user_version` and a migration; the store refuses to open a version it does
-not know. Versions 1 and 2 were never released and have no migration (their rows might not meet
-version 3): such a file is refused, to be moved aside.
+not know. Versions 1 to 3 were never released and have no migration (their rows might not meet
+version 4): such a file is refused, to be moved aside.

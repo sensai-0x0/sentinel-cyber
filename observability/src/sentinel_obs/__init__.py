@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from sentinel_obs.store import (
+    DETAIL_KEYS,
     MAX_INT,
     NAMESPACE,
     SCHEMA_VERSION,
+    DetailKind,
     EventRow,
     ObservabilityError,
     PrincipalKind,
@@ -19,9 +21,11 @@ from sentinel_obs.store import (
 )
 
 __all__ = [
+    "DETAIL_KEYS",
     "MAX_INT",
     "NAMESPACE",
     "SCHEMA_VERSION",
+    "DetailKind",
     "EventRow",
     "ObservabilityError",
     "PrincipalKind",

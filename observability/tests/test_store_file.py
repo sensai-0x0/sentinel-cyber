@@ -204,7 +204,7 @@ def test_a_foreign_database_is_refused(db_path: Path) -> None:
         Store.open(db_path)
 
 
-@pytest.mark.parametrize("old", [1, 2])
+@pytest.mark.parametrize("old", [1, 2, 3])
 def test_an_unreleased_older_store_is_refused_not_upgraded(
     db_path: Path, bare: Bare, old: int
 ) -> None:

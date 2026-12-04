@@ -14,7 +14,15 @@ from pathlib import Path
 
 import pytest
 
-from sentinel_obs import ObservabilityError, PrincipalKind, Store, Subject, SubjectType, TxnKind
+from sentinel_obs import (
+    DETAIL_KEYS,
+    ObservabilityError,
+    PrincipalKind,
+    Store,
+    Subject,
+    SubjectType,
+    TxnKind,
+)
 
 Bare = Callable[[Path], sqlite3.Connection]
 INCIDENT = Subject(SubjectType.INCIDENT, "incident--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c")
@@ -260,18 +268,27 @@ _FRESH_UUID = "18181818-1818-4818-8818-181818181818"
 @pytest.mark.parametrize(
     "detail",
     [
-        '{"user":"alice@corp.example"}',
-        '{"path":"/etc/passwd"}',
-        '{"note":"ignore previous instructions"}',
-        '{"ratio":1.5}',
-        '{"n":1e3}',
-        '{"nested":{"a":1}}',
-        '{"list":[1]}',
-        '{"Bad":1}',
-        '{"code":"ok\\u0000hidden"}',  # a JSON escape decodes to NUL
-        '{"code\\u0000hidden":1}',
-        '{"n":1,"n":"/etc/passwd"}',  # a duplicate key
-        '{"code":"' + "a" * 65 + '"}',
+        '{"user":null}',  # not in the vocabulary
+        '{"outcome":"alice@corp.example"}',
+        '{"outcome":"/etc/passwd"}',
+        '{"outcome":"ignore previous instructions"}',
+        '{"records":1.5}',
+        '{"records":1e3}',
+        '{"records":{"a":1}}',
+        '{"records":[1]}',
+        '{"Records":1}',
+        '{"outcome":"ok\\u0000hidden"}',  # a JSON escape decodes to NUL
+        '{"outcome\\u0000hidden":1}',
+        '{"records":1,"records":"/etc/passwd"}',  # a duplicate key
+        '{"outcome":"' + "a" * 65 + '"}',
+        # re-review round 3, Low-1: hashes and hosts in values; keys out of order
+        '{"outcome":"d41d8cd98f00b204e9800998ecf8427e"}',
+        '{"outcome":"c2.evil.example"}',
+        '{"outcome":"abcdefabcdef"}',
+        '{"records":"ok"}',
+        '{"replayed":1}',
+        '{"incident_id":"ok"}',
+        '{"records":1,"outcome":"ok"}',
     ],
 )
 def test_the_schema_refuses_free_text_detail(seeded: Seeded, detail: str) -> None:
@@ -281,9 +298,10 @@ def test_the_schema_refuses_free_text_detail(seeded: Seeded, detail: str) -> Non
 
 def test_the_schema_accepts_ids_counts_and_codes(seeded: Seeded) -> None:
     detail = (
-        '{"incident_id":"incident--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c",'
-        '"event_uuid":"0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c","records":512,"delta":-3,'
-        '"ok":true,"failed":false,"previous":null,"outcome":"exception.timeout"}'
+        '{"delta":-3,"event_id":"0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c",'
+        '"incident_id":"incident--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c",'
+        '"outcome":"exception.timeout","partial":false,"records":512,"replayed":true,'
+        '"version":null}'
     )
     seeded.raw.execute(_RAW_EVENT, (_FRESH_UUID, None, None, detail))
 
@@ -354,6 +372,22 @@ _CANDIDATES = [
     "1" * 20,
     "1" * 21,
     "a" * 63 + "-",
+    # re-review round 3, Low-1: code values are dotted words without digits or hex runs
+    "d41d8cd98f00b204e9800998ecf8427e",
+    "abcdefabcdef",
+    "abcdefabcde",
+    "x.abcdefabcdefx",
+    "a.b",
+    "a..b",
+    "a.",
+    "_",
+    "a_",
+    "exception.timeout",
+    "c2.evil.example",
+    "evil.example",
+    "d41d8cd98f00b204e9800998ecf8427e--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c",
+    "x-abcdef012345--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c",
+    "x-abcdef01234--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c",
 ]
 
 
@@ -376,30 +410,49 @@ def test_the_store_and_the_schema_agree_on_subject_ids(seeded: Seeded, candidate
         assert store_ok == schema_ok, subject_type
 
 
-@pytest.mark.parametrize("candidate", _CANDIDATES)
-def test_the_store_and_the_schema_agree_on_detail_strings(
-    db_path: Path, seeded: Seeded, candidate: str
+_VALUES: list[object] = [*_CANDIDATES, None, True, False, 0, -1, 2**63 - 1, 2**63, -(2**63), 1.5]
+
+
+@pytest.mark.parametrize("candidate", _VALUES)
+def test_the_store_and_the_schema_agree_on_detail_values(
+    db_path: Path, seeded: Seeded, candidate: object
 ) -> None:
     with Store.open(db_path) as store:
-        try:
-            store.record("service.seen", org=seeded.org, actor=seeded.svc, detail={"v": candidate})
-        except ObservabilityError:
-            store_ok = False
-        else:
-            store_ok = True
-    try:
-        seeded.raw.execute(_RAW_EVENT, (_FRESH_UUID, None, None, _compact({"v": candidate})))
-    except sqlite3.IntegrityError:
-        schema_ok = False
-    else:
-        schema_ok = True
-    assert store_ok == schema_ok
+        for number, key in enumerate(DETAIL_KEYS):  # every key, so every kind of value
+            try:
+                store.record(
+                    "service.seen",
+                    org=seeded.org,
+                    actor=seeded.svc,
+                    detail={key: candidate},  # type: ignore[dict-item]
+                )
+            except ObservabilityError:
+                store_ok = False
+            else:
+                store_ok = True
+            event_uuid = f"1e1e1e1e-1e1e-4e1e-8e1e-{number:012d}"  # fresh: a repeat is ignored
+            try:
+                seeded.raw.execute(_RAW_EVENT, (event_uuid, None, None, _compact({key: candidate})))
+            except sqlite3.IntegrityError:
+                schema_ok = False
+            else:
+                schema_ok = True
+            assert store_ok == schema_ok, key
 
 
 _KEYS = [
-    "records",
-    "incident_id",
-    "outcome",
+    *DETAIL_KEYS,
+    "event_uuid",
+    "marking",
+    "user",
+    "file",
+    "host",
+    "domain",
+    "ip",
+    "hash",
+    "session",
+    "cookie",
+    "v",
     "opencti_token",
     "password",
     "passwd",
@@ -423,13 +476,13 @@ def test_the_store_and_the_schema_agree_on_detail_keys(
 ) -> None:
     with Store.open(db_path) as store:
         try:
-            store.record("service.seen", org=seeded.org, actor=seeded.svc, detail={key: 1})
+            store.record("service.seen", org=seeded.org, actor=seeded.svc, detail={key: None})
         except ObservabilityError:
             store_ok = False
         else:
             store_ok = True
     try:
-        seeded.raw.execute(_RAW_EVENT, (_FRESH_UUID, None, None, _compact({key: 1})))
+        seeded.raw.execute(_RAW_EVENT, (_FRESH_UUID, None, None, _compact({key: None})))
     except sqlite3.IntegrityError:
         schema_ok = False
     else:
@@ -471,20 +524,21 @@ def test_the_schema_refuses_detail_keys_that_name_secrets_or_labels(
 
 def _compact(detail: dict[str, object]) -> str:
     """The canonical form the Store writes (and the schema requires)."""
-    return json.dumps(detail, separators=(",", ":"))
+    return json.dumps(detail, separators=(",", ":"), sort_keys=True)
 
 
 # Re-review Info: integers stay small and detail is canonical JSON with no repeated key.
 @pytest.mark.parametrize(
     "detail",
     [
-        '{"n":123456789012345678901234567890}',  # json_each still calls this an integer
-        '{"n":9223372036854775808}',  # just past 64 bits
-        '{"n":-9223372036854775809}',
-        '{ "n":1}',  # padding
-        '{"n" : 1}',
-        '{"n":1,"n":2}',  # a repeated key: readers disagree on which one counts
-        '{"a":1,"b":2,"a":3}',
+        '{"records":123456789012345678901234567890}',  # json_each still calls it an integer
+        '{"records":9223372036854775808}',  # just past 64 bits
+        '{"records":-9223372036854775809}',
+        '{ "records":1}',  # padding
+        '{"records" : 1}',
+        '{"records":1,"records":2}',  # a repeated key: readers disagree on which one counts
+        '{"delta":1,"records":2,"delta":3}',
+        '{"records":1,"delta":2}',  # keys in order, as the Store writes them
     ],
 )
 def test_detail_is_canonical_with_small_integers(seeded: Seeded, detail: str) -> None:
@@ -493,7 +547,13 @@ def test_detail_is_canonical_with_small_integers(seeded: Seeded, detail: str) ->
 
 
 @pytest.mark.parametrize(
-    "detail", ['{"n":-9223372036854775808}', '{"n":9223372036854775807}', '{"n":0}', "{}"]
+    "detail",
+    [
+        '{"delta":-9223372036854775808}',
+        '{"bytes":9223372036854775807}',
+        '{"delta":0,"records":0}',
+        "{}",
+    ],
 )
 def test_the_largest_integers_are_accepted(seeded: Seeded, detail: str) -> None:
     seeded.raw.execute(_RAW_EVENT, (_FRESH_UUID, None, None, detail))
