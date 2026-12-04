@@ -154,6 +154,47 @@ def test_real_statistics_tables_are_allowed(db_path: Path, bare: Bare) -> None:
         assert store.org("corp") == org
 
 
+# Re-review round 3, Low-4: a table under a statistics name is ignored only if it is exactly what
+# ANALYZE writes. Anything else is a place to hide data.
+@pytest.mark.parametrize(
+    ("name", "sql"),
+    [
+        ("sqlite_stat2", "CREATE TABLE sqlite_stat2(secret_label TEXT, password TEXT)"),
+        ("sqlite_stat3", "CREATE TABLE sqlite_stat3(tbl,idx,neq,nlt,ndlt,sample)"),
+        ("sqlite_stat1", "CREATE TABLE sqlite_stat1(tbl,idx,stat,exfil)"),
+        ("sqlite_stat4", "CREATE TABLE sqlite_stat4(tbl,idx,stat)"),
+    ],
+)
+def test_a_table_disguised_as_statistics_is_refused(
+    db_path: Path, bare: Bare, name: str, sql: str
+) -> None:
+    _create(db_path)
+    raw = bare(db_path)
+    raw.execute("CREATE TABLE planted (a, b, c, d, e, f)")
+    raw.execute("INSERT INTO planted VALUES ('hidden', 'data', 1, 2, 3, 4)")
+    raw.execute("PRAGMA writable_schema = ON")
+    raw.execute(
+        "UPDATE sqlite_schema SET name = ?, tbl_name = ?, sql = ? WHERE name = 'planted'",
+        (name, name, sql),
+    )
+    raw.close()
+    with pytest.raises(ObservabilityError, match="schema does not match"):
+        Store.open(db_path)
+
+
+def test_a_virtual_table_named_like_statistics_is_refused(db_path: Path, bare: Bare) -> None:
+    _create(db_path)
+    raw = bare(db_path)
+    raw.execute("PRAGMA writable_schema = ON")
+    raw.execute(
+        "INSERT INTO sqlite_schema VALUES ('table', 'sqlite_stat1', 'sqlite_stat1', 0, "
+        "'CREATE VIRTUAL TABLE sqlite_stat1 USING nosuchmodule(x)')"
+    )
+    raw.close()
+    with pytest.raises(ObservabilityError):
+        Store.open(db_path)
+
+
 def test_a_foreign_database_is_refused(db_path: Path) -> None:
     db_path.parent.mkdir(mode=0o700)
     with contextlib.closing(sqlite3.connect(db_path)) as other:

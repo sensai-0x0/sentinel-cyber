@@ -75,8 +75,13 @@ _REASON = re.compile(r"[a-z0-9_.-]{1,64}")
 _TRACE = re.compile(r"[0-9a-f]{32}")
 _DETAIL_MAX_BYTES = 4096
 _BUSY_TIMEOUT_MS = 5000
-# Written by ANALYZE; the only objects the schema check ignores.
-_STATISTICS_TABLES = frozenset({"sqlite_stat1", "sqlite_stat2", "sqlite_stat3", "sqlite_stat4"})
+# The only objects the schema check ignores: the statistics tables ANALYZE writes, exactly as it
+# writes them (name, and SQL with whitespace normalised). sqlite_stat2 and sqlite_stat3 are no
+# longer written by SQLite, so they are never ignored.
+_STATISTICS_TABLES = {
+    "sqlite_stat1": "CREATE TABLE sqlite_stat1(tbl,idx,stat)",
+    "sqlite_stat4": "CREATE TABLE sqlite_stat4(tbl,idx,neq,nlt,ndlt,sample)",
+}
 _FILE_MODE = 0o600
 _DIR_MODE = 0o700
 
@@ -236,16 +241,20 @@ def _schema_statements() -> list[str]:
 
 
 def _schema_of(db: sqlite3.Connection) -> tuple[tuple[str, str, str, str], ...]:
-    """Every object in `sqlite_schema`, its SQL with whitespace normalised. Only SQLite's own
-    statistics tables (written by `ANALYZE`, planner hints only) are ignored: a trigger, index or
-    view merely named like one is compared like everything else."""
+    """Every object in `sqlite_schema`, its SQL with whitespace normalised. Only `sqlite_stat1`
+    and `sqlite_stat4`, exactly as `ANALYZE` creates them (planner hints only), are ignored; any
+    other object, whatever its name or SQL, is compared like everything else."""
     rows = db.execute(
         "SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name"
     ).fetchall()
     return tuple(
         (kind, name, table, " ".join((sql or "").split()))
         for kind, name, table, sql in rows
-        if not (kind == "table" and name in _STATISTICS_TABLES and table == name)
+        if not (
+            kind == "table"
+            and table == name
+            and _STATISTICS_TABLES.get(name) == " ".join((sql or "").split())
+        )
     )
 
 

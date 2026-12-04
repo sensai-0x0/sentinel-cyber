@@ -108,8 +108,9 @@ with Store.open("observability/data/sentinel.sqlite3") as store:
 - The schema is created, or checked, under one write lock (`BEGIN IMMEDIATE`) that re-reads
   `PRAGMA user_version`, so two processes opening the same new file do not race.
 - `sqlite_schema` must equal `schema.sql` exactly (SQL compared with whitespace normalised). Only
-  the tables `sqlite_stat1` to `sqlite_stat4` that `ANALYZE` writes are ignored; any other object,
-  whatever its name, is compared. A forged, stale or foreign file, or an unknown version, is
+  `sqlite_stat1` and `sqlite_stat4`, with exactly the SQL `ANALYZE` creates them with, are
+  ignored. Any other object is compared, whatever its name, `sqlite_stat2` and `sqlite_stat3`
+  (which current SQLite never writes) included. A forged, stale or foreign file, or an unknown version, is
   refused.
 - An existing file must pass `PRAGMA quick_check`, which re-checks every row against the CHECK,
   NOT NULL and type rules; a file that fails is refused. **Rules that only triggers enforce are
