@@ -264,3 +264,54 @@ __marimo__/
 *.key
 *.p12
 *.pfx
+
+# Private keys, credential stores and tokens (the formats above are not the whole family).
+*.jks
+*.keystore
+*.kdbx
+id_rsa*
+id_ed25519*
+**/secrets/
+*.secret
+*.secrets
+*.token
+.netrc
+.pypirc
+
+# Personal agent and editor settings; may hold local paths, notes or tokens.
+CLAUDE.local.md
+AGENTS.local.md
+.claude/*.local.*
+.vscode/
+.idea/
+*.code-workspace
+
+# OS metadata leaks folder and file names.
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Ground truth under the hyphen spelling too; the underscore spellings are above.
+**/restricted-ground-truth/
+**/ground_truth*.json
+
+# Captured real telemetry: attacker-controlled, possibly PII.
+/captures/
+*.pcap
+*.pcapng
+*.har
+
+# Local Docker state and database files hold real events and intel.
+docker-compose.override.yml
+compose.override.yaml
+**/opensearch-data/
+**/opencti-data/
+**/elasticsearch-data/
+**/redis-data/
+**/minio-data/
+**/rabbitmq-data/
+*.sqlite
+*.sqlite3
+*.db
+*.dump
+*.bak

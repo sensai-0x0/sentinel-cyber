@@ -336,7 +336,11 @@ fn swapped_chain_fails_order_and_integrity() {
     assert!(passed(&report, GATE_BENIGN_LEAKAGE));
     let c = report.expected[0].completeness.as_ref().unwrap();
     assert_eq!(c.order_ok, Some(false));
-    assert!(!report.integrity_violations.is_empty());
+    assert!(
+        !report.integrity_violations.is_empty(),
+        "{:?}",
+        report.integrity_violations
+    );
     assert!(
         report
             .integrity_violations

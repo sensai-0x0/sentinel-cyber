@@ -121,7 +121,7 @@ fn observable_without_entity_is_reported_without_its_value() {
     });
     let report = validate(&[dir]);
     let found = lines(&report);
-    assert!(!found.is_empty());
+    assert!(!found.is_empty(), "expected validation errors, got none");
     for line in &found {
         assert!(line.contains("events.ndjson:"), "{line}");
         assert!(
