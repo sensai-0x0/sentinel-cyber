@@ -9,6 +9,7 @@ Models, deterministic IDs and pure checks only: no I/O, no network clients.
 from __future__ import annotations
 
 from sentinel_udm.cloudevents import IncidentMessage, RawRecord
+from sentinel_udm.detection_loop import DetectionLoop
 from sentinel_udm.integrity import Violation, ViolationCode, check_integrity, check_wire
 from sentinel_udm.model import (
     AnalysisNote,
@@ -51,6 +52,7 @@ __all__ = [
     "Claim",
     "DatastoreActivity",
     "DetectionFinding",
+    "DetectionLoop",
     "DnsActivity",
     "Entity",
     "Event",

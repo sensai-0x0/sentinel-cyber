@@ -11,6 +11,7 @@ from typing import Annotated, Any, Literal, Self
 
 from pydantic import Field, model_validator
 
+from sentinel_udm.detection_loop import NoteLoop
 from sentinel_udm.ocsf import DetectionFinding, Event, IncidentFinding, Tactic
 from sentinel_udm.primitives import (
     AnalysisId,
@@ -126,6 +127,16 @@ class AnalysisNote(SentinelModel):
     severity_proposal_id: SeverityId | None = None
     technique_proposals: tuple[TechniqueId, ...] | None = None
     hunt_queries: Annotated[tuple[HuntQuery, ...], Field(max_length=20)] | None = None
+    detection_loop: NoteLoop | None = None
+    """The loop that produced the note (ADR 0010): inner or middle, never outer."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _detection_loop_absent_not_null(cls, data: object) -> object:
+        """Absent means no loop. An explicit null is schema-invalid, and Rust refuses it too."""
+        if isinstance(data, dict) and "detection_loop" in data and data["detection_loop"] is None:
+            raise ValueError("detection_loop is absent or a loop, never null")
+        return data
 
 
 class IncidentBundle(SentinelModel):

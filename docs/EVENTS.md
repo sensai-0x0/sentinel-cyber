@@ -33,6 +33,17 @@ Template:
 
 ---
 
+### 0013 · 2026-12-04 08:34Z · The loops reach the wire
+`feat/detection-loop-schema` @ `878f457` → [hourly record](progress/2026-12-04.md#s-0013-the-loops-reach-the-wire)
+
+> An enum with three values took one schema line, two mirrors, a drift mutation and a reviewer. That
+> is the price of a contract, and it is still cheaper than finding out from a consumer.
+
+**Intent.** Carry ADR 0010's detection loops through the canonical model: schema, Rust and Python
+mirrors, examples, and the analysis runner that writes notes.
+
+---
+
 ### 0012 · 2026-12-04 06:59Z · The release ships, and main grows a lock
 `docs/record-release-and-protection` @ `c2c6dd1` → [hourly record](progress/2026-12-04.md#s-0012-the-release-ships-and-main-grows-a-lock)
 

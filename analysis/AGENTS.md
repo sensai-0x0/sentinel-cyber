@@ -23,6 +23,8 @@ analysis/
 - Analysts (stage S2) serve two loops (ADR 0010): the inner loop (adjudicating new incidents) and
   the middle loop (chain reasoning on High and Critical incidents as members arrive). Neither may
   delay forwarding.
+- `run_analyst` requires `detection_loop`, chosen by deterministic code. It refuses `outer`, rejects a
+  note naming another loop and stamps a note that names none (`AnalysisNote.detection_loop`).
 
 ## Rules
 Read `.agents/rules/analysis.md`, `ai-security.md` (ADR 0007, MITRE ATLAS), `python.md`, `security.md`,
