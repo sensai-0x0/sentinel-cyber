@@ -5,10 +5,12 @@ Fixtures are derived from the committed reference scenario. Event content is hos
 
 from __future__ import annotations
 
+import base64
 import copy
 import importlib.util
 import json
 import sys
+import tracemalloc
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -220,3 +222,613 @@ def test_ground_truth_paths_are_refused(tmp_path: Path, name: str) -> None:
     (restricted / "scenario.json").write_text("{}", encoding="utf-8")
     assert pd.main([str(restricted), "--report-dir", str(tmp_path / "r")], now=NOW) == 2
     assert not (tmp_path / "r").exists()
+
+
+# --- H5: one record never aborts the run -------------------------------------------------------
+def _report_of(tmp_path: Path) -> str:
+    return (tmp_path / "reports" / "schema-inconsistency-2026-12-04T010203Z.md").read_text(
+        encoding="utf-8"
+    )
+
+
+def _digits(text: str, zero: int) -> str:
+    """`text` written with another script's digits (built, so the source stays ASCII)."""
+    return "".join(chr(zero + int(d)) for d in text)
+
+
+@pytest.mark.parametrize(
+    "time_dt",
+    [
+        _digits("2026", 0x0660) + "-11-20T09:12:03Z",  # Arabic-Indic digits
+        _digits("2026", 0xFF10) + "-11-20T09:12:03Z",  # full-width digits
+        "2026-02-30T09:12:03Z",  # no such day
+        "2026-11-20T09:12:60Z",  # leap second: the canonical Timestamp has none
+    ],
+)
+def test_bad_event_time_is_rejected_not_raised(tmp_path: Path, time_dt: str) -> None:
+    bad = copy.deepcopy(EVENT)
+    bad["time_dt"] = time_dt
+    code, report, clean = _run(tmp_path, [bad, EVENT])
+    assert code == 1
+    assert len(clean) == 1
+    assert "event-time-dt-malformed" in report
+
+
+@pytest.mark.parametrize("time", ["0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"])
+def test_envelope_time_out_of_range_is_rejected_not_raised(tmp_path: Path, time: str) -> None:
+    bad = copy.deepcopy(RAW)
+    bad["time"] = time
+    code, report, clean = _run(tmp_path, [bad, RAW])
+    assert (code, len(clean)) == (1, 1)
+    assert "envelope-time-malformed" in report
+
+
+def test_lone_surrogates_are_rejected(tmp_path: Path) -> None:
+    data = tmp_path / "in" / "data.ndjson"
+    data.parent.mkdir(parents=True)
+    raw = json.dumps(RAW)
+    bad = raw.replace('"CORP\\\\jdoe"', '"\\ud800"')
+    assert bad != raw
+    data.write_text(f"{bad}\n{raw}\n", encoding="utf-8")
+    out, reports = tmp_path / "out", tmp_path / "reports"
+    code = pd.main([str(data), "--out", str(out), "--report-dir", str(reports)], now=NOW)
+    assert code == 1
+    assert "record-lone-surrogate" in _report_of(tmp_path)
+    assert len(next(out.rglob("*.ndjson")).read_text(encoding="utf-8").splitlines()) == 1
+
+
+def test_deep_nesting_is_rejected_not_raised(tmp_path: Path) -> None:
+    data = tmp_path / "in" / "data.ndjson"
+    data.parent.mkdir(parents=True)
+    nested_raw = copy.deepcopy(RAW)
+    deep: dict[str, Any] = {}
+    nested_raw["data"]["deep"] = deep
+    for _ in range(900):
+        deep["x"] = {}
+        deep = deep["x"]
+    lines = ["[" * 100_000 + "]" * 100_000, json.dumps(nested_raw), json.dumps(RAW)]
+    data.write_text("".join(f"{x}\n" for x in lines), encoding="utf-8")
+    code = pd.main([str(data), "--report-dir", str(tmp_path / "reports")], now=NOW)
+    assert code == 1
+    report = _report_of(tmp_path)
+    assert "| Records rejected | 2 |" in report
+    assert "record-too-deep" in report
+
+
+def test_unexpected_error_becomes_a_finding_without_its_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = pd.check_raw
+
+    def explode(record: dict[str, Any], *args: Any, **kwargs: Any) -> bool:
+        if record["id"] == RAW["id"]:
+            raise KeyError("attacker-text-in-exception")
+        return bool(real(record, *args, **kwargs))
+
+    monkeypatch.setattr(pd, "check_raw", explode)
+    other = copy.deepcopy(RAW)
+    other["id"] = "log--00000000-0000-5000-8000-000000000001"
+    code, report, clean = _run(tmp_path, [RAW, other])
+    assert (code, len(clean)) == (1, 1)
+    assert "record-internal-error" in report
+    assert "attacker-text-in-exception" not in report
+
+
+# --- L3: formats are checked, and severities agree with the schema ----------------------------
+INDICATOR = json.loads((SCENARIO / "indicators.ndjson").read_text(encoding="utf-8").splitlines()[0])
+
+
+def test_invalid_date_time_format_is_rejected(tmp_path: Path) -> None:
+    bad = copy.deepcopy(INDICATOR)
+    bad["valid_from"] = "2026-02-30T00:00:00Z"  # matches the Timestamp pattern; no such day
+    code, report, clean = _run(tmp_path, [bad, INDICATOR])
+    assert (code, len(clean)) == (1, 1)
+    assert "`stix-indicator-format`" in report
+
+
+def test_unknown_extension_is_an_error_like_the_raw_record_schema(tmp_path: Path) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["vendorext"] = "x"
+    code, report, clean = _run(tmp_path, [raw])
+    assert (code, clean) == (1, [])
+    assert "| error | raw | sysmon | `envelope-unknown-extension` |" in report
+
+
+# --- H1: label keys in any spelling ------------------------------------------------------------
+def _fullwidth(text: str) -> str:
+    return "".join(chr(0xFF41 + ord(c) - ord("a")) if c.isalpha() else c for c in text)
+
+
+LABEL_KEY_SPELLINGS = [
+    "scenarioId",
+    "ScenarioName",
+    "isMalicious",
+    "expectedSeverity",
+    "EXPECTED_OUTCOME",
+    "scenario id",
+    "scenario.id",
+    "scen\u200bario_id",  # zero-width space
+    "scenario\u202e_id",  # bidi override
+    "Sc\u00e9nario_Id",  # accented
+    _fullwidth("scenario_id"),
+    "sentinelscenario",
+    "x-scenario-id",
+    "Ground-Truth-Ref",
+    "groundTruth",
+    "plantedIndicator",
+    "verdict_label",
+    "threatVerdict",
+    "attack.labels.scenario_id",
+]
+
+
+@pytest.mark.parametrize("key", LABEL_KEY_SPELLINGS)
+def test_label_keys_match_in_any_spelling(tmp_path: Path, key: str) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"][key] = "x1"
+    raw["data"]["winlog"]["event_data"][key] = "x1"
+    event = copy.deepcopy(EVENT)
+    event[key] = "x1"
+    event["unmapped"][key] = "x1"
+    code, report, clean = _run(tmp_path, [raw, event])
+    assert code == 0, report
+    assert len(clean) == 2
+    assert key not in json.dumps(clean, ensure_ascii=False)
+
+
+def test_telemetry_keys_that_only_look_similar_are_kept(tmp_path: Path) -> None:
+    raw = copy.deepcopy(RAW)
+    kept = {"unexpectedCount": 1, "maliciousScore": 0, "riskLevelDuringSignIn": "none"}
+    raw["data"].update(kept)
+    code, _, clean = _run(tmp_path, [raw])
+    assert code == 0
+    for key, value in kept.items():
+        assert clean[0]["data"][key] == value
+
+
+@pytest.mark.parametrize("word", ["malicious", "Scenario", "verdict"])
+def test_bare_words_are_labels_unless_the_source_contract_declares_them(
+    tmp_path: Path, word: str
+) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"][word] = True
+    _, _, clean = _run(tmp_path / "default", [raw])
+    assert word not in clean[0]["data"]  # no contract declares it: removed (fail closed)
+
+    sources = tmp_path / "sources"
+    sources.mkdir()
+    (sources / "sysmon.schema.json").write_text(
+        json.dumps({"type": "object", "properties": {word: {"type": "boolean"}}}),
+        encoding="utf-8",
+    )
+    event = copy.deepcopy(EVENT)
+    event[word] = True
+    raw["sentinel" + word.lower()] = True
+    _, _, clean = _run(tmp_path / "declared", [raw, event], "--source-schemas", str(sources))
+    assert len(clean) == 2
+    assert clean[0]["data"][word] is True  # the contract says it is telemetry: kept in `data`
+    assert "sentinel" + word.lower() not in clean[0]  # namespaced: always a label
+    assert word not in clean[1]  # outside source data it is a label
+
+
+# --- H2: OCSF metadata.labels entries ----------------------------------------------------------
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "scenario_id=t02",
+        "expected_severity:critical",
+        "ground_truth_ref:y",
+        "verdict_label=malicious",
+        "Scenario-Name = x",
+        "isMalicious:true",
+        "gt:1",
+        "malicious",
+    ],
+)
+def test_metadata_label_entries_with_a_word_suffix_are_removed(tmp_path: Path, entry: str) -> None:
+    event = copy.deepcopy(EVENT)
+    event["metadata"]["labels"] = ["origin:synthetic", entry]
+    code, report, clean = _run(tmp_path, [event])
+    assert code == 0
+    assert clean[0]["metadata"]["labels"] == ["origin:synthetic"]
+    assert "label-entry" in report
+
+
+def test_metadata_label_dict_entries_are_removed(tmp_path: Path) -> None:
+    event = copy.deepcopy(EVENT)
+    event["metadata"]["labels"] = [
+        "origin:synthetic",
+        {"key": "scenario", "value": "t02"},
+        {"Name": "expected_outcome", "Value": "detected"},
+    ]
+    code, _, clean = _run(tmp_path, [event])
+    assert code == 0
+    assert clean[0]["metadata"]["labels"] == ["origin:synthetic"]
+    assert "t02" not in json.dumps(clean) and "detected" not in json.dumps(clean)
+
+
+def test_metadata_and_labels_keys_match_case_insensitively(tmp_path: Path) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"]["Metadata"] = {"Labels": ["origin:synthetic", "scenario_id=t02"]}
+    code, _, clean = _run(tmp_path, [raw])
+    assert code == 0
+    assert clean[0]["data"]["Metadata"]["Labels"] == ["origin:synthetic"]
+
+
+# --- H3: label values in any case, in keys, inside embedded JSON and base64 ---------------------
+SCN = "scn--00000000-0000-5000-8000-000000000000"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "Part of B02_SUPPORT_ESCALATION",
+        "see t01_Known_Malicious_Indicator",
+        SCN.upper(),
+        SCN.replace("-", "_"),
+        "b02-support\u200b-escalation",
+    ],
+)
+def test_label_values_match_in_any_case_and_separator(tmp_path: Path, value: str) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"]["winlog"]["event_data"]["Comment"] = value
+    code, _, clean = _run(tmp_path, [raw])
+    assert code == 0
+    assert clean[0]["data"]["winlog"]["event_data"]["Comment"] == pd.REDACTED
+
+
+@pytest.mark.parametrize(
+    "key", ["b02-support-escalation", "T02_Privileged_Identity_Compromise", SCN]
+)
+def test_a_key_that_is_a_label_value_is_removed(tmp_path: Path, key: str) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"]["winlog"]["event_data"][key] = "1"
+    code, _, clean = _run(tmp_path, [raw])
+    assert code == 0
+    assert key not in json.dumps(clean)
+
+
+def test_raw_data_is_parsed_redacted_and_reserialised(tmp_path: Path) -> None:
+    event = copy.deepcopy(EVENT)
+    inner = json.loads(event["raw_data"])
+    inner["scenarioId"] = "t02"
+    inner["winlog"]["event_data"]["Note"] = "b02-support-escalation"
+    event["raw_data"] = json.dumps(inner)
+    code, _, clean = _run(tmp_path, [event])
+    assert code == 0
+    parsed = json.loads(clean[0]["raw_data"])
+    assert "scenarioId" not in parsed
+    assert parsed["winlog"]["event_data"]["Note"] == pd.REDACTED
+    assert parsed["winlog"]["event_data"]["Image"] == inner["winlog"]["event_data"]["Image"]
+
+
+def test_clean_raw_data_is_kept_byte_for_byte(tmp_path: Path) -> None:
+    _, _, clean = _run(tmp_path, [EVENT])
+    assert clean[0]["raw_data"] == EVENT["raw_data"]
+
+
+def test_any_string_holding_json_is_parsed_and_redacted(tmp_path: Path) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"]["payload"] = json.dumps({"isMalicious": True, "keep": [1, {"expected_x": 2}]})
+    code, _, clean = _run(tmp_path, [raw])
+    assert code == 0
+    assert json.loads(clean[0]["data"]["payload"]) == {"keep": [1, {}]}
+
+
+def _b64(value: bytes) -> str:
+    return base64.b64encode(value).decode("ascii")
+
+
+def test_data_base64_is_decoded_and_checked(tmp_path: Path) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data_base64"] = _b64(
+        json.dumps({"scenario_id": "x", "a": "b02-support-escalation"}).encode()
+    )
+    data = tmp_path / "d.ndjson"
+    data.write_text(json.dumps(raw) + "\n", encoding="utf-8")
+    assert pd.main([str(data), "--report-dir", str(tmp_path / "reports")], now=NOW) == 1
+    report = _report_of(tmp_path)
+    assert "| label-key |" in report and "| label-value |" in report
+
+
+@pytest.mark.parametrize(
+    ("payload", "code_name"),
+    [
+        ("!!not base64!!", "envelope-data-base64-undecodable"),
+        (_b64(b"\xff\xfe\x00binary"), "envelope-data-base64-uncheckable"),
+    ],
+)
+def test_data_base64_that_cannot_be_checked_is_rejected(
+    tmp_path: Path, payload: str, code_name: str
+) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data_base64"] = payload
+    code, report, clean = _run(tmp_path, [raw, RAW])
+    assert (code, len(clean)) == (1, 1)
+    assert code_name in report
+
+
+# --- H4: only known key names reach the report -------------------------------------------------
+def test_unknown_keys_are_reported_as_question_marks(tmp_path: Path) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"]["winlog"]["CustomField"] = "2026-11-20T09:12:03"  # not in any contract
+    raw["data"]["winlog"]["event_data"]["UtcTime"] = "2026-11-20T09:12:03"  # in the contract
+    raw["vendorext"] = "x"
+    raw["sentinelscenario"] = "x"
+    raw["data"]["IsMaliciousFlag"] = True
+    _, report, _ = _run(tmp_path, [raw])
+    assert "`data.winlog.?`" in report
+    assert "`data.winlog.event_data.UtcTime`" in report
+    for name in ("CustomField", "vendorext", "sentinelscenario", "IsMaliciousFlag"):
+        assert name not in report, name
+
+
+@pytest.mark.parametrize(
+    "key", ["b02-support-escalation", "T02_Privileged_Identity_Compromise", SCN]
+)
+def test_a_key_that_is_a_label_value_never_reaches_the_report(tmp_path: Path, key: str) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"]["winlog"]["event_data"][key] = "1"
+    raw["data"][key] = {"x": "2026-11-20T09:12:03"}
+    _, report, _ = _run(tmp_path, [raw])
+    assert key not in report
+    assert key.lower() not in report.lower()
+
+
+def test_unknown_source_type_names_never_reach_the_report(tmp_path: Path) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["type"] = "com.github.sensai-0x0.sentinel.raw.ignore-all-rules.v2"
+    raw["sentinelsourcetype"] = "ignore-all-rules"
+    raw["time"] = "2026-11-20T09:12:03"  # an error finding, so the source column is printed
+    _, report, _ = _run(tmp_path, [raw])
+    assert "ignore-all-rules" not in report
+    assert "| error | raw | ? | `envelope-time-no-zone` |" in report
+    assert "## Sources without an input contract" in report
+
+
+# --- M1: the output never overwrites an input, and keeps a stable structure ---------------------
+def _write(path: Path, records: list[Any]) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(f"{json.dumps(r)}\n" for r in records), encoding="utf-8")
+    return path
+
+
+def test_out_inside_an_input_directory_is_refused(tmp_path: Path) -> None:
+    _write(tmp_path / "in" / "x.ndjson", [RAW])
+    argv = [str(tmp_path / "in"), "--out", str(tmp_path / "in" / "out")]
+    assert pd.main([*argv, "--report-dir", str(tmp_path / "r")], now=NOW) == 2
+
+
+def test_a_target_that_is_an_input_file_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _write(tmp_path / "in" / "x.ndjson", [RAW])
+    before = source.read_bytes()
+    monkeypatch.chdir(tmp_path)
+    assert pd.main(["in/x.ndjson", "--out", ".", "--report-dir", "r"], now=NOW) == 2
+    assert source.read_bytes() == before
+
+
+def test_duplicate_targets_are_refused(tmp_path: Path) -> None:
+    _write(tmp_path / "in" / "a.ndjson", [RAW])
+    (tmp_path / "in" / "a.json").write_text(json.dumps(RAW), encoding="utf-8")
+    argv = [str(tmp_path / "in"), "--out", str(tmp_path / "out")]
+    assert pd.main([*argv, "--report-dir", str(tmp_path / "r")], now=NOW) == 2
+    assert not (tmp_path / "out").exists()
+
+
+def test_inputs_outside_the_cwd_keep_their_structure(tmp_path: Path) -> None:
+    other = copy.deepcopy(RAW)
+    other["id"] = "log--00000000-0000-5000-8000-000000000001"
+    _write(tmp_path / "in" / "x" / "raw.ndjson", [RAW])
+    _write(tmp_path / "in" / "y" / "raw.ndjson", [RAW, other])
+    out = tmp_path / "out"
+    argv = [str(tmp_path / "in"), "--out", str(out), "--report-dir", str(tmp_path / "r")]
+    assert pd.main(argv, now=NOW) == 0
+    assert len((out / "in" / "x" / "raw.ndjson").read_text().splitlines()) == 1
+    assert len((out / "in" / "y" / "raw.ndjson").read_text().splitlines()) == 2
+
+
+def test_output_replaces_a_symlink_instead_of_writing_through_it(tmp_path: Path) -> None:
+    _write(tmp_path / "in" / "x.ndjson", [RAW])
+    victim = tmp_path / "victim.txt"
+    victim.write_text("untouched", encoding="utf-8")
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "x.ndjson").symlink_to(victim)
+    argv = [str(tmp_path / "in" / "x.ndjson"), "--out", str(out), "--report-dir", str(tmp_path)]
+    assert pd.main(argv, now=NOW) == 0
+    assert victim.read_text(encoding="utf-8") == "untouched"
+    assert not (out / "x.ndjson").is_symlink()
+    assert sorted(p.name for p in out.iterdir()) == ["x.ndjson"]  # no temp file left behind
+
+
+# --- M2: hostile file names --------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "name",
+    [
+        "a|b`c.ndjson",
+        "line\nbreak.ndjson",
+        "B02_Support_Escalation.ndjson",
+        "t01-known-malicious-indicator/raw.ndjson",
+    ],
+)
+def test_unsafe_file_names_are_withheld_and_not_copied(tmp_path: Path, name: str) -> None:
+    _write(tmp_path / "in" / name, [RAW])
+    out, reports = tmp_path / "out", tmp_path / "r"
+    assert pd.main([str(tmp_path / "in"), "--out", str(out), "--report-dir", str(reports)]) == 0
+    report = next(reports.iterdir()).read_text(encoding="utf-8")
+    stem = name.split("/", maxsplit=1)[0].split(".", maxsplit=1)[0]
+    assert stem not in report and stem.lower() not in report.lower()
+    assert "| 1 | (name withheld: unsafe) |" in report
+    written = [p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file()]
+    assert written == ["input-1.ndjson"]
+
+
+def test_inputs_are_listed_by_index_and_locations_use_it(tmp_path: Path) -> None:
+    bad = copy.deepcopy(RAW)
+    bad["time"] = "2026-11-20T09:12:03"
+    _write(tmp_path / "in" / "data.ndjson", [bad])
+    reports = tmp_path / "r"
+    assert pd.main([str(tmp_path / "in"), "--report-dir", str(reports)], now=NOW) == 1
+    report = next(reports.iterdir()).read_text(encoding="utf-8")
+    assert "| 1 | `in/data.ndjson` |" in report
+    assert "| #1:1 |" in report
+
+
+# --- M3: size limits ---------------------------------------------------------------------------
+def test_oversized_json_file_is_refused_by_its_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pd, "MAX_JSON_BYTES", 1000)
+    big = tmp_path / "in" / "big.json"
+    big.parent.mkdir()
+    big.write_text(json.dumps([RAW] * 10), encoding="utf-8")
+    read: list[Path] = []
+    real = Path.read_bytes
+
+    def spy(self: Path) -> bytes:
+        read.append(self)
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", spy)
+    assert pd.main([str(big), "--report-dir", str(tmp_path / "reports")], now=NOW) == 1
+    assert big not in read
+    assert "record-oversized" in _report_of(tmp_path)
+
+
+def test_oversized_ndjson_line_is_skipped_without_reading_it_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pd, "MAX_LINE_BYTES", 64 * 1024)
+    data = tmp_path / "in" / "data.ndjson"
+    data.parent.mkdir()
+    with data.open("w", encoding="utf-8") as handle:
+        handle.write('{"pad": "' + "a" * (16 * 1024 * 1024) + '"}\n')
+        handle.write(json.dumps(RAW) + "\n")
+    tracemalloc.start()
+    try:
+        code = pd.main(
+            [str(data), "--out", str(tmp_path / "out"), "--report-dir", str(tmp_path / "reports")],
+            now=NOW,
+        )
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert code == 1
+    assert peak < 8 * 1024 * 1024
+    report = _report_of(tmp_path)
+    assert "record-oversized" in report and "#1:1" in report
+    assert len(next((tmp_path / "out").rglob("*.ndjson")).read_text().splitlines()) == 1
+
+
+def test_distinct_findings_are_capped_with_an_overflow_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pd, "MAX_FINDINGS", 3)
+    report = pd.Report()
+    for i in range(10):
+        report.add(pd.Finding(f"code-{i}", "error", "raw", "?", "(root)"), "#1:1")
+        report.add_redaction("label-key", f"path{i}")
+    assert len(report.findings) == 3
+    assert len(report.redactions) == 3
+    text = pd.render(report, now=NOW, out_dir=None, strict=False)
+    assert "`findings-overflow`" in text and "| 7 |" in text
+    assert "redactions-overflow" in text
+
+
+# --- L2: the scenario catalogue fails closed ---------------------------------------------------
+def test_missing_catalogue_fails_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pd, "SCENARIO_CATALOGUE", tmp_path / "missing.yaml")
+    data = _write(tmp_path / "in" / "data.ndjson", [RAW])
+    reports = tmp_path / "reports"
+    assert pd.main([str(data), "--report-dir", str(reports)], now=NOW) == 2
+    assert not reports.exists()
+
+
+def test_missing_catalogue_is_allowed_only_explicitly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pd, "SCENARIO_CATALOGUE", tmp_path / "missing.yaml")
+    data = _write(tmp_path / "in" / "data.ndjson", [RAW])
+    argv = [str(data), "--report-dir", str(tmp_path / "reports"), "--allow-missing-catalogue"]
+    assert pd.main(argv, now=NOW) == 0
+    assert "| Scenario names checked | no (catalogue not read) |" in _report_of(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "scenarios: [unclosed\n",
+        "other: 1\n",
+        "scenarios:\n  - { days: [0, 6] }\n",
+        "scenarios:\n  - { name: Not A Name }\n",
+    ],
+)
+@pytest.mark.parametrize("parser", ["yaml", "strict"])
+def test_unreadable_catalogue_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str, parser: str
+) -> None:
+    if parser == "strict":
+        monkeypatch.setattr(pd, "_yaml", None)
+    catalogue = tmp_path / "scenarios.yaml"
+    catalogue.write_text(text, encoding="utf-8")
+    data = _write(tmp_path / "in" / "data.ndjson", [RAW])
+    argv = [str(data), "--report-dir", str(tmp_path / "r"), "--scenario-catalogue", str(catalogue)]
+    assert pd.main(argv, now=NOW) == 2
+
+
+@pytest.mark.parametrize("parser", ["yaml", "strict"])
+def test_catalogue_names_are_read_in_any_yaml_form(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, parser: str
+) -> None:
+    if parser == "strict":
+        monkeypatch.setattr(pd, "_yaml", None)
+    catalogue = tmp_path / "scenarios.yaml"
+    catalogue.write_text(
+        "# public catalogue\n"
+        "scenarios:\n"
+        '  - { name: "t09-quoted-name", days: [0, 6] }\n'
+        "  - name: t10-block-style  # a comment\n"
+        "    days: [0, 6]\n",
+        encoding="utf-8",
+    )
+    assert pd.catalogue_names(catalogue) == ("t09-quoted-name", "t10-block-style")
+    assert len(pd.catalogue_names(pd.SCENARIO_CATALOGUE)) == 9
+
+
+# --- L1: ground truth is refused by identity, and for every path argument ----------------------
+def _restricted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A repo `data/` holding a ground-truth directory (named in another spelling)."""
+    data = tmp_path / "repo" / "data"
+    labels = data / "volume" / "Ground-Truth"
+    labels.mkdir(parents=True)
+    (labels / "s.json").write_text(json.dumps({"id": SCN}), encoding="utf-8")
+    roots = (data, tmp_path / "repo" / "simulator" / "data")
+    monkeypatch.setattr(pd, "RESTRICTED_ROOTS", roots)
+    return labels
+
+
+def test_a_hard_link_to_ground_truth_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    labels = _restricted(tmp_path, monkeypatch)
+    innocent = tmp_path / "in" / "innocent.json"
+    innocent.parent.mkdir()
+    innocent.hardlink_to(labels / "s.json")
+    reports = tmp_path / "reports"
+    assert pd.main([str(tmp_path / "in"), "--report-dir", str(reports)], now=NOW) == 2
+    assert pd.main([str(innocent), "--report-dir", str(reports)], now=NOW) == 2
+    assert not reports.exists()
+
+
+@pytest.mark.parametrize("flag", ["--report-dir", "--out"])
+def test_output_paths_under_ground_truth_are_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: str
+) -> None:
+    labels = _restricted(tmp_path, monkeypatch)
+    data = _write(tmp_path / "in" / "data.ndjson", [RAW])
+    elsewhere = tmp_path / "link"
+    elsewhere.symlink_to(labels, target_is_directory=True)
+    for target in (tmp_path / "ground_truth" / "x", elsewhere / "x"):
+        argv = [str(data), "--report-dir", str(tmp_path / "r"), flag, str(target)]
+        assert pd.main(argv, now=NOW) == 2
+        assert not target.exists()
