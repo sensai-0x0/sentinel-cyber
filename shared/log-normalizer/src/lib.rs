@@ -4,10 +4,10 @@
 //! of `schemas/log/v1/log-record.schema.json` (OpenTelemetry Logs Data Model field names), with
 //! UTC timestamps, OpenTelemetry severities, and attributes that have been checked:
 //!
-//! - unsafe characters (controls, bidi overrides, zero-width, line separators) are replaced, and
-//!   long text is cut, so a log line can never be forged or hide text;
-//! - keys that name a secret or event content, and values that look like a credential, are
-//!   replaced with `[redacted]`;
+//! - unsafe characters (controls, line separators and every invisible format character) are
+//!   replaced, and long text is cut, so a log line can never be forged or hide text;
+//! - keys that name a secret, event content or label material, and values that hold a credential
+//!   anywhere, are replaced with `[redacted]`; a credential in the body is replaced in place;
 //! - nested values are replaced and invalid keys dropped, and every such change is flagged with a
 //!   `sentinel.log.*` attribute so it is visible, never silent.
 //!
