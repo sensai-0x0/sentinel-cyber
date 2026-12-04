@@ -167,7 +167,10 @@ exchange (`sentinel.raw.dlx`) with the original body and these headers:
 - `x-sentinel-dead-letter-kind`, one of `unsupported`, `malformed`, `oversized`,
   `unsupported_version`, `poison` or `internal_error`;
 - `x-sentinel-dead-letter-reason`, the content-free reason text;
-- `x-sentinel-stage`.
+- `x-sentinel-dead-letter-stage`.
+
+This header was named `x-sentinel-stage` until the plan 0007 P6a review (2026-12-04), which renamed
+it before any producer existed, to match its siblings.
 
 Amendment (2026-12-04, P1 security review): a seventh kind, `unpublishable`, is added. When the
 sink refuses a dead letter permanently, the pipeline publishes a reduced dead letter of kind
