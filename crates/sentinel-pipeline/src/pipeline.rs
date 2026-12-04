@@ -405,12 +405,9 @@ impl<F: EventFn> Pipeline<F> {
 
         let phase = *phase_tx.borrow();
         // After an abort a worker may be stuck in a record (a hang is not a panic); joining it
-        // would defeat the deadline, so the threads are left to the process exit.
-        let panicked = if phase == Phase::Abort {
-            0
-        } else {
-            join_workers(handles).await
-        };
+        // would defeat the deadline, so only the threads that already ended are joined, and the
+        // rest are left to the process exit. A worker that died still counts (re-review L-a).
+        let panicked = join_workers(handles, phase == Phase::Abort).await;
         let uncommitted = self.metrics.uncommitted_records();
         let end = if let Err(fault) = merged.and(committed) {
             RunEnd::Fault(fault)
@@ -501,11 +498,13 @@ impl<F: EventFn> Pipeline<F> {
     }
 }
 
-/// Join the worker threads off the runtime; the number that panicked.
-async fn join_workers(handles: Vec<JoinHandle<()>>) -> usize {
+/// Join the worker threads off the runtime (with `finished_only`, only those that have ended,
+/// so the join never blocks); the number that panicked.
+async fn join_workers(handles: Vec<JoinHandle<()>>, finished_only: bool) -> usize {
     let joined = tokio::task::spawn_blocking(move || {
         handles
             .into_iter()
+            .filter(|handle| !finished_only || handle.is_finished())
             .map(JoinHandle::join)
             .filter(Result::is_err)
             .count()
@@ -524,9 +523,27 @@ struct Worker<F: EventFn> {
     watch: Arc<Watch>,
 }
 
+/// Clears a worker's watchdog slot however the worker ends, a panic included, so the watchdog
+/// never takes a dead worker's lost batch for one in progress (security re-review L-a): it then
+/// sees the merge waiting for that batch, and the run ends with the worker counted as panicked.
+struct SlotGuard<'a> {
+    watch: &'a Watch,
+    index: usize,
+}
+
+impl Drop for SlotGuard<'_> {
+    fn drop(&mut self) {
+        self.watch.batch_handed_on(self.index);
+    }
+}
+
 impl<F: EventFn> Worker<F> {
     /// Process whole batches until the dispatch channel closes or the merge is gone.
     fn run(self) {
+        let _slot = SlotGuard {
+            watch: &self.watch,
+            index: self.index,
+        };
         loop {
             // The lock is per batch, never per event; a waiting worker holds it while idle.
             let next = self
