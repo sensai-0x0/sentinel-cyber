@@ -90,7 +90,7 @@ mod tests {
 
     #[test]
     fn an_unknown_loop_is_refused() {
-        for bad in ["Inner", "loop_1", "fast", ""] {
+        for bad in ["Inner", "fast", "Outer ", ""] {
             let parsed = serde_json::from_value::<DetectionLoop>(serde_json::json!(bad));
             assert!(parsed.is_err(), "accepted {bad:?}");
         }

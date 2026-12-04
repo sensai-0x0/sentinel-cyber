@@ -132,7 +132,7 @@ class AnalysisNote(SentinelModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _detection_loop_absent_not_null(cls, data: Any) -> Any:
+    def _detection_loop_absent_not_null(cls, data: object) -> object:
         """Absent means no loop. An explicit null is schema-invalid, and Rust refuses it too."""
         if isinstance(data, dict) and "detection_loop" in data and data["detection_loop"] is None:
             raise ValueError("detection_loop is absent or a loop, never null")
