@@ -1479,6 +1479,14 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
     args = parser.parse_args(argv)
     now = now or datetime.now(UTC)
     try:
+        # Every path the tool reads or writes is checked before anything is read (L1, L-C).
+        restricted = Restricted.scan(RESTRICTED_ROOTS)
+        for path in (args.report_dir, args.scenario_catalogue, args.source_schemas):
+            refuse_restricted(path, restricted)
+    except UsageError as error:
+        sys.stderr.write(f"error: {error}\n")
+        return 2
+    try:
         names: tuple[str, ...] | None = catalogue_names(args.scenario_catalogue)
     except CatalogueError as error:
         if not args.allow_missing_catalogue:
@@ -1496,8 +1504,6 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
         known_keys(canonical, args.source_schemas),
     )
     try:
-        restricted = Restricted.scan(RESTRICTED_ROOTS)
-        refuse_restricted(args.report_dir, restricted)
         inputs = expand(
             args.inputs, base=Path.cwd(), is_label_value=redactor.value, restricted=restricted
         )

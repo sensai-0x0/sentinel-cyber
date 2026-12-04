@@ -1039,3 +1039,39 @@ def test_clean_lines_are_streamed_to_the_output(tmp_path: Path) -> None:
     assert code == 0
     assert len((out / "data.ndjson").read_text(encoding="utf-8").splitlines()) == 80
     assert peak < 4 * 1024 * 1024  # 80 lines of 100 KB would be 8 MB if held
+
+
+# --- re-review L-C: the catalogue and the source contracts are refused under ground truth -------
+def test_a_catalogue_under_ground_truth_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    labels = _restricted(tmp_path, monkeypatch)
+    data = _write(tmp_path / "in" / "data.ndjson", [RAW])
+    by_name = tmp_path / "Ground-Truth" / "scenarios.yaml"
+    by_name.parent.mkdir()
+    by_name.write_bytes(pd.SCENARIO_CATALOGUE.read_bytes())
+    by_identity = tmp_path / "catalogue.yaml"
+    (labels / "scenarios.yaml").write_bytes(pd.SCENARIO_CATALOGUE.read_bytes())
+    by_identity.hardlink_to(labels / "scenarios.yaml")
+    for catalogue in (by_name, by_identity):
+        argv = [
+            str(data),
+            "--report-dir",
+            str(tmp_path / "r"),
+            "--scenario-catalogue",
+            str(catalogue),
+        ]
+        assert pd.main(argv, now=NOW) == 2
+    assert not (tmp_path / "r").exists()
+
+
+def test_source_schemas_under_ground_truth_are_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    labels = _restricted(tmp_path, monkeypatch)
+    data = _write(tmp_path / "in" / "data.ndjson", [RAW])
+    link = tmp_path / "sources"
+    link.symlink_to(labels, target_is_directory=True)
+    argv = [str(data), "--report-dir", str(tmp_path / "r"), "--source-schemas", str(link)]
+    assert pd.main(argv, now=NOW) == 2
+    assert not (tmp_path / "r").exists()
