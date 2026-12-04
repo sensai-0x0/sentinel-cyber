@@ -59,38 +59,42 @@ WARNING_ONLY: Final = frozenset(
     {Code.ENV_DEFAULTED, Code.INSECURE_DEV_TRANSPORT, Code.LOG_LEVEL_DEBUG, Code.DEPRECATED_ALIAS}
 )
 
-# The rule each code enforces, as printed after the names. None holds a value.
+# The rule each code enforces, as printed after the names; the same words as
+# crates/sentinel-config (finding.rs), so both libraries print the same line. None holds a value.
 RULES: Final[dict[Code, str]] = {
-    Code.INVALID_ENV: "must be exactly dev, test or prod; evaluated as prod",
-    Code.DUPLICATE_ENV: "is present more than once in the environment block",
-    Code.SNAPSHOT_INCOMPLETE: "the raw environment block could not be read, so duplicates are"
-    " not detected",
-    Code.UNREGISTERED: "is not a registered flag of this service",
-    Code.UNKNOWN_PREFIXED: "has a registered prefix but is not a registered flag (names are"
-    " case-sensitive)",
-    Code.AMBIENT_FORBIDDEN: "is read by third-party code behind Sentinel's back; unset it",
-    Code.FORBIDDEN_IN_ENV: "may not be set in this environment",
-    Code.TYPE_ERROR: "does not parse as its registered type",
-    Code.FORBIDDEN_VALUE: "is not an allowed value in this environment",
-    Code.REQUIRED_MISSING: "is required and unset",
-    Code.REQUIRES_UNMET: "is enabled, but a flag it requires is unset or has a refused value",
-    Code.URL_UNSAFE: "URL scheme, host, userinfo, query or fragment is not allowed here",
-    Code.RESTRICTED_PATH: "resolves under restricted_ground_truth",
-    Code.CA_FILE_UNSAFE: "must name a regular file that is not group- or world-writable",
-    Code.SECRET_BOTH_SOURCES: "is given both as a value and as <NAME>_FILE",
-    Code.SECRET_PLAIN_IN_PROD: "is a secret: prod accepts it only as <NAME>_FILE",
-    Code.SECRET_FILE_UNSAFE: "<NAME>_FILE must be an absolute path to a regular file of at most"
-    " 64 KiB of UTF-8 without control characters, not empty; in test and prod not world-"
-    "accessible, not group-writable, owned by root or the effective uid",
-    Code.FOREIGN_SECRET: "is another service's secret",
-    Code.DEPRECATED_NAME: "is deprecated; set its replacement instead",
-    Code.DEPRECATED_CONFLICT: "is deprecated and set with a value different from its replacement",
-    Code.LOG_LEVEL_REFUSED: "enables trace, which prod refuses",
-    Code.SYNTHETIC_HOST_UNLISTED: "the host of the related URL is not a listed test OpenCTI host",
-    Code.ENV_DEFAULTED: "is unset or empty, so the environment is prod",
-    Code.INSECURE_DEV_TRANSPORT: "allows plain transport and unverified TLS (dev only)",
-    Code.LOG_LEVEL_DEBUG: "enables debug in prod",
-    Code.DEPRECATED_ALIAS: "is deprecated and set beside its replacement with the same value",
+    Code.INVALID_ENV: "the environment is not exactly dev, test or prod, so prod rules apply",
+    Code.DUPLICATE_ENV: "the name is present more than once in the environment block",
+    Code.SNAPSHOT_INCOMPLETE: (
+        "the raw environment block could not be read, so duplicates cannot be detected"
+    ),
+    Code.UNREGISTERED: "the service asks for a name the registry does not give it",
+    Code.UNKNOWN_PREFIXED: "an unregistered name with a registered prefix, in any casing",
+    Code.AMBIENT_FORBIDDEN: (
+        "an ambient variable on the denylist, which third-party code reads by itself"
+    ),
+    Code.FORBIDDEN_IN_ENV: "set, but forbidden in this environment",
+    Code.TYPE_ERROR: "not parseable as the flag's type",
+    Code.FORBIDDEN_VALUE: "a value outside this environment's allowed values",
+    Code.REQUIRED_MISSING: "required, but unset",
+    Code.REQUIRES_UNMET: "a prerequisite of this flag is not met",
+    Code.URL_UNSAFE: (
+        "an unsafe URL: a plain scheme without the dev flag, userinfo, a"
+        " query, a fragment or an unlisted proxy host"
+    ),
+    Code.RESTRICTED_PATH: "the path resolves under restricted_ground_truth",
+    Code.CA_FILE_UNSAFE: "the CA path is not a regular file, or is group- or world-writable",
+    Code.SECRET_BOTH_SOURCES: "the secret is given both as a value and as a file",
+    Code.SECRET_PLAIN_IN_PROD: "prod accepts a secret only from a file",
+    Code.SECRET_FILE_UNSAFE: "the secret file is not a safe regular file with valid content",
+    Code.FOREIGN_SECRET: "another service's secret is present",
+    Code.DEPRECATED_NAME: "a deprecated name: set its replacement instead",
+    Code.DEPRECATED_CONFLICT: "a deprecated name and its replacement have different values",
+    Code.LOG_LEVEL_REFUSED: "trace logging is refused in prod",
+    Code.SYNTHETIC_HOST_UNLISTED: "the OpenCTI host is not on the list of test hosts",
+    Code.ENV_DEFAULTED: "unset or empty, so prod applies",
+    Code.INSECURE_DEV_TRANSPORT: "dev-only insecure transport is on",
+    Code.LOG_LEVEL_DEBUG: "debug logging in prod",
+    Code.DEPRECATED_ALIAS: "a deprecated name set beside its replacement with the same value",
 }
 
 

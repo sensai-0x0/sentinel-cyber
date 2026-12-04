@@ -61,6 +61,7 @@ def _seed(root: Path) -> None:
         for rel in exemption.get("paths", []):
             _write(root, rel, LEGACY_SETTINGS)
     _write(root, "docs/reference/flags.md", gd.render(registry))
+    _write(root, cf.REGISTRY_COPY, (root / CONFIG / "flags.json").read_text(encoding="utf-8"))
 
 
 # A legacy settings class on an exempted path: env_prefix plus field names (ADR 0015 Amendment 1).
@@ -371,9 +372,13 @@ def test_a_drifted_registry_copy_fails(tree: Path) -> None:
     assert "byte-identical" in problems[0]
 
 
-def test_a_registry_copy_is_optional(tree: Path) -> None:
-    assert not (tree / cf.REGISTRY_COPY).exists()
-    assert _problems(tree) == []
+def test_a_missing_registry_copy_fails(tree: Path) -> None:
+    """ADR 0015 §9: the Python library embeds the registry, so the copy must exist."""
+    (tree / cf.REGISTRY_COPY).unlink()
+    problems = _problems(tree)
+    assert len(problems) == 1
+    assert cf.REGISTRY_COPY in problems[0]
+    assert "missing" in problems[0]
 
 
 # --- item 4: the reference doc --------------------------------------------------------------------
@@ -407,8 +412,9 @@ def _mutate(root: Path, name: str, mutate: Mutation) -> None:
     data = json.loads(path.read_text(encoding="utf-8"))
     mutate(data)
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    if name == "flags.json":  # keep the doc in step so only the mutation is reported
+    if name == "flags.json":  # keep the doc and the copy in step: only the mutation is reported
         _write(root, "docs/reference/flags.md", gd.render(data))
+        _write(root, cf.REGISTRY_COPY, path.read_text(encoding="utf-8"))
 
 
 def _set_exit(data: dict[str, Any]) -> None:
@@ -453,6 +459,24 @@ def _extra_collides(data: dict[str, Any]) -> None:
         if "registry_extra" in v["input"]:
             v["input"]["registry_extra"][0]["name"] = "SENTINEL_LOG"
             return
+
+
+def _one_finding_vector(data: dict[str, Any]) -> dict[str, Any]:
+    vector: dict[str, Any] = next(v for v in data["vectors"] if len(v["expected"]["findings"]) == 1)
+    return vector
+
+
+def _lines_count_mismatch(data: dict[str, Any]) -> None:
+    expected = _one_finding_vector(data)["expected"]
+    level, code, _, _ = expected["findings"][0]
+    expected["lines"] = [f"config {level} [{code}] X: r (E=dev)"] * 2
+
+
+def _line_for_another_finding(data: dict[str, Any]) -> None:
+    expected = _one_finding_vector(data)["expected"]
+    level, code, _, _ = expected["findings"][0]
+    other = "warning" if level == "error" else "error"
+    expected["lines"] = [f"config {other} [{code}] X: r (E=dev)"]
 
 
 def _unsorted_names(data: dict[str, Any]) -> None:
@@ -516,6 +540,8 @@ def _schema_violation(data: dict[str, Any]) -> None:
         ("vectors.json", _wrong_exit_for_findings, "exit"),
         ("vectors.json", _duplicate_vector_id, "duplicate"),
         ("vectors.json", _extra_collides, "registry_extra"),
+        ("vectors.json", _lines_count_mismatch, "one line per finding"),
+        ("vectors.json", _line_for_another_finding, "one line per finding"),
         ("flags.json", _unsorted_names, "sorted"),
         ("flags.json", _unknown_require, "SENTINEL_NOT_A_FLAG"),
         ("flags.json", _enum_default_outside_values, "SENTINEL_STAGE_S2"),

@@ -98,6 +98,8 @@ def test_vector(vector: dict[str, Any]) -> None:
     expected = vector["expected"]
     assert [list(f.as_tuple()) for f in result.findings] == expected["findings"]
     assert result.exit_code == expected["exit"]
+    if "lines" in expected:
+        assert list(result.lines()) == expected["lines"]
     if "summary" in expected:
         assert result.summary() == expected["summary"]
         assert result.config_hash == expected["config_hash"]

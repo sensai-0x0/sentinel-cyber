@@ -6369,6 +6369,285 @@
           ]
         ]
       }
+    },
+    {
+      "id": "requires-target-in-error-adds-nothing",
+      "description": "A requires target that is itself in error adds no requires_unmet: its own finding already refuses start.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "SENTINEL_VECTOR_FEATURE",
+              "value": "true"
+            },
+            {
+              "name": "SENTINEL_VECTOR_KEY_FILE",
+              "value": "/run/secrets/absent"
+            }
+          ]
+        },
+        "registry_extra": [
+          {
+            "name": "SENTINEL_VECTOR_FEATURE",
+            "type": "bool",
+            "owners": [
+              "sentinel-analysis"
+            ],
+            "secret": false,
+            "env": {
+              "dev": {
+                "default": false
+              },
+              "test": {
+                "default": false,
+                "requires": [
+                  {
+                    "flag": "SENTINEL_VECTOR_KEY",
+                    "source": "file"
+                  }
+                ]
+              },
+              "prod": {
+                "default": false
+              }
+            },
+            "status": "active",
+            "description": "Vector-only entry."
+          },
+          {
+            "name": "SENTINEL_VECTOR_KEY",
+            "type": "string",
+            "owners": [
+              "sentinel-analysis"
+            ],
+            "secret": true,
+            "env": {
+              "dev": {},
+              "test": {},
+              "prod": {}
+            },
+            "status": "active",
+            "description": "Vector-only secret entry."
+          }
+        ]
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "secret_file_unsafe",
+            "SENTINEL_VECTOR_KEY",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "requires-target-not-owned-is-unmet",
+      "description": "A requires target the service does not own is unmet, even when it is set: the service cannot read it.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "SENTINEL_VECTOR_FEATURE",
+              "value": "true"
+            },
+            {
+              "name": "SENTINEL_VECTOR_KEY",
+              "value": "placeholder-not-a-secret"
+            }
+          ]
+        },
+        "registry_extra": [
+          {
+            "name": "SENTINEL_VECTOR_FEATURE",
+            "type": "bool",
+            "owners": [
+              "sentinel-analysis"
+            ],
+            "secret": false,
+            "env": {
+              "dev": {
+                "default": false
+              },
+              "test": {
+                "default": false,
+                "requires": [
+                  "SENTINEL_VECTOR_KEY"
+                ]
+              },
+              "prod": {
+                "default": false
+              }
+            },
+            "status": "active",
+            "description": "Vector-only entry."
+          },
+          {
+            "name": "SENTINEL_VECTOR_KEY",
+            "type": "string",
+            "owners": [
+              "sentinel-cti"
+            ],
+            "secret": true,
+            "env": {
+              "dev": {},
+              "test": {},
+              "prod": {}
+            },
+            "status": "active",
+            "description": "Vector-only secret entry."
+          }
+        ]
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "requires_unmet",
+            "SENTINEL_VECTOR_FEATURE",
+            "SENTINEL_VECTOR_KEY"
+          ],
+          [
+            "warning",
+            "foreign_secret",
+            "SENTINEL_VECTOR_KEY",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "prefix-casing-latin1-letters",
+      "description": "Prefixes match the Unicode upper case of the name: sentinel_lög is unknown_prefixed, while sentinél_x carries no prefix and is ignored.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "sentinel_lög",
+              "value": "info"
+            },
+            {
+              "name": "sentinél_x",
+              "value": "info"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "unknown_prefixed",
+            "sentinel_lög",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "duplicate-excludes-other-findings",
+      "description": "A duplicated name gets duplicate_env and nothing else: no ambient_forbidden for a proxy, no foreign_secret for a secret.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "prod"
+            },
+            {
+              "name": "HTTPS_PROXY",
+              "value": "http://proxy-a.example:3128"
+            },
+            {
+              "name": "HTTPS_PROXY",
+              "value": "http://proxy-b.example:3128"
+            },
+            {
+              "name": "OPENCTI_TOKEN",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "OPENCTI_TOKEN",
+              "value": "placeholder-not-a-secret"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "duplicate_env",
+            "HTTPS_PROXY",
+            null
+          ],
+          [
+            "error",
+            "duplicate_env",
+            "OPENCTI_TOKEN",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "line-escapes-hostile-name",
+      "description": "A finding line escapes everything in a name that is not printable ASCII as \\u{hex}, so a name with an accent, a bidi override and a newline cannot forge or reorder a line.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name_base64": "U0VOVElORUxfWMOp4oCuCg==",
+              "value": "info"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": [
+          [
+            "warning",
+            "unknown_prefixed",
+            "SENTINEL_Xé‮\n",
+            null
+          ]
+        ],
+        "lines": [
+          "config warning [unknown_prefixed] SENTINEL_X\\u{e9}\\u{202e}\\u{a}: an unregistered name with a registered prefix, in any casing (SENTINEL_ENV=dev)"
+        ]
+      }
     }
   ]
 }
