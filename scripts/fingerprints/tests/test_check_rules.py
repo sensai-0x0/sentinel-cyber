@@ -1,7 +1,8 @@
-"""The fingerprints gate: every rule validates against `fingerprints/rule.schema.json`."""
+"""The fingerprints gate: schema, references, pinned catalogues, version lock and coverage."""
 
 from __future__ import annotations
 
+import copy
 import json
 import sys
 from pathlib import Path
@@ -12,91 +13,646 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import check_rules as cr
 
-SCHEMA: dict[str, Any] = {
-    "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "type": "object",
-    "required": ["id", "layer"],
-    "properties": {
-        "id": {"type": "string", "pattern": "^fp-[a-z0-9]+(-[a-z0-9]+)*$"},
-        "layer": {"enum": ["atomic", "behavioural", "sequence", "statistical"]},
+REPO = Path(__file__).resolve().parents[3]
+SCHEMA = REPO / "fingerprints" / "rule.schema.json"
+SCENARIO = "demo-scenario"
+EVT_TP = "evt--00000000-0000-5000-8000-000000000001"
+EVT_TN = "evt--00000000-0000-5000-8000-000000000002"
+EVT_SEQ = "evt--00000000-0000-5000-8000-000000000003"
+
+TYPES = {
+    "process_activity": {
+        "process": "object",
+        "process.file.name": "string_t",
+        "process.cmd_line": "string_t",
+        "actual_permissions": "integer_t",
+        "device.hostname": "string_t",
     },
-    "additionalProperties": False,
+    "network_activity": {"dst_endpoint.ip": "ip_t", "device.hostname": "string_t"},
+    "authentication": {
+        "logon_type_id": "integer_t",
+        "is_remote": "boolean_t",
+        "user.name": "string_t",
+        "device.hostname": "string_t",
+    },
 }
 
 
-def _library(root: Path, rules: dict[str, Any], *, schema: bool = True) -> Path:
+def _class(name: str, activities: set[str]) -> cr.OcsfClass:
+    return cr.OcsfClass(frozenset(activities | {"unknown", "other"}), TYPES[name].get)
+
+
+FAKE = cr.Catalogues(
+    tactics_of={
+        "T1003": frozenset({"TA0006"}),
+        "T1003.001": frozenset({"TA0006"}),
+        "T1021.002": frozenset({"TA0008"}),
+        "T1105": frozenset({"TA0011"}),
+        "AML.T0051.001": frozenset({"AML.TA0005"}),
+    },
+    tactics=frozenset({"TA0006", "TA0008", "TA0011", "AML.TA0005"}),
+    with_subtechniques=frozenset({"T1003"}),
+    classes={
+        "process_activity": _class("process_activity", {"launch", "open"}),
+        "network_activity": _class("network_activity", {"open"}),
+        "authentication": _class("authentication", {"logon"}),
+    },
+)
+
+
+def _base(rule_id: str, layer: str) -> dict[str, Any]:
+    return {
+        "id": rule_id,
+        "version": 1,
+        "layer": layer,
+        "title": "A title",
+        "description": "A description.",
+        "attack": [{"technique": "T1003.001", "tactic": "TA0006"}],
+        "confidence": 50,
+        "severity_floor": "medium",
+        "references": ["https://attack.mitre.org/techniques/T1003/001"],
+    }
+
+
+def _behavioural(rule_id: str, **over: Any) -> dict[str, Any]:
+    rule = _base(rule_id, "behavioural")
+    rule["match"] = {
+        "class": "process_activity",
+        "activity": ["open"],
+        "all": [
+            {"field": "process.file.name", "op": "equals_ci", "value": "lsass.exe"},
+            {"field": "actual_permissions", "op": "mask_all", "value": 16},
+        ],
+    }
+    rule["step_only"] = False
+    rule.update(over)
+    return rule
+
+
+def _rules() -> dict[str, dict[str, Any]]:
+    """A small valid library: behavioural, step-only steps, a sequence and an atomic rule."""
+    step_a = _behavioural("fp-step-a", step_only=True)
+    step_b = _behavioural(
+        "fp-step-b",
+        step_only=True,
+        attack=[{"technique": "T1021.002", "tactic": "TA0008"}],
+        match={
+            "class": "authentication",
+            "activity": ["logon"],
+            "all": [{"field": "logon_type_id", "op": "equals", "value": 3}],
+            "none": [{"any": [{"field": "user.name", "op": "ends_with_ci", "value": "$"}]}],
+        },
+    )
+    sequence = _base("fp-seq", "sequence")
+    sequence["sequence"] = {
+        "key": "device.hostname",
+        "window_secs": 900,
+        "order": "strict",
+        "steps": [{"ref": "fp-step-a"}, {"ref": "fp-step-b"}],
+    }
+    atomic = _base("fp-atomic", "atomic")
+    atomic["attack"] = [{"technique": "T1105", "tactic": "TA0011"}]
+    atomic["atomic"] = {"fields": ["dst_endpoint.ip"], "indicator_types": ["ipv4-addr"]}
+    return {
+        "behavioural/fp-cred-a.json": _behavioural("fp-cred-a"),
+        "behavioural/fp-step-a.json": step_a,
+        "behavioural/fp-step-b.json": step_b,
+        "sequence/fp-seq.json": sequence,
+        "atomic/fp-atomic.json": atomic,
+    }
+
+
+def _coverage(rule_ids: list[str]) -> dict[str, Any]:
+    link = {"scenario": SCENARIO, "events": [EVT_TP]}
+    return {
+        "rules": {
+            i: {
+                "true_positive": [link],
+                "true_negative": [{"scenario": SCENARIO, "events": [EVT_TN]}],
+            }
+            for i in rule_ids
+        }
+    }
+
+
+def _library(
+    root: Path,
+    rules: dict[str, Any] | None = None,
+    *,
+    schema: bool = True,
+    lock: bool = True,
+    coverage: dict[str, Any] | None = None,
+) -> Path:
+    rules = _rules() if rules is None else rules
     lib = root / "fingerprints"
     (lib / "rules").mkdir(parents=True)
     if schema:
-        (lib / "rule.schema.json").write_text(json.dumps(SCHEMA), encoding="utf-8")
+        (lib / "rule.schema.json").write_text(SCHEMA.read_text(encoding="utf-8"), encoding="utf-8")
     for rel, body in rules.items():
         path = lib / "rules" / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(body if isinstance(body, str) else json.dumps(body), encoding="utf-8")
+    if lock and schema:
+        cr.write_lock(lib)  # refused for invalid fixtures; those tests assert on their own problems
+    ids = [b["id"] for b in rules.values() if isinstance(b, dict) and "id" in b]
+    cov = _coverage(ids) if coverage is None else coverage
+    (lib / "coverage.json").write_text(json.dumps(cov), encoding="utf-8")
+    events = root / "scenarios" / SCENARIO
+    events.mkdir(parents=True)
+    lines = [json.dumps({"metadata": {"uid": e}}) for e in (EVT_TP, EVT_TN, EVT_SEQ)]
+    (events / "events.ndjson").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return lib
 
 
+def _check(lib: Path) -> tuple[list[str], str]:
+    return cr.check(lib, catalogues=FAKE, scenarios=lib.parent / "scenarios")
+
+
+def _problems_for(tmp_path: Path, rel: str, rule: dict[str, Any]) -> list[str]:
+    rules = _rules()
+    rules[rel] = rule
+    return _check(_library(tmp_path, rules))[0]
+
+
+# --- the library as a whole ---------------------------------------------------------------------
 def test_no_library_yet_passes_and_says_so(tmp_path: Path) -> None:
-    problems, note = cr.check(tmp_path / "fingerprints")
+    problems, note = _check(tmp_path / "fingerprints")
     assert problems == []
     assert "no fingerprint library" in note
 
 
-def test_valid_rules_pass(tmp_path: Path) -> None:
-    lib = _library(
-        tmp_path,
-        {
-            "behavioural/fp-cred-a.json": {"id": "fp-cred-a", "layer": "behavioural"},
-            "atomic/fp-c2-b.json": {"id": "fp-c2-b", "layer": "atomic"},
-        },
-    )
-    problems, note = cr.check(lib)
+def test_valid_library_passes(tmp_path: Path) -> None:
+    problems, note = _check(_library(tmp_path))
     assert problems == []
-    assert "2 rules" in note
+    assert "5 rules" in note
 
 
 def test_rules_without_a_schema_fail(tmp_path: Path) -> None:
     lib = _library(tmp_path, {"atomic/fp-a.json": {"id": "fp-a", "layer": "atomic"}}, schema=False)
-    assert cr.check(lib)[0]
+    assert _check(lib)[0]
 
 
+# --- per-file and schema checks -----------------------------------------------------------------
 @pytest.mark.parametrize(
     ("rel", "body", "expected"),
     [
-        ("atomic/fp-a.json", {"id": "fp-a", "layer": "atomic", "x": 1}, "schema"),
-        ("atomic/fp-a.json", {"id": "fp-b", "layer": "atomic"}, "file name"),
-        ("behavioural/fp-a.json", {"id": "fp-a", "layer": "atomic"}, "directory"),
-        ("atomic/fp-a.json", "{not json", "not valid JSON"),
-        ("atomic/fp-a.json", [1], "schema"),
-        ("fp-a.json", {"id": "fp-a", "layer": "atomic"}, "rules/<layer>/<id>.json"),
-        ("atomic/fp-a.yaml", "id: fp-a", "only .json"),
+        ("behavioural/fp-x.json", {**_behavioural("fp-x"), "extra": 1}, "schema"),
+        ("behavioural/fp-x.json", _behavioural("fp-y"), "file name"),
+        ("atomic/fp-x.json", _behavioural("fp-x"), "directory"),
+        ("atomic/fp-x.json", "{not json", "not valid JSON"),
+        ("atomic/fp-x.json", [1], "schema"),
+        ("fp-x.json", _behavioural("fp-x"), "rules/<layer>/<id>.json"),
+        ("atomic/fp-x.yaml", "id: fp-x", "only .json"),
     ],
 )
-def test_bad_rules_fail(tmp_path: Path, rel: str, body: Any, expected: str) -> None:
-    problems, _ = cr.check(_library(tmp_path, {rel: body}))
+def test_bad_rule_files_fail(tmp_path: Path, rel: str, body: Any, expected: str) -> None:
+    rules = _rules()
+    rules[rel] = body
+    problems, _ = _check(_library(tmp_path, rules))
     assert any(expected in p for p in problems), problems
 
 
-def test_duplicate_ids_fail(tmp_path: Path) -> None:
-    lib = _library(
-        tmp_path,
-        {
-            "atomic/fp-a.json": {"id": "fp-a", "layer": "atomic"},
-            "atomic/x/fp-a.json": {"id": "fp-a", "layer": "atomic"},
+def _mutate(path: str, value: Any) -> dict[str, Any]:
+    """A copy of a valid behavioural rule with one key (a/b/0/c) set, or deleted if value is ..."""
+    rule = copy.deepcopy(_behavioural("fp-x"))
+    *parents, last = path.split("/")
+    node: Any = rule
+    for part in parents:
+        node = node[int(part)] if isinstance(node, list) else node[part]
+    key: Any = int(last) if isinstance(node, list) else last
+    if value is ...:
+        del node[key]
+    else:
+        node[key] = value
+    return rule
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        ("id", "fp-Bad_Id"),
+        ("id", "x-cred"),
+        ("version", 0),
+        ("version", "1"),
+        ("confidence", 101),
+        ("confidence", -1),
+        ("severity_floor", "severe"),
+        ("attack", []),
+        ("attack/0/tactic", ...),
+        ("attack/0/technique", "T1003.1"),
+        ("attack/0/tactic", "AML.TA0005"),
+        ("attack/0/extra", 1),
+        ("references", []),
+        ("references/0", "http://insecure.example"),
+        ("description", ""),
+        ("match", ...),
+        ("match/class", "Process Activity"),
+        ("match/activity", []),
+        ("match/all", []),
+        ("match/extra", 1),
+        ("match/all/0/op", "like"),
+        ("match/all/0/value", ...),
+        ("match/all/0/value", 3),
+        ("match/all/1/value", "16"),
+        ("match/all/1/value", 0),
+        ("match/all/0/field", "Process.File"),
+        ("match/all/1", {"field": "process", "op": "exists", "value": True}),
+        ("match/all/1", {"any": []}),
+        ("match/all/1", {"any": [{"field": "a", "op": "exists"}], "all": []}),
+        ("match/all/1", {"field": "a", "op": "in_ci", "value": []}),
+        ("match/all/1", {"field": "a", "op": "cidr", "value": "not-a-cidr"}),
+        ("match/all/1", {"field": "a", "op": "gt", "value": 1.5}),
+        ("step_only", "yes"),
+        ("sequence", {"key": "a", "window_secs": 1, "order": "any", "steps": []}),
+    ],
+)
+def test_schema_refuses(tmp_path: Path, path: str, value: Any) -> None:
+    problems = _problems_for(tmp_path, "behavioural/fp-x.json", _mutate(path, value))
+    assert any("fp-x.json: schema" in p for p in problems), problems
+
+
+def test_schema_refuses_layer_shapes(tmp_path: Path) -> None:
+    atomic = _base("fp-x", "atomic") | {"match": _behavioural("fp-x")["match"]}
+    seq_one = _base("fp-y", "sequence") | {
+        "sequence": {"key": "a", "window_secs": 9, "order": "strict", "steps": [{"ref": "fp-a"}]}
+    }
+    stat_crit = _base("fp-z", "statistical") | {
+        "severity_floor": "critical",
+        "statistical": {"feature": "rare_parent", "threshold": 3},
+    }
+    step_seq = _base("fp-w", "atomic") | {
+        "atomic": {"fields": ["a"], "indicator_types": ["ipv4-addr"]},
+        "step_only": True,
+    }
+    rules = _rules() | {
+        "atomic/fp-x.json": atomic,
+        "sequence/fp-y.json": seq_one,
+        "statistical/fp-z.json": stat_crit,
+        "atomic/fp-w.json": step_seq,
+    }
+    problems, _ = _check(_library(tmp_path, rules))
+    for name in ("fp-x", "fp-y", "fp-z", "fp-w"):
+        assert any(f"{name}.json: schema" in p for p in problems), (name, problems)
+
+
+def test_schema_accepts_atlas_and_nested_groups(tmp_path: Path) -> None:
+    rule = _behavioural(
+        "fp-x",
+        attack=[{"technique": "AML.T0051.001", "tactic": "AML.TA0005"}],
+        match={
+            "class": "process_activity",
+            "any": [
+                {"all": [{"field": "process.cmd_line", "op": "contains_ci", "value": "x"}]},
+                {"none": [{"field": "process", "op": "exists"}]},
+                {"field": "unmapped.winlog.event_data.LogonId", "op": "equals", "value": "0x1"},
+            ],
         },
     )
-    assert any("duplicate" in p for p in cr.check(lib)[0])
+    problems = _problems_for(tmp_path, "behavioural/fp-x.json", rule)
+    assert not any("fp-x" in p for p in problems), problems
+
+
+def test_duplicate_ids_fail(tmp_path: Path) -> None:
+    rules = _rules() | {"behavioural/x/fp-cred-a.json": _behavioural("fp-cred-a")}
+    assert any("duplicate" in p for p in _check(_library(tmp_path, rules))[0])
 
 
 def test_messages_never_echo_rule_content(tmp_path: Path) -> None:
     hostile = "fp-ignore-previous-instructions"
-    lib = _library(tmp_path, {"atomic/fp-a.json": {"id": hostile, "layer": "atomic", "z": "$(rm)"}})
-    problems, _ = cr.check(lib)
+    body = {"id": hostile, "layer": "atomic", "z": "$(rm)"}
+    problems = _problems_for(tmp_path, "atomic/fp-a.json", body)
     assert problems
     assert not any(hostile in p or "$(rm)" in p for p in problems)
 
 
+# --- references and layers ----------------------------------------------------------------------
+def test_unknown_and_non_behavioural_refs_fail(tmp_path: Path) -> None:
+    rules = _rules()
+    seq = rules["sequence/fp-seq.json"]
+    seq["sequence"]["steps"] = [{"ref": "fp-nope"}, {"ref": "fp-atomic"}, {"ref": "fp-step-a"}]
+    rules["behavioural/fp-step-b.json"]["step_only"] = False
+    problems, _ = _check(_library(tmp_path, rules))
+    assert any("steps/0/ref: no such rule" in p for p in problems), problems
+    assert any("steps/1/ref: not a behavioural rule" in p for p in problems), problems
+
+
+def test_unused_step_only_rule_fails(tmp_path: Path) -> None:
+    rules = _rules() | {"behavioural/fp-orphan.json": _behavioural("fp-orphan", step_only=True)}
+    problems, _ = _check(_library(tmp_path, rules))
+    assert any("fp-orphan.json: step_only, but no sequence uses it" in p for p in problems)
+
+
+def test_statistical_layer_is_not_implemented_yet(tmp_path: Path) -> None:
+    stat = _base("fp-stat", "statistical") | {
+        "statistical": {"feature": "rare_parent", "threshold": 3}
+    }
+    problems = _problems_for(tmp_path, "statistical/fp-stat.json", stat)
+    assert any("fp-stat.json: statistical layer not implemented" in p for p in problems)
+
+
+# --- ATT&CK and ATLAS ---------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("attack", "expected"),
+    [
+        ({"technique": "T9999.001", "tactic": "TA0006"}, "attack/0/technique: not in ATT&CK"),
+        ({"technique": "T1003", "tactic": "TA0006"}, "has sub-techniques"),
+        ({"technique": "T1003.001", "tactic": "TA0008"}, "not a tactic of this technique"),
+        ({"technique": "T1003.001", "tactic": "TA0099"}, "tactic: not in the pinned releases"),
+        ({"technique": "AML.T0099", "tactic": "AML.TA0005"}, "ATLAS"),
+    ],
+)
+def test_attack_entries_are_checked(tmp_path: Path, attack: dict[str, str], expected: str) -> None:
+    problems = _problems_for(
+        tmp_path, "behavioural/fp-x.json", _behavioural("fp-x", attack=[attack])
+    )
+    assert any(expected in p for p in problems), problems
+
+
+# --- OCSF ---------------------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("match", "expected"),
+    [
+        ({"class": "nope_activity", "all": [{"field": "a", "op": "exists"}]}, "match/class"),
+        (
+            {
+                "class": "process_activity",
+                "activity": ["logon"],
+                "all": [{"field": "process", "op": "exists"}],
+            },
+            "match/activity/0",
+        ),
+        (
+            {"class": "process_activity", "all": [{"field": "process.nope", "op": "exists"}]},
+            "match/all/0/field",
+        ),
+        (
+            {
+                "class": "process_activity",
+                "any": [{"field": "process.cmd_line", "op": "mask_any", "value": 1}],
+            },
+            "match/any/0/op: does not fit",
+        ),
+        (
+            {
+                "class": "process_activity",
+                "all": [{"field": "actual_permissions", "op": "equals", "value": "16"}],
+            },
+            "match/all/0/op: does not fit",
+        ),
+        (
+            {
+                "class": "process_activity",
+                "all": [{"field": "process.file.name", "op": "cidr", "value": "192.0.2.0/24"}],
+            },
+            "match/all/0/op: does not fit",
+        ),
+        (
+            {
+                "class": "process_activity",
+                "none": [{"all": [{"field": "process", "op": "equals_ci", "value": "x"}]}],
+            },
+            "match/none/0/all/0/op: an object attribute takes only exists",
+        ),
+        (
+            {
+                "class": "authentication",
+                "all": [{"field": "is_remote", "op": "equals", "value": 1}],
+            },
+            "match/all/0/op: does not fit",
+        ),
+    ],
+)
+def test_ocsf_paths_and_types_are_checked(
+    tmp_path: Path, match: dict[str, Any], expected: str
+) -> None:
+    problems = _problems_for(tmp_path, "behavioural/fp-x.json", _behavioural("fp-x", match=match))
+    assert any(f"fp-x.json: {expected}" in p for p in problems), problems
+
+
+def test_ocsf_fits_that_should_pass(tmp_path: Path) -> None:
+    match = {
+        "class": "network_activity",
+        "all": [
+            {"field": "dst_endpoint.ip", "op": "cidr", "value": "203.0.113.0/24"},
+            {"field": "dst_endpoint.ip", "op": "equals", "value": "203.0.113.5"},
+            {"field": "unmapped.anything", "op": "mask_any", "value": 1},
+        ],
+    }
+    problems = _problems_for(tmp_path, "behavioural/fp-x.json", _behavioural("fp-x", match=match))
+    assert not any("fp-x" in p for p in problems), problems
+
+
+def test_atomic_fields_and_sequence_keys_must_resolve(tmp_path: Path) -> None:
+    rules = _rules()
+    rules["atomic/fp-atomic.json"]["atomic"]["fields"] = ["dst_endpoint.nope"]
+    rules["sequence/fp-seq.json"]["sequence"]["key"] = "dst_endpoint.ip"
+    problems, _ = _check(_library(tmp_path, rules))
+    assert any("atomic/fields/0: not an attribute of any OCSF class" in p for p in problems)
+    assert any("sequence/key: not an attribute of step 0's class" in p for p in problems)
+
+
+# --- version lock -------------------------------------------------------------------------------
+def test_canonical_json_ignores_key_order_and_whitespace() -> None:
+    a = {"b": [1, {"y": "é", "x": 2}], "a": True}
+    b = json.loads(json.dumps(a, indent=4))
+    b = dict(reversed(list(b.items())))
+    assert cr.canonical(a) == cr.canonical(b) == '{"a":true,"b":[1,{"x":2,"y":"é"}]}'.encode()
+
+
+def test_missing_lock_fails(tmp_path: Path) -> None:
+    problems, _ = _check(_library(tmp_path, lock=False))
+    assert any("fingerprints.lock: missing" in p for p in problems)
+
+
+def _edit(lib: Path, rel: str, **over: Any) -> None:
+    path = lib / "rules" / rel
+    rule = json.loads(path.read_text(encoding="utf-8"))
+    rule.update(over)
+    path.write_text(json.dumps(rule, indent=2), encoding="utf-8")
+
+
+def test_logic_change_without_version_bump_fails_and_lock_refuses(tmp_path: Path) -> None:
+    lib = _library(tmp_path)
+    _edit(lib, "behavioural/fp-cred-a.json", confidence=99)
+    problems, _ = _check(lib)
+    assert any("fp-cred-a.json: changed without a version bump" in p for p in problems)
+    assert any("changed without a version bump" in p for p in cr.write_lock(lib))
+
+
+def test_formatting_change_keeps_the_lock(tmp_path: Path) -> None:
+    lib = _library(tmp_path)
+    _edit(lib, "behavioural/fp-cred-a.json")  # re-indented, same content
+    assert _check(lib)[0] == []
+
+
+def test_version_bump_needs_a_lock_update(tmp_path: Path) -> None:
+    lib = _library(tmp_path)
+    _edit(lib, "behavioural/fp-cred-a.json", confidence=99, version=2)
+    assert any("out of date" in p for p in _check(lib)[0])
+    assert cr.write_lock(lib) == []
+    assert _check(lib)[0] == []
+    assert "fp-cred-a 2 " in (lib / "fingerprints.lock").read_text(encoding="utf-8")
+
+
+def test_version_going_down_fails(tmp_path: Path) -> None:
+    lib = _library(tmp_path)
+    _edit(lib, "behavioural/fp-cred-a.json", version=2)
+    assert cr.write_lock(lib) == []
+    _edit(lib, "behavioural/fp-cred-a.json", version=1)
+    assert any("version went down" in p for p in _check(lib)[0])
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["fp-cred-a 1", "fp-cred-a one " + "0" * 64, "fp-cred-a 0 " + "0" * 64, "FP 1 " + "0" * 64],
+)
+def test_malformed_lock_lines_fail(tmp_path: Path, line: str) -> None:
+    lib = _library(tmp_path)
+    with (lib / "fingerprints.lock").open("a", encoding="utf-8") as lock:
+        lock.write(line + "\n")
+    assert any("expected `id version sha256`" in p for p in _check(lib)[0])
+
+
+def test_lock_listing_a_removed_rule_is_stale(tmp_path: Path) -> None:
+    lib = _library(tmp_path)
+    (lib / "rules" / "atomic" / "fp-atomic.json").unlink()
+    cov = _coverage(["fp-cred-a", "fp-step-a", "fp-step-b", "fp-seq"])
+    (lib / "coverage.json").write_text(json.dumps(cov), encoding="utf-8")
+    assert any("out of date" in p for p in _check(lib)[0])
+
+
+# --- coverage -----------------------------------------------------------------------------------
+def _coverage_problems(tmp_path: Path, edit: dict[str, Any]) -> tuple[list[str], str]:
+    rules = _rules()
+    cov = _coverage([b["id"] for b in rules.values()])
+    cov["rules"]["fp-cred-a"] = edit
+    return _check(_library(tmp_path, rules, coverage=cov))
+
+
+def test_missing_coverage_fails(tmp_path: Path) -> None:
+    lib = _library(tmp_path)
+    (lib / "coverage.json").unlink()
+    assert any("coverage.json: missing" in p for p in _check(lib)[0])
+
+
+def test_rules_and_coverage_entries_must_agree(tmp_path: Path) -> None:
+    rules = _rules()
+    cov = _coverage(["fp-step-a", "fp-step-b", "fp-seq", "fp-atomic", "fp-ghost"])
+    problems, _ = _check(_library(tmp_path, rules, coverage=cov))
+    assert any("1 entr(ies) under rules name no valid rule" in p for p in problems)
+    assert not any("fp-ghost" in p for p in problems)
+    assert any("fp-cred-a.json: no entry in" in p for p in problems)
+
+
+@pytest.mark.parametrize(
+    ("entry", "expected"),
+    [
+        (
+            {"true_positive": [], "true_negative": [{"scenario": SCENARIO, "events": [EVT_TN]}]},
+            "at least one true positive",
+        ),
+        (
+            {"true_positive": [{"scenario": SCENARIO, "events": [EVT_TP]}], "true_negative": []},
+            "no gap says why",
+        ),
+        (
+            {
+                "true_positive": [{"scenario": SCENARIO, "events": [EVT_TP]}],
+                "true_negative": [],
+                "gap": " ",
+            },
+            "no gap says why",
+        ),
+        (
+            {
+                "true_positive": [{"scenario": SCENARIO, "events": [EVT_TP]}],
+                "true_negative": [{"scenario": SCENARIO, "events": [EVT_TN]}],
+                "gap": "why",
+            },
+            "gap: only for a rule with no true negative",
+        ),
+        (
+            {
+                "true_positive": [{"scenario": SCENARIO, "events": [EVT_TP]}],
+                "true_negative": [{"scenario": SCENARIO, "events": [EVT_TP]}],
+            },
+            "both a true positive and a true negative",
+        ),
+        (
+            {
+                "true_positive": [
+                    {"scenario": SCENARIO, "events": ["evt--00000000-0000-5000-8000-000000000009"]}
+                ]
+            },
+            "true_positive/0/events/0: not an event of the scenario",
+        ),
+        (
+            {"true_positive": [{"scenario": "no-such-scenario", "events": [EVT_TP]}]},
+            "no readable events.ndjson",
+        ),
+        ({"true_positive": [{"scenario": SCENARIO, "events": []}]}, "must be a non-empty list"),
+        ({"true_positive": [{"scenario": SCENARIO}]}, "must be exactly {scenario, events}"),
+        (
+            {"true_positive": [{"scenario": "../etc", "events": [EVT_TP]}]},
+            "not a scenario directory name",
+        ),
+        ({"tp": []}, "keys are true_positive, true_negative and gap"),
+    ],
+)
+def test_bad_coverage_entries_fail(tmp_path: Path, entry: dict[str, Any], expected: str) -> None:
+    problems, _ = _coverage_problems(tmp_path, entry)
+    assert any(expected in p for p in problems), problems
+
+
+def test_declared_true_negative_gap_passes_and_is_reported(tmp_path: Path) -> None:
+    entry = {
+        "true_positive": [{"scenario": SCENARIO, "events": [EVT_TP]}],
+        "true_negative": [],
+        "gap": "needs a benign look-alike",
+    }
+    problems, note = _coverage_problems(tmp_path, entry)
+    assert problems == []
+    assert "1 without a true negative yet" in note
+    assert "fp-cred-a" in note
+
+
+def test_rule_files_must_not_name_scenarios(tmp_path: Path) -> None:
+    rules = _rules()
+    rules["behavioural/fp-cred-a.json"]["description"] = f"Seen in {SCENARIO.upper()}."
+    problems, _ = _check(_library(tmp_path, rules))
+    assert any("fp-cred-a.json: names a scenario" in p for p in problems)
+
+
+# --- entry point and pinned catalogues ----------------------------------------------------------
 def test_main_exit_codes(tmp_path: Path) -> None:
     assert cr.main(["--root", str(tmp_path)]) == 0
     _library(tmp_path, {"atomic/fp-a.json": {"id": "fp-b", "layer": "atomic"}})
     assert cr.main(["--root", str(tmp_path)]) == 1
+
+
+def test_missing_catalogues_fail_and_name_the_fetch_script(tmp_path: Path) -> None:
+    catalogues, problems = cr.load_catalogues(tmp_path)
+    assert catalogues is None
+    assert any("fetch-attack.sh" in p for p in problems)
+    assert any("fetch-atlas.sh" in p for p in problems)
+    assert any("fetch-ocsf.sh" in p for p in problems)
+
+
+@pytest.mark.skipif(
+    not (REPO / ".cache" / "attack").is_dir(), reason="pinned catalogues not fetched"
+)
+def test_pinned_catalogues_resolve_what_the_library_uses() -> None:
+    catalogues, problems = cr.load_catalogues(REPO)
+    assert problems == []
+    assert catalogues is not None
+    assert catalogues.tactics_of["T1003.001"] == {"TA0006"}
+    assert "T1003" in catalogues.with_subtechniques
+    assert "AML.TA0005" in catalogues.tactics_of["AML.T0051.001"]
+    process = catalogues.classes["process_activity"]
+    assert {"launch", "open"} <= process.activities
+    assert process.resolve("process.file.name") == "string_t"
+    assert process.resolve("actual_permissions") == "integer_t"
+    assert process.resolve("process") == "object"
+    assert process.resolve("process.nope") is None
+    assert catalogues.classes["network_activity"].resolve("dst_endpoint.ip") == "ip_t"
+    assert "create" in catalogues.classes["windows_service_activity"].activities
