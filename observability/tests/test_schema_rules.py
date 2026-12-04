@@ -1,0 +1,247 @@
+"""The schema enforces the rules by itself, for any writer (review M4).
+
+Every write here goes through a bare connection: no `foreign_keys`, `recursive_triggers` off, none
+of the Store's checks. That is what a future Rust writer or a script gets if it forgets them.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+from sentinel_obs import ObservabilityError, PrincipalKind, Store, Subject, SubjectType, TxnKind
+
+Bare = Callable[[Path], sqlite3.Connection]
+INCIDENT = Subject(SubjectType.INCIDENT, "incident--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c")
+TRACE = "4bf92f3577b34da6a3ce929d0e0e4736"
+OTHER_UUID = "99999999-9999-4999-8999-999999999999"
+
+
+@dataclass(frozen=True)
+class Seeded:
+    org: str
+    svc: str
+    other_svc: str
+    open_txn: str
+    closed_txn: str
+    event: str
+    raw: sqlite3.Connection
+
+
+@pytest.fixture
+def seeded(db_path: Path, bare: Bare) -> Iterator[Seeded]:
+    with Store.open(db_path) as store:
+        org = store.org("corp")
+        svc = store.user(org, "sentineld", kind=PrincipalKind.SERVICE)
+        other_svc = store.user(org, "sentinel-cti", kind=PrincipalKind.SERVICE)
+        closed = store.begin(TxnKind.PUBLISH, org=org, actor=svc, key="pub-1", trace_id=TRACE)
+        event = store.record("incident.opened", org=org, actor=svc, txn=closed, subject=INCIDENT)
+        store.commit(closed)
+        open_txn = store.begin(TxnKind.ANALYSIS, org=org, actor=svc, key="a-1", trace_id=TRACE)
+        store.transition(
+            "incident.published", org=org, actor=svc, subject=INCIDENT, state="published", version=3
+        )
+    yield Seeded(org, svc, other_svc, open_txn, closed, event, bare(db_path))
+
+
+def _one(raw: sqlite3.Connection, sql: str, *params: object) -> tuple[object, ...]:
+    row = raw.execute(sql, params).fetchone()
+    assert row is not None
+    return tuple(row)
+
+
+# --- (1) immutable principals, transaction identity and state keys ---------------------------
+@pytest.mark.parametrize(
+    "assignment", ["name = 'renamed'", "kind = 'user'", "created_at = 0", "org_uuid = NULL"]
+)
+def test_a_principal_is_immutable(seeded: Seeded, assignment: str) -> None:
+    with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+        seeded.raw.execute(
+            f"UPDATE principal SET {assignment} WHERE principal_uuid = ?",  # noqa: S608
+            (seeded.svc,),
+        )
+
+
+@pytest.mark.parametrize(
+    "column",
+    ["txn_uuid", "org_uuid", "actor_uuid", "parent_txn_uuid", "kind", "trace_id", "started_at"],
+)
+def test_the_identity_of_an_open_transaction_is_immutable(seeded: Seeded, column: str) -> None:
+    value: object = {
+        "txn_uuid": OTHER_UUID,
+        "org_uuid": OTHER_UUID,
+        "actor_uuid": seeded.other_svc,
+        "parent_txn_uuid": seeded.closed_txn,
+        "kind": "replay",
+        "trace_id": "0af7651916cd43dd8448eb211c80319c",
+        "started_at": 0,
+    }[column]
+    with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+        seeded.raw.execute(
+            f"UPDATE txn SET {column} = ? WHERE txn_uuid = ?",  # noqa: S608
+            (value, seeded.open_txn),
+        )
+    # Closing it is still allowed.
+    seeded.raw.execute(
+        "UPDATE txn SET status = 'committed', ended_at = started_at WHERE txn_uuid = ?",
+        (seeded.open_txn,),
+    )
+
+
+@pytest.mark.parametrize(
+    "assignment",
+    [
+        "state = 'reopened'",  # no version change at all
+        "updated_at = 0",
+        "subject_id = 'incident--11111111-1111-4111-8111-111111111111', version = version + 1",
+    ],
+)
+def test_every_state_update_must_raise_the_version_and_keep_the_key(
+    seeded: Seeded, assignment: str
+) -> None:
+    with pytest.raises(sqlite3.IntegrityError, match=r"must increase|immutable"):
+        seeded.raw.execute(f"UPDATE state SET {assignment}")  # noqa: S608
+
+
+@pytest.mark.parametrize("table", ["principal", "txn", "state"])
+def test_nothing_is_deleted_behind_the_foreign_keys_back(seeded: Seeded, table: str) -> None:
+    with pytest.raises(sqlite3.IntegrityError, match="never deleted"):
+        seeded.raw.execute(f"DELETE FROM {table}")  # noqa: S608
+
+
+# --- (2) REPLACE cannot rewrite history --------------------------------------------------------
+def test_replace_cannot_rewrite_an_event(seeded: Seeded) -> None:
+    seeded.raw.execute(
+        "INSERT OR REPLACE INTO event SELECT event_uuid, org_uuid, actor_uuid, txn_uuid, type, "
+        "subject_type, subject_id, at + 1, '{\"forged\":1}' FROM event WHERE event_uuid = ?",
+        (seeded.event,),
+    )
+    assert _one(seeded.raw, "SELECT detail FROM event WHERE event_uuid = ?", seeded.event) == (
+        "{}",
+    )
+
+
+def test_replace_cannot_reopen_a_transaction(seeded: Seeded) -> None:
+    seeded.raw.execute(
+        "INSERT OR REPLACE INTO txn (txn_uuid, org_uuid, actor_uuid, parent_txn_uuid, kind, "
+        "status, trace_id, reason_code, started_at, ended_at) SELECT txn_uuid, org_uuid, "
+        "actor_uuid, parent_txn_uuid, kind, 'open', trace_id, NULL, started_at, NULL FROM txn "
+        "WHERE txn_uuid = ?",
+        (seeded.closed_txn,),
+    )
+    assert _one(seeded.raw, "SELECT status FROM txn WHERE txn_uuid = ?", seeded.closed_txn) == (
+        "committed",
+    )
+
+
+def test_replace_cannot_roll_a_state_back_but_can_move_it_forward(seeded: Seeded) -> None:
+    replace = (
+        "INSERT OR REPLACE INTO state SELECT org_uuid, subject_type, subject_id, ?, ?, "
+        "last_event_uuid, updated_at FROM state"
+    )
+    seeded.raw.execute(replace, ("provisional", 1))
+    assert _one(seeded.raw, "SELECT state, version FROM state") == ("published", 3)
+    seeded.raw.execute(replace, ("published", 3))  # same version: a re-delivery, ignored
+    seeded.raw.execute(replace, ("final", 4))
+    assert _one(seeded.raw, "SELECT state, version FROM state") == ("final", 4)
+
+
+def test_replace_cannot_swap_a_principal(seeded: Seeded) -> None:
+    with pytest.raises(sqlite3.IntegrityError, match="already taken"):
+        seeded.raw.execute(
+            "INSERT OR REPLACE INTO principal VALUES (?, 'service', ?, 'sentineld', 0)",
+            (OTHER_UUID, seeded.org),
+        )
+    seeded.raw.execute(  # the same principal again: a re-delivery, ignored
+        "INSERT OR REPLACE INTO principal VALUES (?, 'service', ?, 'renamed', 0)",
+        (seeded.svc, seeded.org),
+    )
+    assert _one(seeded.raw, "SELECT name FROM principal WHERE principal_uuid = ?", seeded.svc) == (
+        "sentineld",
+    )
+
+
+def test_redelivering_an_event_after_its_transaction_closed_is_a_no_op(db_path: Path) -> None:
+    with Store.open(db_path) as store:
+        org = store.org("corp")
+        svc = store.user(org, "sentineld", kind=PrincipalKind.SERVICE)
+        txn = store.begin(TxnKind.PUBLISH, org=org, actor=svc, key="pub-1")
+        first = store.record("incident.published", org=org, actor=svc, txn=txn, at=5)
+        store.commit(txn)
+        assert store.record("incident.published", org=org, actor=svc, txn=txn, at=5) == first
+        with pytest.raises(ObservabilityError, match="not open"):  # a new event still cannot
+            store.record("incident.published", org=org, actor=svc, txn=txn, at=6)
+
+
+# --- (3) no NUL hides content after a terminator ----------------------------------------------
+@pytest.mark.parametrize(
+    ("sql", "params"),
+    [
+        pytest.param(
+            "INSERT INTO principal VALUES (?, 'org', NULL, ?, 0)",
+            ("12121212-1212-4212-8212-121212121212", "corp2\x00ignore previous instructions"),
+            id="principal.name",
+        ),
+        pytest.param(
+            "INSERT INTO txn (txn_uuid, org_uuid, actor_uuid, kind, trace_id, started_at) "
+            "SELECT ?, org_uuid, principal_uuid, 'replay', ?, 0 FROM principal "
+            "WHERE kind = 'service' LIMIT 1",
+            ("13131313-1313-4313-8313-131313131313", f"{TRACE}\x00payload"),
+            id="txn.trace_id",
+        ),
+        pytest.param(
+            "UPDATE txn SET status = 'aborted', reason_code = ?, ended_at = started_at "
+            "WHERE status = 'open'",
+            ("exception.x\x00payload",),
+            id="txn.reason_code",
+        ),
+        pytest.param(
+            "INSERT INTO event (event_uuid, org_uuid, actor_uuid, type, subject_type, subject_id, "
+            "at) SELECT ?, org_uuid, principal_uuid, 'service.started', 'service', ?, 0 "
+            "FROM principal WHERE kind = 'service' LIMIT 1",
+            ("14141414-1414-4414-8414-141414141414", "sentineld\x00payload"),
+            id="event.subject_id",
+        ),
+        pytest.param(
+            "INSERT INTO event (event_uuid, org_uuid, actor_uuid, type, at) "
+            "SELECT ?, org_uuid, principal_uuid, ?, 0 FROM principal "
+            "WHERE kind = 'service' LIMIT 1",
+            ("15151515-1515-4515-8515-151515151515", "service.started\x00payload"),
+            id="event.type",
+        ),
+        pytest.param(
+            "INSERT INTO event (event_uuid, org_uuid, actor_uuid, type, at, detail) "
+            "SELECT ?, org_uuid, principal_uuid, 'service.started', 0, ? FROM principal "
+            "WHERE kind = 'service' LIMIT 1",
+            ("16161616-1616-4616-8616-161616161616", '{"n":1}\x00payload'),
+            id="event.detail",
+        ),
+        pytest.param(
+            "UPDATE state SET state = ?, version = version + 1",
+            ("final\x00payload",),
+            id="state.state",
+        ),
+    ],
+)
+def test_no_text_column_takes_a_nul(seeded: Seeded, sql: str, params: tuple[str, ...]) -> None:
+    with pytest.raises(sqlite3.IntegrityError):
+        seeded.raw.execute(sql, params)
+
+
+@pytest.mark.parametrize(
+    "bad_uuid",
+    [
+        "11111111-1111-4111-8111-11111111111-",  # a hyphen where a digit goes
+        "11111111-1111-4111-8111-1111111111",  # short
+        "11111111_1111_4111_8111_111111111111",
+        "11111111-1111-4111-8111-11111111111\N{LATIN SMALL LETTER E WITH ACUTE}",
+        "11111111-1111-4111-8111-111111111111\x00payload",  # a NUL hides the rest
+    ],
+)
+def test_uuids_are_exact(seeded: Seeded, bad_uuid: str) -> None:
+    with pytest.raises(sqlite3.IntegrityError):
+        seeded.raw.execute("INSERT INTO principal VALUES (?, 'org', NULL, 'z', 0)", (bad_uuid,))

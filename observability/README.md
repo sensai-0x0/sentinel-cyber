@@ -16,19 +16,40 @@ Four, no more than the model needs. The full DDL, with every constraint, is
 | `state` | tracked element (incident, epoch, checkpoint, ...) | `(org_uuid, subject_type, subject_id)` | org, the event that set it (`last_event_uuid`) | |
 
 ## Rules the schema enforces
-- **STRICT tables.** Declared types are enforced; every enum, UUID, trace id, time and size has a CHECK.
+These hold in the schema itself (CHECKs and triggers), for any writer, not only the Python
+`Store`: they hold with `foreign_keys` and `recursive_triggers` off, and `INSERT OR REPLACE`
+cannot get round them.
+- **STRICT tables.** Declared types are enforced; every enum, UUID, trace id, time and size has a
+  CHECK. No TEXT column takes a NUL (`instr(x, char(0)) = 0`): SQLite's `length()` and `GLOB` stop
+  at the first NUL, so anything could otherwise hide after one.
 - **One UUID per org and per user or service.** UUIDv5 from a fixed namespace, so the same org or
-  user gets the same UUID in every process. Users belong to exactly one org.
-- **Keys everywhere.** Every reference is a foreign key (`PRAGMA foreign_keys = ON`) with its own
-  index. Triggers keep every reference inside one organisation.
-- **Idempotent.** Transaction and event UUIDs are derived from their content; a re-delivered write
-  is a no-op.
+  user gets the same UUID in every process. Users belong to exactly one org. A principal is
+  immutable, and a name is never taken twice.
+- **Keys everywhere.** Every reference is a foreign key with its own index. Triggers keep every
+  reference inside one organisation.
+- **Idempotent.** Transaction and event UUIDs are derived from their content. Re-inserting an
+  existing principal, transaction or event, or a state at a version not above the stored one, is
+  ignored (even as `INSERT OR REPLACE`, and even after the event's transaction has closed).
 - **Append-only events; final transactions; monotonic state.** Events cannot be updated or
-  deleted. A committed or aborted transaction cannot change or take new events. A state's version
-  only goes up, and every state names the event about that subject that set it.
+  deleted. A transaction's identity (`txn_uuid`, org, actor, parent, kind, trace id, start) never
+  changes, and a committed or aborted transaction cannot change or take new events. Every update
+  of a state raises its version and keeps its key, and every state names the event about that
+  subject that set it.
+- **Nothing is deleted.** No principal, transaction, event or state row can be deleted: with
+  foreign keys off, a delete would orphan what refers to it, and a delete followed by an insert
+  would undo the rules above. Retention, when it is built, needs a schema version that allows it.
 - **UTC.** Times are epoch milliseconds, like OCSF `time`.
 - **No event content.** `detail` is a flat object of IDs, counts and codes; anything else is
   refused, and errors never echo a value. Abort reasons are codes.
+
+## Every writer must
+The schema cannot set connection state. Every connection that writes, in any language, must set:
+- `PRAGMA foreign_keys = ON`: SQLite does not enforce foreign keys without it.
+- `PRAGMA trusted_schema = OFF`: so a tampered file cannot make the connection run functions or
+  virtual tables from its schema. (`Store.open` also refuses a file whose schema is not exactly
+  `schema.sql`.)
+
+`Store.open` sets both, and `busy_timeout`, WAL and `synchronous = NORMAL` for a file.
 
 ## Granularity
 Write per transaction, per state change and per notable event, never per pipeline record. The
@@ -64,7 +85,8 @@ with Store.open("observability/data/sentinel.sqlite3") as store:
   unknown version, is refused.
 
 ## Status
-Built: the schema (version 1) and the Python writer and reader, with tests. Not built: a Rust
+Built: the schema (version 2) and the Python writer and reader, with tests. Not built: a Rust
 writer for `sentineld`, wiring into the services, retention, and dashboards. Changing the schema
 needs a new `PRAGMA user_version` and a migration; the store refuses to open a version it does
-not know.
+not know. Version 1 was never released and has no migration: a version 1 file is refused, to be
+moved aside.

@@ -29,7 +29,10 @@ from functools import cache
 from importlib.resources import files
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+# Version 1 had no migration path: its rules held only for the Python writer, and its rows were
+# never released (no service wrote to it). A version 1 file is refused, not upgraded.
+_UNMIGRATED_VERSIONS = frozenset({1})
 # UUIDv5 namespace for every identifier this store derives. Fixed forever: changing it renames
 # every principal, transaction and event.
 NAMESPACE = uuid.UUID("01504bfc-1fd4-4569-8b8a-332f46dfc87e")
@@ -42,6 +45,7 @@ _REASON = re.compile(r"[a-z0-9_.-]{1,64}")
 _TRACE = re.compile(r"[0-9a-f]{32}")
 _NAME_MAX = 128
 _DETAIL_MAX_BYTES = 4096
+_BUSY_TIMEOUT_MS = 5000
 _FILE_MODE = 0o600
 _DIR_MODE = 0o700
 
@@ -329,7 +333,7 @@ class Store:
             for pragma in (
                 "PRAGMA foreign_keys = ON",
                 "PRAGMA trusted_schema = OFF",
-                "PRAGMA busy_timeout = 5000",
+                f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}",
                 *(("PRAGMA journal_mode = WAL", "PRAGMA synchronous = NORMAL") if wal else ()),
             ):
                 connection.execute(pragma)
@@ -364,6 +368,11 @@ class Store:
                     raise ObservabilityError("the file is not an empty store and has no version")
                 for statement in _schema_statements():
                     self._db.execute(statement)
+            elif version in _UNMIGRATED_VERSIONS:
+                raise ObservabilityError(
+                    f"store schema version {version} has no migration to {SCHEMA_VERSION}; "
+                    "move the file aside and open a new store"
+                )
             elif version != SCHEMA_VERSION:
                 raise ObservabilityError(
                     f"store schema version {version} is not {SCHEMA_VERSION}; refusing to open it"
