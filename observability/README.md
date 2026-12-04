@@ -46,7 +46,7 @@ cannot get round them.
   | Field | Allowed |
   |---|---|
   | `detail` | a flat JSON object in canonical form: minified (what SQLite `json()` returns) with its keys in strictly ascending order, so no key repeats. Keys come only from a closed vocabulary, `DETAIL_KEYS` (listed below), and each key takes `null` or one kind of value: an **id** (a lowercase UUID, or a Sentinel ID), a **count** (an integer, 64-bit, at most 20 characters), a **code** (dotted lowercase words `^[a-z_]+(\.[a-z_]+)*$`, 1 to 64 characters, with no 12 hex letters in a row) or a **flag** (`true`, `false`). No floats, nesting or free text. At most 4096 bytes. |
-  | `subject_id` | the form of its subject type: `epoch` its number `^[0-9]{1,20}$`; `message` its lowercase UUID; `service` its name `^[a-z][a-z0-9-]{0,63}$` (no dots, and not 16 or more hex digits alone, which is a hash); `incident`, `checkpoint`, `publish`, `analysis`, `dataset` a Sentinel ID. So an address, a hash or a domain cannot pass as an id. |
+  | `subject_id` | the form of its subject type: `epoch` its number `^[0-9]{1,20}$`; `message` its lowercase UUID; `service` its name `^[a-z][a-z0-9-]{0,63}$` (no dots, never 12 hex digits in a row, which is a hash), and it must be a registered service principal of the same org (trigger `event_insert`), so an address or hostname in that form (`ip-203-0-113-5`) cannot pass; `incident`, `checkpoint`, `publish`, `analysis`, `dataset` a Sentinel ID. So an address, a hash or a domain cannot pass as an id. |
   | Sentinel ID | `<prefix>--<uuid>`: prefix `^[a-z][a-z0-9-]{0,62}$` with no 12 hex digits in a row (a type name, not a hash), then a lowercase UUID. |
   | event `type` | `<domain>.<action>`, lowercase |
   | `state`, `reason_code` | lowercase codes |

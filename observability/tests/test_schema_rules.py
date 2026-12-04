@@ -6,6 +6,7 @@ of the Store's checks. That is what a future Rust writer or a script gets if it 
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
 from collections.abc import Callable, Iterator
@@ -401,6 +402,12 @@ def test_the_store_and_the_schema_agree_on_subject_ids(seeded: Seeded, candidate
         else:
             store_ok = True
         event_uuid = f"1c1c1c1c-1c1c-4c1c-8c1c-{number:012d}"  # fresh: a repeat would be ignored
+        if subject_type is SubjectType.SERVICE:  # a service subject must be a registered service
+            with contextlib.suppress(sqlite3.IntegrityError):  # not a principal name: unregistered
+                seeded.raw.execute(
+                    "INSERT INTO principal VALUES (?, 'service', ?, ?, 0)",
+                    ("1f1f1f1f-1f1f-4f1f-8f1f-1f1f1f1f1f1f", seeded.org, candidate),
+                )
         try:
             seeded.raw.execute(_RAW_EVENT, (event_uuid, subject_type.value, candidate, "{}"))
         except sqlite3.IntegrityError:
@@ -498,6 +505,11 @@ def test_the_store_and_the_schema_agree_on_detail_keys(
         ("service", "c2.evil-corp.example"),
         ("incident", "c2.evil-corp.example"),
         ("message", "41"),
+        ("service", "md5-d41d8cd98f00b204e9800998ecf8427e"),
+        ("service", "sha1-da39a3ee5e6b4b0d3255bfef95601890afd80709"),
+        ("service", "gdeadbeefdeadbeefdeadbeef"),
+        ("service", "deadbeefdeadbee"),
+        ("incident", "xd41d8cd98f00b204e9800998ecf8427e--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c"),
     ],
 )
 def test_the_schema_refuses_an_indicator_as_a_subject_id(
@@ -520,6 +532,38 @@ def test_the_schema_refuses_detail_keys_that_name_secrets_or_labels(
 ) -> None:
     with pytest.raises(sqlite3.IntegrityError, match="detail"):
         seeded.raw.execute(_RAW_EVENT, (_FRESH_UUID, None, None, detail))
+
+
+# Re-review round 3, Low-2: the service a subject names is a service principal of the same org.
+@pytest.mark.parametrize("name", ["ip-203-0-113-5", "evil-example-com", "sentinel-x"])
+def test_the_schema_refuses_an_unregistered_service_subject(seeded: Seeded, name: str) -> None:
+    with pytest.raises(sqlite3.IntegrityError, match="registered service"):
+        seeded.raw.execute(_RAW_EVENT, (_FRESH_UUID, "service", name, "{}"))
+
+
+def test_the_schema_refuses_a_user_or_another_orgs_service_as_a_service_subject(
+    seeded: Seeded,
+) -> None:
+    other_org = "1a2a3a4a-1a2a-4a2a-8a2a-000000000001"
+    seeded.raw.execute("INSERT INTO principal VALUES (?, 'org', NULL, 'other', 0)", (other_org,))
+    seeded.raw.execute(
+        "INSERT INTO principal VALUES ('1a2a3a4a-1a2a-4a2a-8a2a-000000000002', 'service', ?, "
+        "'elsewhere', 0)",
+        (other_org,),
+    )
+    seeded.raw.execute(
+        "INSERT INTO principal VALUES ('1a2a3a4a-1a2a-4a2a-8a2a-000000000003', 'user', ?, "
+        "'alice', 0)",
+        (seeded.org,),
+    )
+    in_corp = (  # explicitly in corp: _RAW_EVENT takes the first service's org
+        "INSERT INTO event (event_uuid, org_uuid, actor_uuid, type, subject_type, subject_id, at) "
+        "VALUES (?, ?, ?, 'service.seen', 'service', ?, 0)"
+    )
+    for name in ("elsewhere", "alice"):
+        with pytest.raises(sqlite3.IntegrityError, match="registered service"):
+            seeded.raw.execute(in_corp, (_FRESH_UUID, seeded.org, seeded.svc, name))
+    seeded.raw.execute(in_corp, (_FRESH_UUID, seeded.org, seeded.svc, "sentinel-cti"))
 
 
 def _compact(detail: dict[str, object]) -> str:

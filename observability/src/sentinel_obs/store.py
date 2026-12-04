@@ -62,10 +62,8 @@ _UUID = re.compile(_UUID_PATTERN)
 _SENTINEL_ID = re.compile(_SENTINEL_ID_PATTERN)
 _EPOCH_ID = re.compile(r"[0-9]{1,20}")
 _SERVICE_ID = re.compile(r"[a-z][a-z0-9-]{0,63}")
-# A service id of 16 or more hex digits and nothing else looks like a hash, not a name.
-_HEX_ONLY = re.compile(r"[0-9a-f]{16,}")
-# Twelve hex digits in a row look like (part of) a hash. Refused in a Sentinel ID's prefix, and
-# as hex letters in a code (codes have no digits).
+# Twelve hex digits in a row look like (part of) a hash. Refused in a service id and a Sentinel
+# ID's prefix, and as hex letters in a code (codes have no digits).
 _HEX_RUN = re.compile(r"[0-9a-f]{12}")
 # A code: dotted lowercase words (`exception.timeout`), 1 to 64 characters. No digits or hyphens,
 # so no address, hash or hostname with a number in it.
@@ -191,8 +189,9 @@ _SUBJECT_ID_FORMS: dict[SubjectType, re.Pattern[str]] = {
 @dataclass(frozen=True, slots=True)
 class Subject:
     """A tracked element: its type and its own identifier, in the form of its type: an epoch is
-    its number (digits), a message its UUID, a service its name (`[a-z][a-z0-9-]{0,63}`, not a
-    hash), and everything else a Sentinel ID (`incident--<uuid>`)."""
+    its number (digits), a message its UUID, a service its name (`[a-z][a-z0-9-]{0,63}`, no 12
+    hex digits in a row; the store also requires a registered service of the org), and everything
+    else a Sentinel ID (`incident--<uuid>`)."""
 
     type: SubjectType
     id: str
@@ -206,7 +205,7 @@ class Subject:
         _check(form, self.id, f"{subject_type} id")
         if form is _SENTINEL_ID and not _is_sentinel_id(self.id):
             raise ObservabilityError(f"{subject_type} id is not in the allowed form")
-        if subject_type is SubjectType.SERVICE and _HEX_ONLY.fullmatch(self.id):
+        if subject_type is SubjectType.SERVICE and _HEX_RUN.search(self.id):
             raise ObservabilityError("service id looks like a hash, not a name")
 
 

@@ -126,10 +126,12 @@ CREATE TABLE event (
         -- a message: its UUID
         WHEN 'message' THEN length(subject_id) = 36 AND subject_id GLOB
             '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'
-        -- a service: its name, no dots, and not a hash (16+ hex digits and nothing else)
+        -- a service: its name, no dots, and no hash (never 12 hex digits in a row); the
+        -- service must also be registered (trigger `event_insert`)
         WHEN 'service' THEN length(subject_id) BETWEEN 1 AND 64
             AND subject_id GLOB '[a-z]*' AND NOT subject_id GLOB '*[^a-z0-9-]*'
-            AND (length(subject_id) < 16 OR subject_id GLOB '*[^0-9a-f]*')
+            AND NOT subject_id GLOB
+            '*[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*'
         -- everything else: a Sentinel ID, <prefix>--<uuid>, the prefix up to 63 characters
         -- and never 12 hex digits in a row (a hash is not a type name)
         ELSE length(subject_id) BETWEEN 39 AND 101 AND subject_id GLOB '[a-z]*'
@@ -173,10 +175,12 @@ CREATE TABLE state (
         -- a message: its UUID
         WHEN 'message' THEN length(subject_id) = 36 AND subject_id GLOB
             '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'
-        -- a service: its name, no dots, and not a hash (16+ hex digits and nothing else)
+        -- a service: its name, no dots, and no hash (never 12 hex digits in a row); the
+        -- service must also be registered (trigger `event_insert`)
         WHEN 'service' THEN length(subject_id) BETWEEN 1 AND 64
             AND subject_id GLOB '[a-z]*' AND NOT subject_id GLOB '*[^a-z0-9-]*'
-            AND (length(subject_id) < 16 OR subject_id GLOB '*[^0-9a-f]*')
+            AND NOT subject_id GLOB
+            '*[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*'
         -- everything else: a Sentinel ID, <prefix>--<uuid>, the prefix up to 63 characters
         -- and never 12 hex digits in a row (a hash is not a type name)
         ELSE length(subject_id) BETWEEN 39 AND 101 AND subject_id GLOB '[a-z]*'
@@ -302,6 +306,11 @@ BEGIN
             IS NOT NEW.org_uuid
         OR (NEW.txn_uuid IS NOT NULL
             AND (SELECT org_uuid FROM txn WHERE txn_uuid = NEW.txn_uuid) IS NOT NEW.org_uuid);
+    -- a service subject names a service principal of the same organisation, so an address or a
+    -- hostname in service-id form (`ip-203-0-113-5`) cannot be recorded as one
+    SELECT RAISE(ABORT, 'a service subject must be a registered service of the organisation')
+    WHERE NEW.subject_type = 'service' AND NOT EXISTS (SELECT 1 FROM principal
+        WHERE kind = 'service' AND org_uuid = NEW.org_uuid AND name = NEW.subject_id);
     SELECT RAISE(ABORT, 'transaction is not open')
     WHERE NEW.txn_uuid IS NOT NULL
         AND (SELECT status FROM txn WHERE txn_uuid = NEW.txn_uuid) IS NOT 'open';

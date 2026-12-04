@@ -528,6 +528,13 @@ _SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         (SubjectType.SERVICE, "-leading-hyphen"),
         (SubjectType.SERVICE, "a" * 65),
         (SubjectType.SERVICE, "alice@corp.example"),
+        # re-review round 3, Low-2: a hex run anywhere in a service id is a hash
+        (SubjectType.SERVICE, f"md5-{_MD5}"),
+        (SubjectType.SERVICE, f"sha1-{_SHA1}"),
+        (SubjectType.SERVICE, "gdeadbeefdeadbeefdeadbeef"),
+        (SubjectType.SERVICE, "deadbeefdeadbee"),
+        (SubjectType.SERVICE, "svc-a1b2c3d4e5f6"),
+        (SubjectType.INCIDENT, f"x{_MD5}--{_ID}"),  # nor in a Sentinel ID prefix
         (SubjectType.MESSAGE, f"incident--{_ID}"),
         (SubjectType.MESSAGE, "41"),
         (SubjectType.INCIDENT, "c2.evil-corp.example"),
@@ -567,8 +574,26 @@ def test_subject_ids_the_store_accepts_the_schema_accepts(
     store: Store, org: str, svc: str, subject_type: SubjectType, subject_id: str
 ) -> None:
     subject = Subject(subject_type, subject_id)
+    if subject_type is SubjectType.SERVICE:
+        store.user(org, subject_id, kind=PrincipalKind.SERVICE)  # a service subject is registered
     store.transition("element.seen", org=org, actor=svc, subject=subject, state="up", version=1)
     assert store.state_of(org, subject) is not None
+
+
+# Re-review round 3, Low-2: a service subject names a service principal of the same org, so a
+# hostname or an address in service-id form (`ip-203-0-113-5`) cannot be recorded as one.
+@pytest.mark.parametrize("name", ["ip-203-0-113-5", "evil-example-com", "alice", "other-svc"])
+def test_a_service_subject_must_be_a_registered_service_of_the_org(
+    store: Store, org: str, svc: str, name: str
+) -> None:
+    store.user(org, "alice")  # a user, not a service
+    other = store.org("other")
+    store.user(other, "other-svc", kind=PrincipalKind.SERVICE)  # a service of another org
+    subject = Subject(SubjectType.SERVICE, name)
+    with pytest.raises(ObservabilityError, match="registered service") as error:
+        store.record("service.seen", org=org, actor=svc, subject=subject)
+    assert name not in str(error.value)
+    assert store.events(org) == []
 
 
 @pytest.mark.parametrize(
