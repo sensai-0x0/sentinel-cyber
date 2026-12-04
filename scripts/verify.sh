@@ -30,7 +30,7 @@ if [[ "$scope" == all || "$scope" == python ]]; then
   run "uv sync"      uv sync --quiet --all-packages --locked
   # Lint the workspace members only. simulator/ is a separate project (own pyproject.toml and ruff
   # config) imported ahead of its refactor; it joins these gates when it joins the workspace.
-  members=(packages/sentinel-udm threat-intel/connector analysis/agents)
+  members=(packages/sentinel-udm threat-intel/connector analysis/agents observability)
   run "ruff check"   uv run --quiet ruff check "${members[@]}"
   run "ruff format"  uv run --quiet ruff format --check "${members[@]}"
   # mypy one member at a time: each member has tests/conftest.py, and module names would clash.
@@ -40,6 +40,7 @@ if [[ "$scope" == all || "$scope" == python ]]; then
   run "pytest udm"      uv run --quiet --package sentinel-udm      pytest -q packages/sentinel-udm
   run "pytest cti"      uv run --quiet --package sentinel-cti      pytest -q -m "not integration" threat-intel/connector
   run "pytest analysis" uv run --quiet --package sentinel-analysis pytest -q analysis/agents
+  run "pytest obs"      uv run --quiet --package sentinel-obs      pytest -q observability
   # The simulator is its own project (not a workspace member yet): run its tests in isolation.
   run "pytest simulator" bash -c 'cd simulator && uv run --quiet --isolated --no-project \
     --with pytest --with pyyaml --with "pydantic>=2.8" --with pydantic-settings --with tzdata \

@@ -11,6 +11,7 @@ resolution-markers = [
 members = [
     "sentinel-analysis",
     "sentinel-cti",
+    "sentinel-obs",
     "sentinel-udm",
 ]
 
@@ -1459,6 +1460,11 @@ requires-dist = [
     { name = "pydantic-settings", specifier = ">=2.6" },
     { name = "sentinel-udm", editable = "packages/sentinel-udm" },
 ]
+
+[[package]]
+name = "sentinel-obs"
+version = "0.1.0"
+source = { editable = "observability" }
 
 [[package]]
 name = "sentinel-udm"

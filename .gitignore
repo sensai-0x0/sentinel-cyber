@@ -262,3 +262,6 @@ __marimo__/
 *.key
 *.p12
 *.pfx
+
+# Observability store files stay local.
+/observability/data/
