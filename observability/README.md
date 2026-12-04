@@ -86,6 +86,9 @@ with Store.open("observability/data/sentinel.sqlite3") as store:
 
 - `begin` with the same org, kind and key is a no-op retry only with the same actor, trace id and
   parent; anything else raises (the key is already used by different work).
+- `commit(org, txn)`, `abort(org, txn, reason_code)` and `txn_status(org, txn)` act only inside
+  `org`: a transaction UUID can be derived from (org, kind, key), so another org's transaction is
+  "no such transaction".
 - `transaction()` raises before running its body if that key's transaction is already closed. If
   the body raises anything, including `KeyboardInterrupt`, `SystemExit` or `CancelledError`, the
   transaction is aborted (`exception.<type>`) and that exception propagates, even when the abort

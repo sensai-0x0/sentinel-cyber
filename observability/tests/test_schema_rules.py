@@ -41,7 +41,7 @@ def seeded(db_path: Path, bare: Bare) -> Iterator[Seeded]:
         other_svc = store.user(org, "sentinel-cti", kind=PrincipalKind.SERVICE)
         closed = store.begin(TxnKind.PUBLISH, org=org, actor=svc, key="pub-1", trace_id=TRACE)
         event = store.record("incident.opened", org=org, actor=svc, txn=closed, subject=INCIDENT)
-        store.commit(closed)
+        store.commit(org, closed)
         open_txn = store.begin(TxnKind.ANALYSIS, org=org, actor=svc, key="a-1", trace_id=TRACE)
         store.transition(
             "incident.published", org=org, actor=svc, subject=INCIDENT, state="published", version=3
@@ -172,7 +172,7 @@ def test_redelivering_an_event_after_its_transaction_closed_is_a_no_op(db_path: 
         svc = store.user(org, "sentineld", kind=PrincipalKind.SERVICE)
         txn = store.begin(TxnKind.PUBLISH, org=org, actor=svc, key="pub-1")
         first = store.record("incident.published", org=org, actor=svc, txn=txn, at=5)
-        store.commit(txn)
+        store.commit(org, txn)
         assert store.record("incident.published", org=org, actor=svc, txn=txn, at=5) == first
         with pytest.raises(ObservabilityError, match="not open"):  # a new event still cannot
             store.record("incident.published", org=org, actor=svc, txn=txn, at=6)

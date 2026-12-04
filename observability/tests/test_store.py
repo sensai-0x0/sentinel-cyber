@@ -85,14 +85,14 @@ def test_transaction_aborts_on_exception_with_a_code(store: Store, org: str, svc
 def test_closed_transactions_are_final_and_take_no_events(store: Store, org: str, svc: str) -> None:
     txn = store.begin(TxnKind.ANALYSIS, org=org, actor=svc, key="a-1")
     assert store.begin(TxnKind.ANALYSIS, org=org, actor=svc, key="a-1") == txn  # retry: no-op
-    store.commit(txn)
-    store.commit(txn)  # idempotent
+    store.commit(org, txn)
+    store.commit(org, txn)  # idempotent
     with pytest.raises(ObservabilityError, match="already closed"):
-        store.abort(txn, "late")
+        store.abort(org, txn, "late")
     with pytest.raises(ObservabilityError, match="not open"):
         store.record("analysis.note", org=org, actor=svc, txn=txn)
     with pytest.raises(ObservabilityError, match="no such transaction"):
-        store.commit("00000000-0000-4000-8000-000000000000")
+        store.commit(org, "00000000-0000-4000-8000-000000000000")
 
 
 def test_nothing_crosses_organisations(store: Store, org: str, svc: str) -> None:
@@ -105,6 +105,20 @@ def test_nothing_crosses_organisations(store: Store, org: str, svc: str) -> None
         store.record("replay.started", org=other, actor=stranger, txn=txn)
     with pytest.raises(ObservabilityError, match="crosses organisations"):
         store.begin(TxnKind.REPLAY, org=other, actor=stranger, key="r-2", parent=txn)
+
+
+# Re-review L-4: transaction UUIDs can be derived from (org, kind, key), so another org must not be
+# able to close one.
+def test_commit_and_abort_are_scoped_to_an_org(store: Store, org: str, svc: str) -> None:
+    other = store.org("other")
+    txn = store.begin(TxnKind.PUBLISH, org=org, actor=svc, key="pub-1")
+    with pytest.raises(ObservabilityError, match="no such transaction"):
+        store.commit(other, txn)
+    with pytest.raises(ObservabilityError, match="no such transaction"):
+        store.abort(other, txn, "forged.close")
+    assert store.txn_status(org, txn) is TxnStatus.OPEN
+    store.commit(org, txn)
+    assert store.txn_status(org, txn) is TxnStatus.COMMITTED
 
 
 # L4 (5): a transaction's status is read inside an org.
@@ -144,9 +158,9 @@ def test_transaction_refuses_a_closed_key_before_running_the_body(
 ) -> None:
     txn = store.begin(TxnKind.PUBLISH, org=org, actor=svc, key="pub-1")
     if close == "commit":
-        store.commit(txn)
+        store.commit(org, txn)
     else:
-        store.abort(txn, "broker.down")
+        store.abort(org, txn, "broker.down")
     ran = False
     with (
         pytest.raises(ObservabilityError, match="already closed"),
@@ -189,7 +203,7 @@ def test_the_body_exception_is_not_masked_when_the_abort_fails(
         pytest.raises(PublishFailedError) as error,
         store.transaction(TxnKind.PUBLISH, org=org, actor=svc, key="pub-1") as txn,
     ):
-        store.commit(txn)  # the body closes it itself, then fails
+        store.commit(org, txn)  # the body closes it itself, then fails
         raise PublishFailedError
     assert any("could not be marked aborted" in note for note in error.value.__notes__)
     assert store.txn_status(org, txn) is TxnStatus.COMMITTED

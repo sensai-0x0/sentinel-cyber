@@ -586,21 +586,27 @@ class Store:
             raise ObservabilityError("the transaction key is already used by different work")
         return txn_uuid
 
-    def commit(self, txn: str) -> None:
-        self._close(txn, TxnStatus.COMMITTED, None)
+    def commit(self, org: str, txn: str) -> None:
+        """Commit `org`'s transaction. Committing it again is a no-op."""
+        self._close(org, txn, TxnStatus.COMMITTED, None)
 
-    def abort(self, txn: str, reason_code: str) -> None:
+    def abort(self, org: str, txn: str, reason_code: str) -> None:
+        """Abort `org`'s transaction with a reason code. Aborting it again is a no-op."""
         _check(_REASON, reason_code, "reason code")
-        self._close(txn, TxnStatus.ABORTED, reason_code)
+        self._close(org, txn, TxnStatus.ABORTED, reason_code)
 
-    def _close(self, txn: str, status: TxnStatus, reason: str | None) -> None:
+    def _close(self, org: str, txn: str, status: TxnStatus, reason: str | None) -> None:
+        """Scoped to `org`: transaction UUIDs can be derived from (org, kind, key), so a
+        transaction of another org is "no such transaction", never closed."""
         changed = self._write(
             "UPDATE txn SET status = ?, reason_code = ?, ended_at = max(started_at, ?) "
-            "WHERE txn_uuid = ? AND status = 'open'",
-            (status.value, reason, self._clock(), txn),
+            "WHERE org_uuid = ? AND txn_uuid = ? AND status = 'open'",
+            (status.value, reason, self._clock(), org, txn),
         )
         if changed == 0:
-            row = self._db.execute("SELECT status FROM txn WHERE txn_uuid = ?", (txn,)).fetchone()
+            row = self._db.execute(
+                "SELECT status FROM txn WHERE org_uuid = ? AND txn_uuid = ?", (org, txn)
+            ).fetchone()
             if row is None:
                 raise ObservabilityError("no such transaction")
             if row[0] != status.value:
@@ -631,11 +637,11 @@ class Store:
         except BaseException as error:  # re-raised below: an interrupt must not leave it open
             reason = re.sub(r"[^a-z0-9_]", "_", type(error).__name__.lower())[:54]
             try:
-                self.abort(txn, f"exception.{reason}")
+                self.abort(org, txn, f"exception.{reason}")
             except (ObservabilityError, sqlite3.Error):
                 error.add_note("observability: the transaction could not be marked aborted")
             raise
-        self.commit(txn)
+        self.commit(org, txn)
 
     # --- events and state --------------------------------------------------------------------
     def record(
