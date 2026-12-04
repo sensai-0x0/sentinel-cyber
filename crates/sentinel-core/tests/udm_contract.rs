@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use sentinel_core::udm::{
     AnalysisNote, DetectionFinding, Entity, IncidentBundle, IncidentFinding, IncidentMessage,
-    Indicator, ObjectKind, OcsfEvent, RawRecord, Scenario, check_wire,
+    Indicator, ObjectKind, OcsfEvent, RawEventType, RawRecord, Scenario, check_wire,
 };
 use sentinel_core::{OCSF_VERSION, UDM_VERSION};
 
@@ -229,6 +229,8 @@ fn source_type_length_is_bounded_in_schema_and_rust() {
     for (len, ok) in [(64, true), (65, false), (200_000, false)] {
         let (mut v, _) = example("raw-record.json");
         set(&mut v, "/sentinelsourcetype", json!("a".repeat(len)));
+        // The `type` segment names the source type (contract review F5).
+        set(&mut v, "/type", json!(raw_type(&"a".repeat(len))));
         assert_eq!(raw.is_valid(&v), ok, "schema, {len} bytes");
         assert_eq!(
             serde_json::from_value::<RawRecord>(v).is_ok(),
@@ -236,6 +238,56 @@ fn source_type_length_is_bounded_in_schema_and_rust() {
             "Rust, {len} bytes"
         );
     }
+}
+
+/// A raw record's CloudEvents `type` for source type `segment`.
+fn raw_type(segment: &str) -> String {
+    format!("{}.raw.{segment}.v2", sentinel_core::udm::CE_TYPE_PREFIX)
+}
+
+/// Contract review F5: a raw record's `type` segment is a `SourceType`, in the schema and in
+/// Rust: the same form and the same 64-byte bound.
+#[test]
+fn raw_type_segment_is_a_bounded_source_type() {
+    let raw = validator("RawRecord");
+    let cases = [
+        ("a".repeat(64), true),
+        ("a0-b1".to_owned(), true),
+        ("a".repeat(65), false),
+        ("a".repeat(200_000), false),
+        ("a--b".to_owned(), false),
+        ("-a".to_owned(), false),
+        ("a-".to_owned(), false),
+    ];
+    for (segment, ok) in cases {
+        let (mut v, _) = example("raw-record.json");
+        set(&mut v, "/type", json!(raw_type(&segment)));
+        let len = segment.len();
+        // The schema checks the segment's form; it cannot compare it with sentinelsourcetype.
+        assert_eq!(raw.is_valid(&v), ok, "schema, {len} bytes");
+        assert_eq!(
+            RawEventType::try_from(raw_type(&segment)).is_ok(),
+            ok,
+            "Rust, {len} bytes"
+        );
+    }
+}
+
+/// Contract review F5: the `type` segment names the record's `sentinelsourcetype`. JSON Schema
+/// cannot compare two attributes, so the mirrors check it when they parse.
+#[test]
+fn raw_type_segment_must_name_the_source_type() {
+    let (mut v, _) = example("raw-record.json");
+    assert_eq!(v["sentinelsourcetype"], json!("sysmon"));
+    set(&mut v, "/type", json!(raw_type("windows-security")));
+    assert!(
+        validator("RawRecord").is_valid(&v),
+        "the schema alone cannot see it"
+    );
+    assert!(serde_json::from_value::<RawRecord>(v.clone()).is_err());
+    set(&mut v, "/sentinelsourcetype", json!("windows-security"));
+    let parsed: RawRecord = serde_json::from_value(v.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), v);
 }
 
 #[test]

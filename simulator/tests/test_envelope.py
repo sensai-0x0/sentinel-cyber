@@ -86,3 +86,18 @@ def test_routing_key_is_raw_dot_the_bounded_source_type() -> None:
     for bad in ("a" * 65, "Sysmon", "raw.#", ""):
         with pytest.raises(ValueError, match="source type"):
             envelope.routing_key(_event(bad))
+
+
+def test_model_refuses_a_type_that_does_not_name_the_source_type(
+    raw_record: Draft202012Validator,
+) -> None:
+    """Contract F5: the `type` segment is a bounded source type equal to `sentinelsourcetype`."""
+    mismatched = _event("sysmon")
+    mismatched["type"] = f"{envelope.TYPE_PREFIX}.windows-security.{envelope.TYPE_VERSION}"
+    with pytest.raises(ValueError, match="does not name its sentinelsourcetype"):
+        envelope.CloudEvent.model_validate(mismatched)
+    unbounded = _event("sysmon")
+    unbounded["type"] = f"{envelope.TYPE_PREFIX}.{'b' * 65}.{envelope.TYPE_VERSION}"
+    assert list(raw_record.iter_errors(unbounded)), "the schema refuses it"
+    with pytest.raises(ValueError, match="type"):
+        envelope.CloudEvent.model_validate(unbounded)

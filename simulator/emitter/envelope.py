@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from emitter.ids import log_id, span_id, trace_id
 
@@ -26,6 +26,9 @@ SOURCE_TYPE_PATTERN = r"^[a-z0-9]+(-[a-z0-9]+)*$"
 # sentinel_udm.primitives.SourceType; tests/test_envelope.py checks it against the schema.
 SOURCE_TYPE_MAX_LEN = 64
 _SOURCE_TYPE = re.compile(SOURCE_TYPE_PATTERN)
+# RawRecord `type` (contract F5): the prefix, a bounded source type, and the version.
+TYPE_PATTERN = r"^com\.github\.sensai-0x0\.sentinel\.raw\.[a-z0-9]+(-[a-z0-9]+)*\.v2$"
+TYPE_MAX_LEN = len(TYPE_PREFIX) + 1 + SOURCE_TYPE_MAX_LEN + 1 + len(TYPE_VERSION)
 
 
 class CloudEvent(BaseModel):
@@ -36,7 +39,7 @@ class CloudEvent(BaseModel):
     specversion: Literal["1.0"]
     id: str = Field(pattern=r"^log--[0-9a-f-]{36}$")
     source: str = Field(min_length=1)
-    type: str = Field(pattern=r"^com\.github\.sensai-0x0\.sentinel\.raw\.[a-z0-9-]+\.v2$")
+    type: str = Field(pattern=TYPE_PATTERN, max_length=TYPE_MAX_LEN)
     time: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
     datacontenttype: Literal["application/json"]
     subject: str = Field(min_length=1)
@@ -44,6 +47,12 @@ class CloudEvent(BaseModel):
     sentinelsourcetype: str = Field(pattern=SOURCE_TYPE_PATTERN, max_length=SOURCE_TYPE_MAX_LEN)
     traceparent: str = Field(pattern=r"^00-[0-9a-f]{32}-[0-9a-f]{16}-01$")
     data: dict[str, Any]
+
+    @model_validator(mode="after")
+    def _type_names_the_source_type(self) -> CloudEvent:
+        if self.type != f"{TYPE_PREFIX}.{self.sentinelsourcetype}.{TYPE_VERSION}":
+            raise ValueError("RawRecord type does not name its sentinelsourcetype")
+        return self
 
 
 def iso_ms(moment: datetime) -> str:
