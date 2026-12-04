@@ -48,6 +48,7 @@ ADR 0003 and ADR 0006 (the model), ADR 0005 (topology), and `.agents/rules/wire-
 | OpenCTI connector | Partly built | `threat-intel/connector/` | Admission only. No STIX mapper, no publishing. |
 | Agent network | Skeleton | `analysis/agents/` | Guardrails, sanitiser, runner. No model provider. |
 | Pipeline core (P1) | Built | `crates/sentinel-pipeline/` | Source and sink traits, batching, in-order merge, commit protocol, dead letters. In-memory source and sink only; no `sentineld` binary yet. |
+| Known-threat stubs | Stub | `crates/sentinel-fingerprint/`, `schemas/threats/known-threats.v1.json`, `sentinel_udm.threats` | Twelve threats (ATT&CK v20.1) as a Rust enum with one fixed predicate each over a normalised OCSF event, and a Python enum mirror for naming. Five sources reach them through the Rust normaliser today. Not wired into the pipeline; not tuned detections. |
 | Shared log normaliser | Built | `shared/log-normalizer/`, `schemas/log/v1/` | One JSON log line for Rust (`tracing` layer) and Python (`logging` handler via PyO3). No service binary calls `init` yet. |
 | Observability store | Built (first stage) | `observability/` | SQLite: principals (a UUID per org and user), transactions, events, state. No service writes to it yet. |
 | Fingerprints, correlation, scoring, `sentineld` | Planned | plan 0007 | No `fingerprints/` directory exists. |

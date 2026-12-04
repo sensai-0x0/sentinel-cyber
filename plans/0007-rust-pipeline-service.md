@@ -1092,5 +1092,8 @@ source and sink, classify, dead-letter reasons, micro-batching, in-order merge, 
 protocol, `Pipeline::run`; 54 tests). Its maker's notes: bus constants reach it through
 `ClassifyPolicy` to avoid a dependency cycle; `SourceBatch.seq` was dropped; merge has a semaphore
 of 4 x workers; `sentineld` will need a content-free panic hook. A security review of P1 is under
-way. P0 and P2 to P11 are not started. ADR 0009 is Accepted (2026-12-03). Open questions 1, 2,
+way. P0 and P2 to P11 are not started. Ahead of P2, `crates/sentinel-fingerprint` holds the
+known-threat stubs: the `KnownThreat` enum from `schemas/threats/known-threats.v1.json` with one fixed
+predicate per threat over a normalised OCSF event (no rule loader, no pipeline wiring, no benches).
+P2 replaces each stub with the JSON fingerprint of the same id and adds the criterion baseline. ADR 0009 is Accepted (2026-12-03). Open questions 1, 2,
 6 and 7 were decided by the user on 2026-12-03; the rest are open.

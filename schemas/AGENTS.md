@@ -13,3 +13,10 @@ envelopes, ATT&CK v20.1, JSON Schema 2020-12.
   redefining an OCSF or STIX field.
 - Non-additive change → new version directory; the consumer reads both during rollout.
 - Every type has a valid example under `examples/`, and both language test suites round-trip it.
+
+## Other catalogues here
+- `log/v1/log-record.schema.json`: the one log line every service writes (`shared/log-normalizer`).
+- `threats/known-threats.v1.json`: the known-threat catalogue. The Rust enum
+  `sentinel_fingerprint::KnownThreat` and the Python enum `sentinel_udm.threats.KnownThreat` are
+  tested against it entry by entry; change all three together. Check every ATT&CK id with
+  `/attack-lookup` and every OCSF class and activity against the pinned OCSF 1.10.0.
