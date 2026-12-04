@@ -49,7 +49,10 @@ Rust stages and its Status section is the source of truth.
 
 The layers above are stage **S0** of the detection cascade decided in ADR 0008: S0 deterministic
 Rust on every event, S1 calibrated ML embedded in Rust (ONNX), S2 LLM analysts on the uncertain band
-only, S3 offline distillation and rule proposals. Lowering severity needs two independent keys, and
+only, S3 offline distillation and rule proposals. ADR 0010 names the loops they serve: the inner
+loop (per event: S0, S1, S2 on new incidents), the middle loop (correlation state and S2 chain
+reasoning over the recent past) and the outer loop (S3 and step 10, intel feedback), which only
+proposes changes through gates. Lowering severity needs two independent keys, and
 never the LLM alone. ADR 0007 threat-models every AI component on MITRE ATLAS 2026.11. Neither is built
 yet; plans 0003 (evaluation) and 0004 (cascade) are the work.
 

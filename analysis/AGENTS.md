@@ -20,6 +20,9 @@ analysis/
   `AnalysisNote`s only. Guardrails are enforced in code: citations must resolve inside the
   incident, severity is raise-only, membership is append-only, hunts are proposals, and
   failures fail open.
+- Analysts (stage S2) serve two loops (ADR 0010): the inner loop (adjudicating new incidents) and
+  the middle loop (chain reasoning on High and Critical incidents as members arrive). Neither may
+  delay forwarding.
 
 ## Rules
 Read `.agents/rules/analysis.md`, `ai-security.md` (ADR 0007, MITRE ATLAS), `python.md`, `security.md`,

@@ -33,8 +33,8 @@ Template:
 
 ---
 
-### 0008 · 2026-12-04 06:17Z · The gates leave the laptop
-`ci/verify-workflow` @ `8c603d4` → [hourly record](progress/2026-12-04.md#s-0008-the-gates-leave-the-laptop)
+### 0009 · 2026-12-04 06:17Z · The gates leave the laptop
+`ci/verify-workflow` @ `8c603d4` → [hourly record](progress/2026-12-04.md#s-0009-the-gates-leave-the-laptop)
 
 > Every guard in this repo ran only on machines that had opted in, and one of them was not even
 > executable. Security by honour system: robust right up until the first person who has not read
@@ -42,6 +42,19 @@ Template:
 
 **Intent.** Run `scripts/verify.sh` and the sensitive-data check on GitHub for every PR and every
 push to `develop` and `main`, so branch protection can require them and PR #5 is checked once.
+
+---
+
+### 0008 · 2026-12-04 06:15Z · Three loops, one name each
+`docs/detection-loops-and-gt-record` @ `8c603d4` → [hourly record](progress/2026-12-04.md#s-0008-three-loops-one-name-each)
+
+> "Stage" already meant four things here. Naming the loops before anyone wrote `LoopInner` was the
+> cheapest refactor this repository will ever get.
+
+**Intent.** Name the inner, middle and outer detection loops once, spell them one way per language,
+and gate it. Close the ground-truth exposure: retired, recorded, no history rewrite.
+
+---
 
 ### 0007 · 2026-12-04 04:22Z · Two lines of history meet, and every review closes
 `feat/logging` → `develop` @ `1c9eaf0` → [hourly record](progress/2026-12-04.md#s-0007-two-lines-of-history-meet-and-every-review-closes)

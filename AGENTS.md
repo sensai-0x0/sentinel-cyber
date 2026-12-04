@@ -114,5 +114,6 @@ Read the ones matching the files you touch.
 
 ## Key decisions
 ADR 0006 canonical model · ADR 0007 AI threat model (MITRE ATLAS) · ADR 0008 hybrid detection
-cascade (Rust S0 → embedded ML S1 → LLM S2 → offline S3). Plans: 0003 evaluation programme,
-0004 cascade, 0005 OpenCTI configuration.
+cascade (Rust S0 → embedded ML S1 → LLM S2 → offline S3) · ADR 0010 detection loops (inner per
+event, middle over the recent past, outer over days; one spelling per language, gated). Plans: 0003
+evaluation programme, 0004 cascade, 0005 OpenCTI configuration.

@@ -4,6 +4,8 @@
 - Date: 2026-12-03
 - Refines: ADR 0004 (analysis layer). ADR 0004's "Tier 1" is stages S0 and S1 below; its
   "Tier 2" is stage S2. Threat model: ADR 0007.
+- Loops: ADR 0010 names the inner, middle and outer loops these stages serve. "Inside the loop"
+  below means the inner loop.
 
 ## Context
 A SIEM stream is dominated by benign activity that resembles attack activity: administrators run
