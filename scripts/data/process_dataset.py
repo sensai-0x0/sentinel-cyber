@@ -97,7 +97,11 @@ RESTRICTED_ROOTS = (ROOT / "data", ROOT / "simulator" / "data")
 DATA_SUFFIXES = (".ndjson", ".jsonl", ".json")
 MAX_LINE_BYTES = 4 * 1024 * 1024  # the normaliser's record limit (sentinel-normalise)
 MAX_LOCATIONS = 5
-MAX_JSON_BYTES = 64 * 1024 * 1024  # a `.json` document is read whole: refused above this size
+# A `.json` document is read and parsed whole, and parsed JSON takes up to ~26x its size in Python
+# objects (small dicts and strings). At the record limit that is ~100 MiB, the same worst case as
+# one NDJSON line; the old 64 MiB bound let one file take ~1.7 GB. A larger dataset goes in NDJSON,
+# which is read one line at a time. Refused above this size, before it is read.
+MAX_JSON_BYTES = MAX_LINE_BYTES
 SKIP_CHUNK_BYTES = 1024 * 1024
 MAX_FINDINGS = 1000  # distinct report rows per table; the rest are counted in an overflow row
 MAX_REPORT_SUFFIX = 1000  # `<name>-<n>.md` tried when the report's name is taken

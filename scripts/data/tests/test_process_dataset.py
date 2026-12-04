@@ -1497,3 +1497,10 @@ def test_paths_are_rendered_once_per_level_not_per_hit(monkeypatch: pytest.Monke
     pd.Redactor(()).walk(node, ["x"], hits)
     assert len(hits) == hits_at_bottom
     assert len(calls) < 3 * (depth + hits_at_bottom)  # was depth * hits_at_bottom
+
+
+# --- review 4 L5: a `.json` document is bounded like one NDJSON record --------------------------
+def test_a_json_document_is_bounded_like_one_record() -> None:
+    # Parsed JSON takes up to ~26x its size in Python objects: a `.json` file is read whole, so
+    # its bound is the one record's bound, not 64 MiB (1.7 GB parsed).
+    assert pd.MAX_JSON_BYTES <= pd.MAX_LINE_BYTES
