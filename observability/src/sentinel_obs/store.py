@@ -37,6 +37,10 @@ SCHEMA_VERSION = 2
 # Version 1 had no migration path: its rules held only for the Python writer, and its rows were
 # never released (no service wrote to it). A version 1 file is refused, not upgraded.
 _UNMIGRATED_VERSIONS = frozenset({1})
+# The highest time (epoch ms) and state version: 2**53 - 1, exact in JSON and JavaScript, and
+# far from SQLite's 2**63 - 1. A state at MAX_INT can never move again: version numbers belong to
+# the writer that owns the subject, which counts up from 1.
+MAX_INT = 2**53 - 1
 # UUIDv5 namespace for every identifier this store derives. Fixed forever: changing it renames
 # every principal, transaction and event.
 NAMESPACE = uuid.UUID("01504bfc-1fd4-4569-8b8a-332f46dfc87e")
@@ -142,6 +146,13 @@ def wall_clock_ms() -> int:
     return time.time_ns() // 1_000_000
 
 
+def _check_int(value: object, field: str, low: int) -> int:
+    """An exact `int` (not a bool, not a float) from `low` to `MAX_INT`."""
+    if type(value) is not int or not low <= value <= MAX_INT:
+        raise ObservabilityError(f"{field} must be an integer from {low} to {MAX_INT}")
+    return value
+
+
 def _check(pattern: re.Pattern[str], value: str, field: str) -> None:
     if not isinstance(value, str) or not pattern.fullmatch(value):
         raise ObservabilityError(f"{field} is not in the allowed form")
@@ -163,11 +174,14 @@ def _check_detail_value(key: str, value: object) -> None:
 
 def _detail_json(detail: Mapping[str, Scalar] | None) -> str:
     """IDs, counts and codes only (see the module docstring). Never event content."""
-    detail = detail or {}
-    for key, value in detail.items():
+    items = list((detail or {}).items())  # read once: what is checked is what is stored
+    for key, value in items:
         _check(_DETAIL_KEY, key, "detail key")
         _check_detail_value(key, value)
-    text = json.dumps(dict(sorted(detail.items())), separators=(",", ":"), allow_nan=False)
+    flat = dict(items)
+    if len(flat) != len(items):
+        raise ObservabilityError("detail has a repeated key")
+    text = json.dumps(dict(sorted(flat.items())), separators=(",", ":"), allow_nan=False)
     if len(text.encode()) > _DETAIL_MAX_BYTES:
         raise ObservabilityError("detail is too large")
     return text
@@ -441,6 +455,9 @@ class Store:
             raise
         self._db.execute("COMMIT")
 
+    def _clock(self) -> int:
+        return _check_int(self._now(), "the clock", 0)
+
     def _write(self, sql: str, params: tuple[object, ...]) -> int:
         try:
             return self._db.execute(sql, params).rowcount
@@ -456,7 +473,7 @@ class Store:
         self._write(
             "INSERT INTO principal (principal_uuid, kind, org_uuid, name, created_at) "
             "VALUES (?, 'org', NULL, ?, ?) ON CONFLICT (principal_uuid) DO NOTHING",
-            (org_uuid, name, self._now()),
+            (org_uuid, name, self._clock()),
         )
         return org_uuid
 
@@ -469,7 +486,7 @@ class Store:
         self._write(
             "INSERT INTO principal (principal_uuid, kind, org_uuid, name, created_at) "
             "VALUES (?, ?, ?, ?, ?) ON CONFLICT (principal_uuid) DO NOTHING",
-            (user_uuid, kind.value, org, name, self._now()),
+            (user_uuid, kind.value, org, name, self._clock()),
         )
         return user_uuid
 
@@ -485,16 +502,26 @@ class Store:
         parent: str | None = None,
     ) -> str:
         """Open a transaction. `key` names the work (e.g. the epoch number); the same org, kind
-        and key always give the same transaction UUID, so a retried begin is a no-op."""
+        and key always give the same transaction UUID, so a retried begin (same actor, trace id
+        and parent) is a no-op. Reusing the key for different work is refused."""
         _check(_NAME, key, "transaction key")
         if trace_id is not None:
             _check(_TRACE, trace_id, "trace id")
         txn_uuid = derive_uuid("txn", org, kind, key)
-        self._write(
-            "INSERT INTO txn (txn_uuid, org_uuid, actor_uuid, parent_txn_uuid, kind, trace_id, "
-            "started_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (txn_uuid) DO NOTHING",
-            (txn_uuid, org, actor, parent, kind.value, trace_id, self._now()),
-        )
+        with self._atomic():
+            self._write(
+                "INSERT INTO txn (txn_uuid, org_uuid, actor_uuid, parent_txn_uuid, kind, "
+                "trace_id, started_at) VALUES (?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT (txn_uuid) DO NOTHING",
+                (txn_uuid, org, actor, parent, kind.value, trace_id, self._clock()),
+            )
+            stored = self._db.execute(
+                "SELECT org_uuid, actor_uuid, parent_txn_uuid, kind, trace_id FROM txn "
+                "WHERE txn_uuid = ?",
+                (txn_uuid,),
+            ).fetchone()
+        if stored != (org, actor, parent, kind.value, trace_id):
+            raise ObservabilityError("the transaction key is already used by different work")
         return txn_uuid
 
     def commit(self, txn: str) -> None:
@@ -508,7 +535,7 @@ class Store:
         changed = self._write(
             "UPDATE txn SET status = ?, reason_code = ?, ended_at = max(started_at, ?) "
             "WHERE txn_uuid = ? AND status = 'open'",
-            (status.value, reason, self._now(), txn),
+            (status.value, reason, self._clock(), txn),
         )
         if changed == 0:
             row = self._db.execute("SELECT status FROM txn WHERE txn_uuid = ?", (txn,)).fetchone()
@@ -529,13 +556,20 @@ class Store:
         parent: str | None = None,
     ) -> Iterator[str]:
         """`with store.transaction(...) as txn:` commits on success, aborts on an exception
-        (reason code `exception.<type>`) and re-raises."""
+        (reason code `exception.<type>`) and re-raises it. A key whose transaction is already
+        closed is refused before the body runs. If the abort itself fails (the body closed the
+        transaction), the body's exception still propagates, with a note."""
         txn = self.begin(kind, org=org, actor=actor, key=key, trace_id=trace_id, parent=parent)
+        if self.txn_status(org, txn) is not TxnStatus.OPEN:
+            raise ObservabilityError("transaction is already closed")
         try:
             yield txn
         except Exception as error:
             reason = re.sub(r"[^a-z0-9_]", "_", type(error).__name__.lower())[:54]
-            self.abort(txn, f"exception.{reason}")
+            try:
+                self.abort(txn, f"exception.{reason}")
+            except (ObservabilityError, sqlite3.Error):
+                error.add_note("observability: the transaction could not be marked aborted")
             raise
         self.commit(txn)
 
@@ -555,7 +589,7 @@ class Store:
         recording the same event again (re-delivery) is a no-op."""
         _check(_EVENT_TYPE, event_type, "event type")
         detail_json = _detail_json(detail)
-        moment = self._now() if at is None else at
+        moment = self._clock() if at is None else _check_int(at, "at", 0)
         subject_type = subject.type.value if subject else None
         subject_id = subject.id if subject else None
         event_uuid = derive_uuid(
@@ -593,8 +627,7 @@ class Store:
         """Move a tracked element to `state`. Versions only go up: a write whose version is not
         above the stored one is ignored (returns False), so out-of-order delivery is safe."""
         _check(_STATE, state, "state")
-        if isinstance(version, bool) or not isinstance(version, int) or version < 1:
-            raise ObservabilityError("version must be a positive integer")
+        _check_int(version, "version", 1)
         changed = self._write(
             "INSERT INTO state (org_uuid, subject_type, subject_id, state, version, "
             "last_event_uuid, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) "
@@ -602,7 +635,7 @@ class Store:
             "state = excluded.state, version = excluded.version, "
             "last_event_uuid = excluded.last_event_uuid, updated_at = excluded.updated_at "
             "WHERE excluded.version > state.version",
-            (org, subject.type.value, subject.id, state, version, event, self._now()),
+            (org, subject.type.value, subject.id, state, version, event, self._clock()),
         )
         return changed > 0
 
@@ -667,6 +700,9 @@ class Store:
             for r in rows
         ]
 
-    def txn_status(self, txn: str) -> TxnStatus | None:
-        row = self._db.execute("SELECT status FROM txn WHERE txn_uuid = ?", (txn,)).fetchone()
+    def txn_status(self, org: str, txn: str) -> TxnStatus | None:
+        """The status of a transaction of `org`; None if `org` has no such transaction."""
+        row = self._db.execute(
+            "SELECT status FROM txn WHERE org_uuid = ? AND txn_uuid = ?", (org, txn)
+        ).fetchone()
         return None if row is None else TxnStatus(row[0])

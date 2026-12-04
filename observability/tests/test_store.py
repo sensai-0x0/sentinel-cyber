@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import sqlite3
 import stat
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 import pytest
 
 from sentinel_obs import (
+    MAX_INT,
     ObservabilityError,
     PrincipalKind,
     Store,
@@ -57,7 +59,7 @@ def test_transaction_commits_and_links_events(store: Store, org: str, svc: str) 
         first = store.record(
             "epoch.batch", org=org, actor=svc, txn=txn, detail={"records": 512, "dead_lettered": 0}
         )
-    assert store.txn_status(txn) is TxnStatus.COMMITTED
+    assert store.txn_status(org, txn) is TxnStatus.COMMITTED
     assert [e.event_uuid for e in store.events(org, txn=txn)] == [first]
     # Linked by field: the trace id joins the transaction to bus messages and logs.
     row = _raw(store).execute("SELECT trace_id FROM txn WHERE txn_uuid = ?", (txn,)).fetchone()
@@ -74,7 +76,7 @@ def test_transaction_aborts_on_exception_with_a_code(store: Store, org: str, svc
     ):
         raise BrokerDownError
     txn = store.begin(TxnKind.PUBLISH, org=org, actor=svc, key="pub-1")  # same key, same uuid
-    assert store.txn_status(txn) is TxnStatus.ABORTED
+    assert store.txn_status(org, txn) is TxnStatus.ABORTED
     reason = _raw(store).execute("SELECT reason_code FROM txn WHERE txn_uuid = ?", (txn,))
     assert reason.fetchone() == ("exception.brokerdownerror",)
 
@@ -102,6 +104,153 @@ def test_nothing_crosses_organisations(store: Store, org: str, svc: str) -> None
         store.record("replay.started", org=other, actor=stranger, txn=txn)
     with pytest.raises(ObservabilityError, match="crosses organisations"):
         store.begin(TxnKind.REPLAY, org=other, actor=stranger, key="r-2", parent=txn)
+
+
+# L4 (5): a transaction's status is read inside an org.
+def test_txn_status_is_scoped_to_an_org(store: Store, org: str, svc: str) -> None:
+    txn = store.begin(TxnKind.REPLAY, org=org, actor=svc, key="r-1")
+    assert store.txn_status(org, txn) is TxnStatus.OPEN
+    assert store.txn_status(store.org("other"), txn) is None
+
+
+# L4 (2): a key names one piece of work; reusing it for different work is refused, not ignored.
+@pytest.mark.parametrize("change", ["actor", "trace_id", "parent", "no_trace_id"])
+def test_begin_refuses_a_key_reused_for_different_work(
+    store: Store, org: str, svc: str, change: str
+) -> None:
+    parent = store.begin(TxnKind.ANALYSIS, org=org, actor=svc, key="parent")
+    args: dict[str, str | None] = {"actor": svc, "trace_id": TRACE, "parent": parent}
+    txn = store.begin(TxnKind.PUBLISH, org=org, key="pub-1", **args)  # type: ignore[arg-type]
+    assert store.begin(TxnKind.PUBLISH, org=org, key="pub-1", **args) == txn  # type: ignore[arg-type]
+    match change:
+        case "actor":
+            args["actor"] = store.user(org, "sentinel-cti", kind=PrincipalKind.SERVICE)
+        case "trace_id":
+            args["trace_id"] = "0af7651916cd43dd8448eb211c80319c"
+        case "parent":
+            args["parent"] = store.begin(TxnKind.ANALYSIS, org=org, actor=svc, key="other")
+        case "no_trace_id":
+            args["trace_id"] = None
+    with pytest.raises(ObservabilityError, match="different work") as error:
+        store.begin(TxnKind.PUBLISH, org=org, key="pub-1", **args)  # type: ignore[arg-type]
+    assert TRACE not in str(error.value)
+
+
+# L4 (3): `transaction()` on a closed key refuses before the body runs...
+@pytest.mark.parametrize("close", ["commit", "abort"])
+def test_transaction_refuses_a_closed_key_before_running_the_body(
+    store: Store, org: str, svc: str, close: str
+) -> None:
+    txn = store.begin(TxnKind.PUBLISH, org=org, actor=svc, key="pub-1")
+    if close == "commit":
+        store.commit(txn)
+    else:
+        store.abort(txn, "broker.down")
+    ran = False
+    with (
+        pytest.raises(ObservabilityError, match="already closed"),
+        store.transaction(TxnKind.PUBLISH, org=org, actor=svc, key="pub-1"),
+    ):
+        ran = True
+    assert not ran
+
+
+# ...and when the body fails, its own exception comes out, not the store's.
+def test_the_body_exception_is_not_masked_when_the_abort_fails(
+    store: Store, org: str, svc: str
+) -> None:
+    class PublishFailedError(RuntimeError):
+        pass
+
+    with (
+        pytest.raises(PublishFailedError) as error,
+        store.transaction(TxnKind.PUBLISH, org=org, actor=svc, key="pub-1") as txn,
+    ):
+        store.commit(txn)  # the body closes it itself, then fails
+        raise PublishFailedError
+    assert any("could not be marked aborted" in note for note in error.value.__notes__)
+    assert store.txn_status(org, txn) is TxnStatus.COMMITTED
+
+
+# L4 (1): times and versions are exact integers in range: no bool, no float.
+@pytest.mark.parametrize("at", [True, False, 5.0, -1, 2**53])
+def test_event_time_is_an_integer_in_range(store: Store, org: str, svc: str, at: object) -> None:
+    with pytest.raises(ObservabilityError, match="at must be"):
+        store.record("service.started", org=org, actor=svc, at=at)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("version", [True, 2.0, 0, 2**53, 2**63])
+def test_state_version_is_an_integer_in_range(
+    store: Store, org: str, svc: str, version: object
+) -> None:
+    with pytest.raises(ObservabilityError, match="version must be"):
+        store.transition(
+            "incident.opened",
+            org=org,
+            actor=svc,
+            subject=INCIDENT,
+            state="open",
+            version=version,  # type: ignore[arg-type]
+        )
+    assert store.events(org) == []  # the event and the state are one atomic write
+
+
+def test_the_highest_version_is_accepted(store: Store, org: str, svc: str) -> None:
+    _, moved = store.transition(
+        "incident.final", org=org, actor=svc, subject=INCIDENT, state="final", version=MAX_INT
+    )
+    assert moved
+
+
+def test_a_clock_that_returns_a_non_integer_is_refused() -> None:
+    with (
+        Store.open(":memory:", now_ms=lambda: 1.5) as store,  # type: ignore[arg-type,return-value]
+        pytest.raises(ObservabilityError, match="clock must be"),
+    ):
+        store.org("corp")
+
+
+def test_the_schema_caps_versions_and_times(store: Store, org: str, svc: str) -> None:
+    store.transition(
+        "incident.opened", org=org, actor=svc, subject=INCIDENT, state="open", version=1
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        _raw(store).execute("UPDATE state SET version = ?", (2**53,))
+    with pytest.raises(sqlite3.IntegrityError):
+        _raw(store).execute(
+            "INSERT INTO event (event_uuid, org_uuid, actor_uuid, type, at) "
+            "VALUES ('1a1a1a1a-1a1a-4a1a-8a1a-1a1a1a1a1a1a', ?, ?, 'service.started', ?)",
+            (org, svc, 2**53),
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        _raw(store).execute(
+            "INSERT INTO principal VALUES ('19191919-1919-4919-8919-191919191919', 'org', NULL, "
+            "'late', ?)",
+            (2**53,),
+        )
+
+
+# L4 (4): the detail is read once, so what is checked is what is stored.
+def test_detail_is_read_once(store: Store, org: str, svc: str) -> None:
+    class Shifty(Mapping[str, str]):
+        """Answers a safe value first, then content."""
+
+        def __init__(self) -> None:
+            self.reads = 0
+
+        def __getitem__(self, key: str) -> str:
+            self.reads += 1
+            return "sentineld" if self.reads == 1 else "/etc/passwd"
+
+        def __iter__(self) -> Iterator[str]:
+            return iter(["user"])
+
+        def __len__(self) -> int:
+            return 1
+
+    store.record("service.seen", org=org, actor=svc, detail=Shifty())
+    (row,) = store.events(org)
+    assert row.detail == {"user": "sentineld"}
 
 
 # --- events and state ------------------------------------------------------------------------

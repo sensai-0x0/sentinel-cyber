@@ -38,7 +38,8 @@ cannot get round them.
 - **Nothing is deleted.** No principal, transaction, event or state row can be deleted: with
   foreign keys off, a delete would orphan what refers to it, and a delete followed by an insert
   would undo the rules above. Retention, when it is built, needs a schema version that allows it.
-- **UTC.** Times are epoch milliseconds, like OCSF `time`.
+- **UTC.** Times are epoch milliseconds, like OCSF `time`, from 0 to 2^53 - 1. Versions run
+  from 1 to 2^53 - 1.
 - **No event content.** Exactly these forms, in the `Store` and in the schema (errors never echo a
   value):
 
@@ -69,7 +70,7 @@ hot path batches (plan 0007); this store records what each batch did.
 
 ## Use
 ```python
-from sentinel_obs import Store, Subject, SubjectType, TxnKind, PrincipalKind
+from sentinel_obs import PrincipalKind, Store, Subject, SubjectType, TxnKind, TxnStatus
 
 with Store.open("observability/data/sentinel.sqlite3") as store:
     org = store.org("corp")
@@ -79,8 +80,18 @@ with Store.open("observability/data/sentinel.sqlite3") as store:
     incident = Subject(SubjectType.INCIDENT, "incident--...")
     store.transition("incident.published", org=org, actor=svc, subject=incident,
                      state="published", version=2)
+    assert store.txn_status(org, txn) is TxnStatus.COMMITTED  # read inside an org
 ```
 `observability/data/` is not tracked.
+
+- `begin` with the same org, kind and key is a no-op retry only with the same actor, trace id and
+  parent; anything else raises (the key is already used by different work).
+- `transaction()` raises before running its body if that key's transaction is already closed. If
+  the body raises, that exception propagates, even when the abort cannot be recorded (a note is
+  added).
+- `at`, versions and the clock's value must be exact `int`s (not `bool`, not `float`). Times are
+  0 to `MAX_INT` (2^53 - 1); versions are 1 to `MAX_INT`. A state at `MAX_INT` can never move
+  again, so a subject's owner counts its versions up from 1.
 
 ## Opening a file
 `Store.open` refuses, rather than repairs, anything it cannot trust (POSIX only):

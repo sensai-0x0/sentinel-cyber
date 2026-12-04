@@ -22,7 +22,8 @@
 --
 -- Every TEXT CHECK refuses NUL (instr(x, char(0)) = 0): SQLite's length() and GLOB stop at the
 -- first NUL, so without it anything could hide after one. All times are UTC epoch milliseconds,
--- like OCSF `time`.
+-- like OCSF `time`. Times and state versions are at most 9007199254740991 (2^53 - 1): exact in
+-- JSON and JavaScript, far below SQLite's limit. A state at that version can never move again.
 --
 -- Nothing here holds event content. `detail` carries IDs, counts and codes only; the writer
 -- refuses anything else (AGENTS.md invariant 7, security.md).
@@ -43,7 +44,7 @@ CREATE TABLE principal (
     -- An identity (an org, user or service name), not content: a short token, no spaces.
     name           TEXT    NOT NULL CHECK (length(name) BETWEEN 1 AND 128
                        AND instr(name, char(0)) = 0 AND NOT name GLOB '*[^A-Za-z0-9_.:/@-]*'),
-    created_at     INTEGER NOT NULL CHECK (created_at >= 0),
+    created_at     INTEGER NOT NULL CHECK (created_at BETWEEN 0 AND 9007199254740991),
     CHECK ((kind = 'org') = (org_uuid IS NULL)),
     UNIQUE (kind, org_uuid, name)
 ) STRICT;
@@ -76,8 +77,9 @@ CREATE TABLE txn (
     reason_code     TEXT    CHECK (reason_code IS NULL OR (length(reason_code) BETWEEN 1 AND 64
                         AND instr(reason_code, char(0)) = 0
                         AND NOT reason_code GLOB '*[^a-z0-9_.-]*')),
-    started_at      INTEGER NOT NULL CHECK (started_at >= 0),
-    ended_at        INTEGER CHECK (ended_at IS NULL OR ended_at >= started_at),
+    started_at      INTEGER NOT NULL CHECK (started_at BETWEEN 0 AND 9007199254740991),
+    ended_at        INTEGER CHECK (ended_at IS NULL
+                        OR ended_at BETWEEN started_at AND 9007199254740991),
     CHECK ((status = 'open') = (ended_at IS NULL)),
     CHECK ((status = 'aborted') = (reason_code IS NOT NULL)),
     CHECK (parent_txn_uuid IS NULL OR parent_txn_uuid <> txn_uuid)
@@ -118,7 +120,7 @@ CREATE TABLE event (
                          AND NOT substr(subject_id, 1, length(subject_id) - 38) GLOB '*[^a-z0-9-]*'
                          AND substr(subject_id, -38) GLOB
                          '--[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]')))),
-    at           INTEGER NOT NULL CHECK (at >= 0),
+    at           INTEGER NOT NULL CHECK (at BETWEEN 0 AND 9007199254740991),
     -- IDs, counts and codes only (a flat JSON object; members checked by `event_insert`).
     detail       TEXT    NOT NULL DEFAULT '{}'
                      CHECK (instr(detail, char(0)) = 0 AND json_valid(detail)
@@ -152,11 +154,11 @@ CREATE TABLE state (
     state           TEXT    NOT NULL CHECK (length(state) BETWEEN 1 AND 32
                         AND instr(state, char(0)) = 0 AND NOT state GLOB '*[^a-z0-9_]*'),
     -- Monotonic: every update must raise it (trigger `state_update`).
-    version         INTEGER NOT NULL CHECK (version >= 1),
+    version         INTEGER NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
     -- The event that moved it here: a key, so every state is explained by a recorded event.
     last_event_uuid TEXT    NOT NULL REFERENCES event (event_uuid) ON DELETE RESTRICT
                         CHECK (instr(last_event_uuid, char(0)) = 0),
-    updated_at      INTEGER NOT NULL CHECK (updated_at >= 0),
+    updated_at      INTEGER NOT NULL CHECK (updated_at BETWEEN 0 AND 9007199254740991),
     PRIMARY KEY (org_uuid, subject_type, subject_id)
 ) STRICT, WITHOUT ROWID;
 
