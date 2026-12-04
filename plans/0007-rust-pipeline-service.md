@@ -445,8 +445,16 @@ is added.
   - `_ci` means Unicode simple case folding.
   - Every `contains_ci` literal for one field across all rules compiles into one Aho-Corasick
     automaton per field.
-- **Fields** are OCSF attribute paths, and `unmapped.<dotted source path>` is allowed. At load each
-  path resolves through a per-class accessor table to a typed accessor (`fn(&OcsfEvent) -> Field<'_>`).
+- **Fields** are OCSF attribute paths, or `unmapped.<key>`. At load each path resolves through a
+  per-class accessor table to a typed accessor (`fn(&OcsfEvent) -> Field<'_>`).
+  - **`unmapped` paths (contract-guardian L3, 2026-12-04).** `unmapped` is a flat object.
+    - Its keys are source paths with each segment escaped as in plan 0006 decision 9: `~` → `~0`,
+      then `.` → `~1`, with segments joined by `.`. So `winlog.event_data.TargetLogonId` is one key,
+      and a top-level source key `a.b` is `a~1b`.
+    - A rule path is `unmapped.` followed by exactly one such key. It is looked up once, as a flat
+      key, and never walked.
+    - The gate (`check_rules.py`) and the loader reject a path that cannot be one escaped key: an
+      empty segment, or a `~` not followed by `0` or `1`.
   - An unknown (class, path), or an operator that does not fit the field's type, is a **load error**.
     A rule can never be silently always-false (plan 0004 item 3).
   - The accessor table is the one exhaustive `match` on `OcsfEvent`. When plan 0006 adds classes,
@@ -463,24 +471,57 @@ is added.
   }
   ```
   - It matches field values against the **intel feed**: STIX 2.1 `indicator` objects with simple
-    equality patterns, loaded from `intel.paths` (NDJSON). Values are compared after
-    `normalise_key`.
+    equality patterns, loaded from `intel.paths` (NDJSON).
   - **`observable_types`** (required) lists the STIX cyber-observable types whose patterns the rule
     compares (`ipv4-addr`, `domain-name`, ...). It replaces P0's `indicator_types`. That name
     collides with STIX 2.1 `indicator.indicator_types` (`malicious-activity`, `benign`, ...), so it is
     not used anywhere in the rule format; `deny_unknown_fields` refuses it.
+  - **STIX type → entity type, pinned (contract-guardian L5).** The table lives in
+    `sentinel-fingerprint`, and a unit test pins it. Any other STIX type is a load error until it is
+    added here.
+
+    | STIX cyber-observable type | `EntityType` | Value comparison |
+    |---|---|---|
+    | `ipv4-addr`, `ipv6-addr` | `ip` | after `normalise_key(ip, ·)` |
+    | `domain-name` | `domain` | after `normalise_key(domain, ·)` |
+    | `url` | `url` | after `normalise_key(url, ·)` |
+
+    A future `cloud_resource` row compares values lower-cased on both sides, not through
+    `normalise_key`. `normalise_key` only trims a `cloud_resource` key, while the Azure mapping
+    lower-cases it (ADR 0012 §2).
+    - The loader checks that every rule `field` belongs to the entity type of one of its
+      `observable_types`.
   - **Optional rule filters:**
     - `min_confidence` (0..=100): the indicator's `confidence` must be at least this. An indicator
       without `confidence` does not pass a `min_confidence` filter.
     - `kill_chain_phases`: the indicator must share at least one `{kill_chain_name, phase_name}`.
+      - **Stated limitation (detection-auditor F-d).** An indicator with no `kill_chain_phases` matches
+        no phase-filtered rule.
+      - The matcher counts every indicator that a field value matched but the rule's filters
+        excluded, in `sentinel_indicator_unmatched_by_filters_total{rule, filter}`.
+      - A feed whose C2 indicators lack phases shows up there, not as silence.
     - The values are `detection-engineer`'s. The 50 above is only an example.
   - **Always enforced by the matcher**, whatever the rule says (plan 0003 §2, intel class):
     - validity in **event time**: `valid_from` ≤ event time < `valid_until`, with no upper bound when
       `valid_until` is absent. Event time, not wall time, keeps replays deterministic and stops stale
       IOCs from matching new events.
-    - the indicator's `origin:` label equals the event's origin (invariant 9);
-    - an indicator with `revoked: true`, or whose `indicator_types` include `benign`, is never
-      loaded for matching. It is counted in a metric.
+    - **Origin (invariant 9; detection-auditor F-d, decided 2026-12-04).**
+      - The indicator's `origin:` label equals the event's origin.
+      - An indicator with no `origin:` label never matches. It is counted at load in
+        `sentinel_indicator_origin_missing_total`.
+      - `stix.Indicator` already requires exactly one origin label, so this guards against bad feed
+        files, not valid ones.
+      - Stamping origin on import is owned by the intel feedback job: opencti-integrator, plan 0005
+        P5 (`threat-intel/config/feedback.yaml`; planned, not built). It writes the snapshot
+        `intel.paths` reads (open question 10).
+    - **Revoked and benign.** An indicator with `revoked: true`, or whose `indicator_types` include
+      `benign`, is never loaded for matching. It is counted in
+      `sentinel_indicator_excluded_total{reason}`.
+      - `stix.Indicator` has no `revoked` today (contract-guardian M2). A `/contract-change` adds it
+        before P2 merges; see the **P2-pre** row.
+      - Until then, and after it for robustness, only an absent `revoked` or JSON `false` counts as
+        not revoked. Any other value (`true`, a string, a number, `null`) excludes the indicator,
+        with `reason="revoked"`.
   - **One finding per (rule, event).** It cites every matching indicator, sorted by ID. Its
     `confidence_score` is the minimum of the rule's `confidence` and the highest matching indicator
     `confidence`, or the rule's `confidence` when no matching indicator has one.
@@ -523,7 +564,11 @@ is added.
   - `order` is `strict` or `any`.
   - Steps reference behavioural rules by ID, and those may be `step_only`. The loader rejects any
     cycle or unknown `ref`.
-  - One event fills at most one step of one match.
+  - **Within one match, an event fills at most one step** (detection-auditor F-i).
+    - The same event may still fill a step of another match. For example, a second PsExec in the
+      same logon session reuses the step-0 logon and starts or completes its own match, with its own
+      finding ID.
+    - So a repeated chain is never left out.
   - **D1, per-step ATT&CK binding (auditor H6).**
     - **Problem.** All of a sequence finding's techniques used to get the first step's time, so the
       §4.7 tie-break ordered the reference chain T1021.002 > T1078.002 > T1569.002. `in_order` in
@@ -537,9 +582,10 @@ is added.
     - **On the wire.** The sequence finding carries the binding in OCSF fields that already exist
       (OCSF 1.10.0 `related_event.attacks`; `ocsf.RelatedEvent` in `schemas/udm/v2/udm.schema.json`,
       `RelatedEvent` in both mirrors). `finding_info.related_events[i]` is step *i*'s event, in step
-      order, and its `attacks` are the entries with `step: i`. `finding_info.attacks` is their
-      union, deduplicated. This is not a contract change.
-    - Atomic and behavioural findings leave `related_events[].attacks` absent, as today.
+      order, and its `attacks` are the entries with `step: i`. `finding_info.attacks` is exactly
+      their union, deduplicated. This is not a contract change.
+    - Atomic and behavioural findings leave `related_events[].attacks` absent, as today. Both rules
+      are pinned by the §8.1 P4-k builder test (contract-guardian L2).
     - Chain times and order follow in §4.7.
   - **D2, the key model.**
     - **Problem.** One observable name (`device.hostname`) was the whole key, so three unrelated
@@ -558,21 +604,41 @@ is added.
       - A name bound by only one step is a load error, because it would constrain nothing.
       - A step whose join field is absent or empty cannot fill the step: fail closed for the
         sequence. Each behavioural step still makes its own finding unless it is `step_only`.
+      - This is **counted, never silent** (detection-auditor F-c). Each such step hit increments
+        `sentinel_sequence_join_field_absent_total{rule, step}`. Both labels are bounded: rule IDs
+        come from the loaded set, and steps are indices.
+      - On the normaliser side, plan 0006's vector test checks that every windows-security 4624,
+        4634 and 5140 vector with a logon ID emits the session field. So the counter measures sources
+        that omit the field, not a mapping bug.
       - Names match `^[a-z][a-z0-9_]*$`.
     - **Multi-key is one partition plus joins**, never a composite partition key. Host plus user is
       `by: host` with a `user` join on the SID (`user.uid` / `actor.user.uid`) where steps carry it.
       A composite key would drop steps that have no user: a 7045 service install records only the
       service account.
     - **The reference sequence** joins steps 0 and 1 on the logon session: 4624 `TargetLogonId`
-      equals 5140 `SubjectLogonId`. Today both sit in `unmapped`. The windows-security normaliser
-      maps them to OCSF `session.uid` (Authentication) and `actor.session.uid` (SMB Activity) before
-      P3. Both typed mirrors already have these fields (`crates/sentinel-core/src/udm/events.rs:135`,
-      `ocsf.rs:200`). Step 2 is joined by host and window only; open question 19 covers a per-step
-      gap.
-    - **Load checks.** `by` is an `EntityType`. Each `key` is an observable name that the step's class
-      emits with that entity type: the accessor table gains a per-class list of observable names and
-      types, and a test checks it against every normaliser vector. Each `join` path resolves in its
-      step's class to a scalar of the same type across steps.
+      equals 5140 `SubjectLogonId`.
+      - Today both sit in `unmapped`.
+      - Moving them into OCSF fields is a **mapping change under plan 0006** (contract-guardian M1
+        and L4), not a plan 0007 normaliser edit. The plan 0006 change, "The session fields":
+        - 4624 and 4634 `TargetLogonId` → `session.uid`;
+        - 5140 `SubjectLogonId` → `actor.session.uid`;
+        - it lands in step C3 (or follow-up C3a if C3 has merged);
+        - C5 re-derives, and C7 implements and regenerates the reference scenario.
+      - **P3 depends on C7** (§10).
+      - Both typed mirrors already have these fields (`crates/sentinel-core/src/udm/events.rs:135`,
+        `ocsf.rs:200`).
+      - Step 2 is joined by host and window only; open question 19 covers a per-step gap.
+    - **Load checks (contract-guardian M3).**
+      - `by` is an `EntityType`.
+      - Each `key` must be an observable name whose entity type is `by`. The loader resolves it with
+        `sentinel-core`'s `entity_type_of_observable` over `OBSERVABLE_TYPES` (ADR 0012 §4 and §5,
+        built in plan 0006 C2). At runtime, the step's entity is resolved the same way.
+        `sentinel-fingerprint` keeps no entity-type table of its own; it is listed among ADR 0012
+        §5's readers.
+      - The accessor table records only which observable names each class emits, and their
+        `type_id`. A test checks that list against every normaliser vector. The entity type is
+        always derived from (name, `type_id`), never stored.
+      - Each `join` path resolves in its step's class to a scalar of the same type across steps.
   - **Lead decision (2026-12-04): P0 ships this sequence at `severity_floor: high`, not `critical`.**
     - The steps (NTLM network logon, admin-share access, any service install) are also what software
       deployment does.
@@ -599,6 +665,19 @@ is added.
     - The exclusion list is closed, so a new field counts as logic by default.
     - A change to an excluded field needs detection-auditor review (it reaches OpenCTI) but no
       version bump. A republished incident then upserts with the new text.
+  - **Hash scheme line, and the one-time bump to v3** (detection-auditor F-g, decided 2026-12-04).
+    - P0 merged the library at version 2, with a lock that hashes the whole document and is checked
+      against a git baseline.
+    - D4 changes what is hashed, so every hash changes. There is **no fold**: P0b bumps every rule
+      once, from 2 to 3. P0b also changes logic (D1, D2, D3), so most rules need it anyway.
+    - The lock gains a header line `hash-scheme 2` before the rule lines. An absent line means scheme
+      1, the P0 whole-document hash.
+    - From then on, a scheme change is a migration, not a logic change:
+      1. the gate checks every rule against the lock under the lock's own scheme;
+      2. any rule that fails needs its bump as usual;
+      3. `--write-lock` rewrites the hashes under the new scheme and the new header, with no version
+         bumps.
+    - The gate keeps each past scheme's projection function for that purpose.
   - **Canonical JSON** (Python `scripts/fingerprints/check_rules.py` and Rust `sentinel-fingerprint`
     must produce identical bytes):
     - UTF-8 with no BOM (a BOM is an error), no insignificant whitespace, separators `,` and `:`, and
@@ -656,13 +735,52 @@ is added.
   | Level | Raised in the PR that merges | Requires, on top of the level before |
   |---|---|---|
   | `p0` (today) | P0 | `true_positive` ≥ 1 for every rule |
-  | `p3` | P3, the first phase that can emit a finding with a Critical floor | `true_negative` ≥ 1 for every rule (no `gap` for it); `evasion` ≥ 1 for every sequence rule, each of its step rules and every rule with floor ≥ `high`; `look_alike` ≥ 3 for every rule with floor `critical` |
-  | `p5` | P5, the first scored end-to-end run | `evasion` ≥ 1 and `edge_case` ≥ 1 for every rule; `look_alike` ≥ 3 for every sequence rule and every rule with floor ≥ `high`, because one §4.6 raise makes High Critical. The PsExec sequence's look-alikes include deployment over admin shares to a tier0 host. |
-  | `publish` | the PR that first lets `sentineld` output reach the OpenCTI connector (P8 `run` with P6b) | no `gap` key anywhere; every `evasion` with `expect: miss` has `covered_by`, or a `reason` approved by detection-auditor |
+  | `p3` | P3, the first phase that can emit a finding with a Critical floor | `true_negative` ≥ 1 for every rule (no `gap` for it); `evasion` ≥ 1 for every sequence rule, each of its step rules and every rule with floor ≥ `high`; `look_alike` ≥ 3 for every **Critical-reachable** rule (below) whose floor is `critical` |
+  | `p5` | P5, the first scored end-to-end run | `evasion` ≥ 1 and `edge_case` ≥ 1 for every rule; `look_alike` ≥ 1 for every rule that is not `step_only` (detection-auditor F-e); `look_alike` ≥ 3 for every Critical-reachable rule. The PsExec sequence's look-alikes include deployment over admin shares to a tier0 host. |
+  | `publish` | the PR that first lets `sentineld` output reach the OpenCTI connector (P8 `run` with P6b) | no `gap` key anywhere; every `evasion` with `expect: miss` has `covered_by`, or a `reason` approved by detection-auditor. **Blocked until the harness has an inventory input** (open question 11; F-f below). |
 
-  A `true_negative` is structural (the rule's own kind). A `look_alike` is semantic (benign but
-  similar). Both must not match. evals.md asks for "≥ 3 benign look-alikes for a Critical
-  fingerprint". Since a High floor plus one raise is Critical, `p5` applies it to every High floor.
+  - **Critical-reachable** (detection-auditor F-e). A rule is Critical-reachable when its floor plus
+    the **maximum total raise** of §4.6 reaches Critical. That maximum is the sum of every raise
+    step, capped at Critical, and the §4.6 raise sizes define it.
+    - `check_rules.py` reads the sizes from one constant, `MAX_TOTAL_RAISE`, which mirrors §4.6. A P4
+      test in `sentinel-core::score` asserts that the Rust value equals it.
+    - Until P4 fixes the sizes, every rule with floor ≥ `medium` counts as Critical-reachable. That
+      is the conservative reading.
+    - evals.md asks for "≥ 3 benign look-alikes for a Critical fingerprint". A rule whose findings
+      can end Critical through raises is one in practice.
+  - **Which events count as look-alikes** (P0 audit L-e). For the ≥ 3 count, only events listed in
+    the scenario's ground-truth `benign_refs` count. The gate rejects a `true_positive` event that
+    is in `benign_refs`. The gate reads `benign_refs` itself; that is harness-side, and the runtime
+    never reads them.
+  - **The tier0 look-alike cannot fire in the P5 harness** (detection-auditor F-f). §8.2 feeds the
+    pipeline records and intel only, so no entity is tier0 and the tier0 raise never runs.
+    - A look-alike on a tier0 host therefore proves nothing at P5 about the tier0 raise.
+    - `publish` stays blocked until the harness gains an inventory input (open question 11) and
+      the tier0 look-alikes pass with it.
+  - A `true_negative` is structural (the rule's own kind). A `look_alike` is semantic (benign but
+    similar). Both must not match.
+  - **P3's coverage scenarios start now** (detection-auditor F-j). Owner: detection-engineer, with
+    `/new-scenario`. This work is a dependency of P3 (the `p3` level) and does not wait for P2.
+    - Three look-alikes for `fp-lateral-admin-share-psexec`, all benign:
+      - software deployment over ADMIN$ with a service install;
+      - a backup agent push;
+      - an admin's PsExec to a tier0 host.
+
+      They also count toward `p5`, and toward `publish` once the inventory exists.
+    - True negatives for the four rules with a `gap` today:
+      - `fp-c2-indicator-ip`: an outbound connection to a non-indicator address, and an inbound
+        connection;
+      - `fp-cred-lsass-memory-access`: a query-only open of lsass.exe, and a full-access open of
+        another process;
+      - `fp-exec-windows-service-install`: a service start or stop that is not a create;
+      - `fp-lat-admin-share-access`: IPC$, SYSVOL and a named file share.
+    - Evasions for the sequence, its three step rules and every rule with floor ≥ `high`. These
+      include:
+      - the session split (`f`);
+      - the slow chain outside the window;
+      - the Kerberos variant (open question 20);
+      - LSASS targeted by process ID;
+      - a renamed PowerShell host.
 - **Known-threat catalogue (D7, auditor M11; decided 2026-12-04): retired in favour of the library.**
   - **The drift.**
     - `schemas/threats/known-threats.v1.json` and its mirrors
@@ -686,6 +804,17 @@ is added.
          `fp-lat-ntlm-network-logon`;
        - in the same PR, add a **disjointness gate** in `scripts/fingerprints/check_rules.py`
          (detection-engineer): no ID is in both the catalogue and the library.
+       - **No catalogue version bump** (contract-guardian L1). `known-threats.v1.schema.json` does
+         not change: seven entries still satisfy its `minItems`, and its version const stays 1.
+         The catalogue's `$comment` gains a changelog line with:
+         - the date and the five IDs removed, each replaced by the library rule of the same ID;
+         - the reader evidence: the readers are `known.rs`, `sentinel_udm.threats`,
+           `check_ocsf_profile.py` and their tests, all changed in the same commit. No consumer
+           outside the repository reads the catalogue.
+       - **Overlap with plan 0006 step C.** Plan 0006 flips `rust_normaliser` on catalogue entries
+         when a source becomes supported ("The known-threat catalogue" in its step C section).
+         For the five entries leaving in P2, those flips are moot. Whichever lands second drops or
+         skips them, on the same branch before merge.
        - Before a stub goes, its unit-test vectors (for example `service_images` in `known.rs`) run
          through the JSON rule as fixture events with the same outcomes. The P2 proving test is
          `crates/sentinel-fingerprint/tests/stub_parity.rs`.
@@ -747,7 +876,21 @@ is added.
       first.
     - Why: on a domain controller, a burst of unrelated sessions' NTLM logons must not push the
       attacker's step-0 match out before step 1 arrives (AML.T0046 chaff).
-    - The defaults are first guesses; tune them with the P3 bench.
+    - **The guarantee is bounded** (detection-auditor F-b).
+      - A chain completes as long as, on its partition key and within the window, the other join
+        tuples for a step stay at or below `max_join_tuples`.
+      - Past that, oldest-first eviction can drop the attacker's tuple. Each eviction is counted in
+        `sentinel_state_evictions_total{structure="sequence_join_tuples"}`.
+      - Every incident that later has a member on that partition key, within the window, gets the
+        triage reason "sequence state evicted under pressure".
+      - Unbounded chaff can defeat completion. It cannot make the loss silent.
+    - **Sizing the default.** 64 is a placeholder. P3 sets it from the bench
+      `crates/sentinel-fingerprint/benches/sequence_dc_rate.rs`, which drives a domain-controller
+      rate of NTLM network logons (distinct sessions per 15 min).
+      - The rate comes from a source the lead names, because no repo data gives it; see open
+        question 21.
+      - The default is at least the measured rate's 99th percentile per 15-minute window, with
+        headroom. The bench's memory figure must stay within the §4.4 memory bounds.
   - When a match is inserted, out of order included, the engine searches for the earliest complete
     match within the window whose join variables agree, using lexicographic earliest by (time, uid).
     - A match emits a sequence finding over all its step events, with a deterministic ID.
@@ -765,7 +908,7 @@ is added.
 | Structure | Default cap | Eviction |
 |---|---|---|
 | sequence keys per rule | 1M | oldest last-seen |
-| join tuples per key per step | 64 | oldest |
+| join tuples per key per step | 64 (placeholder; P3 sets it from `sequence_dc_rate`) | oldest; counted, reason added |
 | step matches per join tuple per step | 8 | oldest |
 | step matches per rule, all keys | `sequence.max_entries` 4M | oldest; counted, reason added |
 | reorder buffer | 100k signals | early release |
@@ -828,16 +971,31 @@ is added.
     - a tier0 entity with base ≥ Medium;
     - kill-chain progression across ≥ 3 distinct tactics in ATT&CK order;
     - intel corroboration with base ≥ Medium;
-  - **No finding raises itself** (2026-12-04, with the lead decision in §4.4):
+  - **No finding's own evidence raises it; asset criticality may** (2026-12-04, with the lead
+    decision in §4.4; wording per detection-auditor F-h):
     - "A completed sequence" is no longer a raise. The sequence's own floor already counts it, and
       as a raise it would turn a High sequence into Critical with no other evidence. That would undo
       the lead decision.
     - Intel corroboration needs an indicator hit **and** a member finding with floor ≥ Medium from a
       non-atomic rule. Otherwise one atomic IP match would raise itself to Critical.
-  - **Progression is over occurrences, not chain order.** The predicate holds when there are member
-    (event time, tactic) pairs t1 ≤ t2 ≤ t3 with three distinct tactics in increasing ATT&CK order.
+    - Progression needs three findings (next bullet).
+    - The tier0 raise is the exception, by design. It is context about the asset, not more of the
+      finding's own evidence, so one High finding on a tier0 host may be raised by it (ADR 0008:
+      asset criticality).
+  - **Progression is over occurrences, from three distinct findings on three distinct events**
+    (detection-auditor F-a).
+    - The predicate holds when there are member (event time, tactic) pairs t1 ≤ t2 ≤ t3 such that:
+      - the three tactics are distinct and in increasing ATT&CK order;
+      - the pairs come from **three distinct findings**;
+      - the pairs lie on **three distinct events**.
     - The pairs come from each finding's bound events (D1).
-    - Computed this way, adding evidence only adds pairs, so the predicate is monotone.
+    - Why distinct findings and events:
+      - `fp-pers-suspicious-service-install` maps one 7045 event to TA0002, TA0003 and TA0004, which
+        would otherwise raise itself.
+      - A sequence whose step bindings climb the matrix would raise itself the same way.
+    - The reference still holds: the PowerShell finding on E1 (TA0002), the LSASS dump finding on E3
+      (TA0006), and the admin-share or sequence finding on E6 (TA0008).
+    - Computed this way, adding evidence only adds candidate triples, so the predicate is monotone.
     - Computed on the chain's `first_seen`, an earlier finding for a technique would move its
       `first_seen` and could make the predicate false.
   - **The reference incident (lead decision).** Its base is High: the LSASS rules, the C2 indicator
@@ -1128,6 +1286,10 @@ recorded as `unknown`.
 | `sentinel_commit_seconds` | histogram | none |
 | `sentinel_source_lag_seconds` | gauge | `source` (now − last committed cursor or event time) |
 | `sentinel_redelivered_total` | counter | none |
+| `sentinel_sequence_join_field_absent_total` | counter | `rule` (loaded IDs), `step` (index) (§4.4 D2, F-c) |
+| `sentinel_indicator_origin_missing_total` | counter | none (§4.4 D3, F-d) |
+| `sentinel_indicator_excluded_total` | counter | `reason` (`revoked`, `benign`, `pattern`) (§4.4 D3) |
+| `sentinel_indicator_unmatched_by_filters_total` | counter | `rule` (loaded IDs), `filter` (`min_confidence`, `kill_chain_phases`) (§4.4 D3, F-d) |
 
 ### 7. Performance budgets and how they are proved
 The budgets come from ADR 0008 and `performance.md`. They change there, not here.
@@ -1176,9 +1338,20 @@ end-to-end test and tracked (plan 0003 §3a). They are not gated until the runti
     It uses the reference indicators as intel and never reads `scenario.json`.
   - `tests/stub_parity.rs` (D7): each deleted stub's unit-test vectors give the same outcome through
     the JSON rule of the same ID.
-- Atomic matcher (D3): an expired, not-yet-valid, revoked, `benign`, below-`min_confidence`,
-  wrong-phase or other-origin indicator never matches. The reference C2 indicator matches E2 with
-  `osint[].uid` set. `confidence_score` follows the D3 rule.
+- Atomic matcher (D3):
+  - an expired, not-yet-valid, revoked, `benign`, below-`min_confidence`, wrong-phase or
+    other-origin indicator never matches;
+  - an indicator with no `origin:` label never matches, and increments
+    `sentinel_indicator_origin_missing_total` (F-d);
+  - `revoked` values `"true"`, `1` and `null` all exclude, with `reason="revoked"`; absent and
+    `false` do not (M2);
+  - an indicator with no phases, against a phase-filtered rule, increments
+    `sentinel_indicator_unmatched_by_filters_total` (F-d);
+  - the STIX-type table is pinned, and an unlisted type is a load error (L5);
+  - the reference C2 indicator matches E2 with `osint[].uid` set, and `confidence_score` follows
+    the D3 rule.
+- `unmapped` paths (L3): `unmapped.winlog.event_data.TargetLogonId` loads and reads the flat key.
+  `unmapped.a..b`, `unmapped.a~2b` and `unmapped.` are load errors in the loader and in the gate.
 - Behavioural: truth tables per operator. Property test: Unicode case folding agrees with a
   reference implementation.
 - Sequence (P3):
@@ -1189,12 +1362,19 @@ end-to-end test and tracked (plan 0003 §3a). They are not gated until the runti
   - `e`: caps hold at 10M keys, with eviction counted;
   - `f` (D2): three step events on one host from different logon sessions are not matched. The
     reference chain, with joined sessions, is matched;
-  - `g` (D2): a step event whose join field is absent cannot fill the step;
-  - `h` (D2): 1000 unrelated sessions' step-0 matches on the key within the window do not stop the
-    real chain from completing. Past `max_join_tuples`, eviction is counted and the reason is added;
-  - `i` (D1): the sequence finding's `related_events` are in step order, each with exactly the
-    `attacks` bound to its step, and `finding_info.attacks` is their union. One event never fills
-    two steps.
+  - `g` (D2, F-c): a step event whose join field is absent cannot fill the step, and
+    `sentinel_sequence_join_field_absent_total{rule, step}` goes up by exactly one per such hit;
+  - `h` (D2, F-b), the bounded guarantee:
+    - with up to `max_join_tuples − 1` unrelated sessions' step-0 matches on the key within the
+      window, the real chain completes;
+    - with more, if the real tuple is evicted, the eviction is counted, and every incident with a
+      member on that key within the window carries the reason "sequence state evicted under
+      pressure";
+    - in neither case is a member dropped;
+  - `i` (D1, F-i): the sequence finding's `related_events` are in step order, each with exactly the
+    `attacks` bound to its step, and `finding_info.attacks` is their union. Within one match, one
+    event never fills two steps. A second PsExec in the same session gives a second sequence
+    finding.
 - Correlator (P4):
   - `a`: incidents are invariant under arrival permutations within L;
   - `b`: `build` gives zero integrity violations for random member sets;
@@ -1207,9 +1387,20 @@ end-to-end test and tracked (plan 0003 §3a). They are not gated until the runti
     `ordered` list as a subsequence, with the §4.7 times. With all sequence step events at the same
     millisecond, the chain keeps step order. Golden: the built bundle's chain equals the regenerated
     example's chain;
-  - `j` (§4.6): the progression predicate is monotone when an earlier finding moves a technique's
-    `first_seen`. No raise is satisfied by the base finding alone: a lone High sequence stays High,
-    and a lone atomic hit stays at its floor.
+  - `j` (§4.6, F-a):
+    - the progression predicate is monotone when an earlier finding moves a technique's
+      `first_seen`;
+    - no finding's own evidence raises it:
+      - a lone High sequence stays High;
+      - a lone atomic hit stays at its floor;
+      - a lone `fp-pers-suspicious-service-install` finding (three tactics on one 7045) is not
+        raised by progression;
+      - a lone sequence whose step bindings climb three tactics is not raised by progression;
+    - the reference (E1, E3, E6 from three findings) is raised;
+    - on a tier0 host, a lone High finding is raised by the tier0 raise, which is allowed;
+  - `k` (D1, contract-guardian L2): in every built bundle, each finding's `finding_info.attacks`
+    equals the union of its `related_events[].attacks` when any are present. Every atomic and
+    behavioural finding has `related_events[].attacks` absent.
 - **Critical bypass (P4-h, the test that proves ADR 0009 §4).** One property test over random
   signal streams with at least one Critical, each run twice: once with `bypass` on and once off.
   1. **Early.** With bypass on, the first publish of an incident containing the Critical finding
@@ -1335,8 +1526,15 @@ Deliberately avoided:
 - an OpenTelemetry SDK, `axum`, `toml` and a database.
 
 ### 10. What waits for plan 0006
-- **Independent of 0006:** P1–P9 work against today's `Registry` through the `Normalise` adapter
-  (§4.1) and the six existing classes.
+- **Independent of 0006:** P1, P2 and P4–P9 work against today's `Registry` through the `Normalise`
+  adapter (§4.1) and the six existing classes.
+  - P2's key check uses `entity_type_of_observable`, which plan 0006 C2 has already built.
+  - (Corrected 2026-12-04, contract-guardian M1. This line used to say P1–P9.)
+- **P3 waits for a plan 0006 step.** The reference sequence's session join (§4.4 D2) needs the
+  windows-security mapping change in plan 0006, "The session fields": step C3 or follow-up C3a for
+  the mapping, C5 to re-derive, and C7 to implement and regenerate the reference scenario.
+  - P3 can be built and tested against synthetic events before then.
+  - It merges only after C7, because the P3-a/f/g tests run on the regenerated reference records.
 - **Waits for 0006:** P10.
   - New OCSF classes (4002, 4003, 6003, 6005, 6006) need accessor-table entries.
   - Observable types such as domain, URL and email need entity mappings.
@@ -1354,24 +1552,27 @@ Reviewers are listed under Review gates.
 |---|---|---|---|---|
 | **L** Lead follow-ups | lead | `.agents/rules/detection-engineering.md` (one line: rules are JSON under `fingerprints/rules/`); the same wording in `.claude/agents/detection-engineer.md`, `.claude/skills/new-fingerprint/SKILL.md` and `docs/agentic-dev-team.md`; `performance.md` path list; the `fingerprints` gate in `scripts/verify.sh`; `siem/config/opensearch.yaml` converted to JSON or retired | `scripts/verify.sh` green; no rule or skill still says fingerprints are YAML | none; before P0 merges |
 | **P0** Fingerprint library bootstrap | detection-engineer | `fingerprints/README.md` (format from §4.4; pins ATT&CK v20.1 and ATLAS 2026.11), `fingerprints/rule.schema.json`, `fingerprints/rules/**/*.json` for the reference scenario's four analytics plus the sequence's step rules, `fingerprints/coverage.json`, `fingerprints/fingerprints.lock` | Every rule validates against `rule.schema.json` in the `fingerprints` gate (from L); the P2 loader accepts every rule once P2 lands. Every technique checked with `/attack-lookup`. | L (gate) |
-| **P0b** Format decisions D1–D7 in the library (folds into P0 if P0 has not merged) | detection-engineer | `fingerprints/rule.schema.json`: `step` (D1); `by`, step `key` and `join` (D2); `observable_types`, `min_confidence` and `kill_chain_phases` (D3); `notes`; `step_only` required. `scripts/fingerprints/check_rules.py`: hash projection and canonical rules (D4), coverage slots and levels (D6), `testdata/canonical_vectors.json`. `fingerprints/README.md`. The rules: `fp-lateral-admin-share-psexec` (step bindings, `by: host`, session join, floor `high`), `fp-c2-indicator-ip` (D3 fields), every rule's notes moved out of `description` (D5), new `fp-pers-suspicious-service-install` (D7) with scenarios. `coverage.json` in the D6 form; `fingerprints.lock` rewritten (all rules stay version 1 while P0 is unmerged). `scripts/synthetic/reference_scenario.py` golden and its regenerated examples (§4.7). | `verify.sh data` green at level `p0`. Python canonical vectors pass. `synthetic repro` reproduces the new golden byte for byte. The golden chain has distinct times for the three sequence techniques, in expected order. No `description` contains "false positive", "evasion" or "evade". | P0 |
+| **P0b** Format decisions D1–D7 in the merged library (P0 merged at version 2) | detection-engineer | `fingerprints/rule.schema.json`: `step` (D1); `by`, step `key`, `join`, and the escaped `unmapped.<key>` path form (D2, L3); `observable_types`, `min_confidence` and `kill_chain_phases` (D3); `notes`; `step_only` required. `scripts/fingerprints/check_rules.py`: hash projection, canonical rules, `hash-scheme` header (D4, F-g); coverage slots, levels, Critical-reachable and `benign_refs` rules (D6); `testdata/canonical_vectors.json`. P0 audit Lows: **L-a** `--base` refuses a ref that resolves to `HEAD`; **L-b** on develop in CI the base is `HEAD^1`; **L-c** a version may only increase by 1; **L-d** integers outside i64 are rejected; **L-e** a `true_positive` in `benign_refs` is rejected, and the critical look-alike count uses only `benign_refs` events; **L-f** `--write-lock` with no library prints a message, not a traceback. `fingerprints/README.md`. The rules: `fp-lateral-admin-share-psexec` (step bindings, `by: host`, session join, floor `high`), `fp-c2-indicator-ip` (D3 fields), every rule's notes moved out of `description` (D5), new `fp-pers-suspicious-service-install` (D7) with scenarios. `coverage.json` in the D6 form. `fingerprints.lock` gains `hash-scheme 2`, and **every rule goes to version 3** once (F-g; no fold). `scripts/synthetic/reference_scenario.py` golden and its regenerated examples (§4.7). | `verify.sh data` green at level `p0` against the develop baseline. Python canonical vectors pass. One gate test per Low L-a…L-f. A gate test: a scheme-1 lock with an unchanged rule migrates to scheme 2 with no bump, and a changed rule still needs one. `synthetic repro` reproduces the new golden byte for byte. The golden chain has distinct times for the three sequence techniques, in expected order. No `description` contains "false positive", "evasion" or "evade". | P0 (merged) |
+| **P2-pre** Contract: `revoked` on `stix.Indicator` (contract-guardian M2) | rust-pipeline-engineer and opencti-integrator, one branch, one commit via `/contract-change` | `schemas/udm/v2/udm.schema.json` (`stix.Indicator.revoked: {"type": "boolean"}`, and a `$comment` changelog entry under the tightening rule: the date, the addition, and the evidence that no in-repo producer emits `revoked` and no consumer outside the repo reads v2); `crates/sentinel-core` (`Option<bool>`); `crates/sentinel-eval` (validate); `packages/sentinel-udm` (`bool \| None`); one new example indicator with `"revoked": false`. Rollout: `sentinel-core` and `sentinel-eval`, then `sentinel_udm`, then producers, all in the one commit; no producer sets it yet. | Each mirror round-trips the new example; a non-boolean `revoked` fails validation on both sides; every committed indicator still validates. | none; before P2 merges |
 | **P1** Pipeline skeleton | rust-pipeline-engineer | new `crates/sentinel-pipeline`: `Source`/`Sink` traits, `MemorySource`/`MemorySink`, batcher, worker pool, in-order merge, commit controller (no log yet), `classify`, `Normalise` adapter, `DeadLetterKind`, config structs, metrics registry, health state; workspace deps (`tokio`, `tracing` move) | (a) every input record is committed exactly once *after* the sink confirms, or dead-lettered; (b) a slow sink blocks the source, with memory flat over 1M records; (c) the no-unbounded-channel lint; (d) the dead-letter marker test; (e) a caught panic in the normaliser becomes `internal_error` | none |
-| **P2** S0 atomic and behavioural | rust-pipeline-engineer (+ detection-engineer reviews semantics) | `crates/sentinel-fingerprint` (it exists with the stubs): JSON rule model and loader, compiler, accessor table with per-class observable names and types (D2), behavioural evaluator, atomic matcher with the intel feed and the D3 filters, Rust canonical JSON and lock recompute (D4), `notes` parsed and dropped (D5); worker integration in `sentinel-pipeline`. **D7, through `/contract-change` with opencti-integrator:** the five overlapping entries leave `schemas/threats/known-threats.v1.json`, `known.rs` and `sentinel_udm.threats`. detection-engineer adds the disjointness gate in `check_rules.py` in the same PR. | §8.1 loader and operator tests, including the D1–D3 load errors. `tests/lock.rs` (D4). The `notes` marker test (D5). Atomic matcher tests (D3). `tests/coverage.rs` (D6). `tests/stub_parity.rs` (D7). The disjointness gate fails on a planted overlap. Every P0b rule loads. On the reference raw records, with the reference indicators as intel, the expected behavioural and atomic hits appear and benign look-alikes produce none. Criterion baseline; `s0_latency` p99 ≤ 50 µs. | P1 (worker hook); P0b for real rules (synthetic test rules until then) |
-| **P3** Sequence engine | rust-pipeline-engineer; detection-engineer raises the coverage level | `sentinel-fingerprint::sequence`, including the read-only `dry_run`: `by` partition, step `key`, `join` variables, join-tuple caps (D2), per-step `related_events[].attacks` (D1). **Before it merges:** the windows-security normaliser maps 4624 `TargetLogonId` to `session.uid` and 5140 `SubjectLogonId` to `actor.session.uid`, with the spec change in `reference_scenario.py` (rust-pipeline-engineer; contract-guardian reviews the regenerated examples; merge order with plan 0006 per §10). The coverage level goes to `p3` (D6). | §8.1 P3-a…i, including 10M keys, the session join (f, g), chaff (h) and the step binding (i). The `sentinel-normalise` golden test passes with the session fields. `verify.sh data` green at level `p3`. | P2 |
-| **P4** Entities, correlation, scoring, bundle, bypass | rust-pipeline-engineer | new `crates/sentinel-correlate` (entities, reorder, correlator, dry-run overlay, S1 trait with `NoS1`); `sentinel-core::score`; `sentinel-core::udm::build` | §8.1 P4-a…j, including the Critical bypass test, the chain order (i) and the raise rules (j); score monotonicity proptest; `build` closure proptest; `check_integrity` empty on all outputs | P1 (types); P3 for sequence findings |
+| **P2** S0 atomic and behavioural | rust-pipeline-engineer (+ detection-engineer reviews semantics) | `crates/sentinel-fingerprint` (it exists with the stubs): JSON rule model and loader, compiler, accessor table with per-class observable names and types (D2), behavioural evaluator, atomic matcher with the intel feed and the D3 filters, Rust canonical JSON and lock recompute (D4), `notes` parsed and dropped (D5); worker integration in `sentinel-pipeline`. **D7, through `/contract-change` with opencti-integrator:** the five overlapping entries leave `schemas/threats/known-threats.v1.json`, `known.rs` and `sentinel_udm.threats`. detection-engineer adds the disjointness gate in `check_rules.py` in the same PR. | §8.1 loader and operator tests, including the D1–D3 load errors. `tests/lock.rs` (D4). The `notes` marker test (D5). Atomic matcher tests (D3). `tests/coverage.rs` (D6). `tests/stub_parity.rs` (D7). The disjointness gate fails on a planted overlap. Every P0b rule loads. On the reference raw records, with the reference indicators as intel, the expected behavioural and atomic hits appear and benign look-alikes produce none. Criterion baseline; `s0_latency` p99 ≤ 50 µs. The D7 change adds the `$comment` changelog line to the catalogue (L1). | P1 (worker hook); P0b for real rules (synthetic test rules until then); **P2-pre** before merge |
+| **P3** Sequence engine | rust-pipeline-engineer; detection-engineer raises the coverage level | `sentinel-fingerprint::sequence`, including the read-only `dry_run`: `by` partition, step `key` resolved through `entity_type_of_observable` (D2, M3), `join` variables, join-tuple caps (D2), `sentinel_sequence_join_field_absent_total` (F-c), per-step `related_events[].attacks` (D1). The bench `benches/sequence_dc_rate.rs` sets the `max_join_tuples` default (F-b). The coverage level goes to `p3` (D6). | §8.1 P3-a…i, including 10M keys, the session join (f), the absent-field counter (g), bounded chaff (h) and the step binding (i). The `sequence_dc_rate` result and the chosen default are recorded in the bench baseline. `verify.sh data` green at level `p3`. | P2; **plan 0006 "The session fields" (C3 or C3a, C5, C7)** before merge (§10); **detection-engineer's P3 coverage scenarios** (§4.4 D6, F-j), which start now |
+| **P4** Entities, correlation, scoring, bundle, bypass | rust-pipeline-engineer | new `crates/sentinel-correlate` (entities, reorder, correlator, dry-run overlay, S1 trait with `NoS1`); `sentinel-core::score`; `sentinel-core::udm::build` | §8.1 P4-a…k, including the Critical bypass test, the chain order (i), the raise rules (j) and the `attacks` union rule (k); the `MAX_TOTAL_RAISE` parity test (D6); score monotonicity proptest; `build` closure proptest; `check_integrity` empty on all outputs | P1 (types); P3 for sequence findings |
 | **P5** End to end in memory and `replay` | rust-pipeline-engineer | stateful-thread driver (with bypass) in `sentinel-pipeline`; `tests/e2e_synthetic.rs` with merged records and merged intel; `tests/no_ground_truth.rs`; the `sentinel-eval` Duplicate-fold rule (§8.2); minimal `crates/sentineld` with `replay --dry-run --records … --intel …` and `check-rules` | §8.2: `sentinel-eval` gates pass on the merged run over all synthetic scenarios, including the shuffle, duplicate and bypass on/off variants. The reference incident is Critical with the sequence at `high` and no inventory input (§4.6). The separation test. `verify.sh data` green at coverage level `p5` (D6; detection-engineer raises it). | P0, P2, P3, P4 (P2's intel loader feeds the indicators) |
 | **P6a** Contract: dead-letter publishing | rust-pipeline-engineer + opencti-integrator (Python mirror), via `/contract-change` | `schemas/bus-topology.v2.json` (`pipeline` publish on `sentinel.raw.dlx`; `dead_letter_headers`), `crates/sentinel-bus` constants and tests, `packages/sentinel-udm` bus constants and tests | Both mirrors' topology tests assert the new constants; a one-sided change fails | none |
 | **P6b** AMQP source and sink | rust-pipeline-engineer | `crates/sentinel-bus`: `AmqpSource`, `AmqpSink` (confirms, `mandatory`, dead-letter publish, reconnect, backoff, generations, suspect isolation) | Unit: generation-stale acks are skipped, backoff bounds, header building. IT-1…IT-5 (`#[ignore]`) once the compose file exists. | P1, P6a |
 | **P7** Signal log and recovery | rust-pipeline-engineer | `sentinel-pipeline::wal`; commit-protocol steps 1 and 6; pruning; recovery on start | Crash at each commit step via `fail_commit_at` → restart → identical final bundles and no lost member; torn-tail test; after each commit the log holds only live signals (pruning test); byte cap; start refused unless the directory is `0700` | P4, P5 |
-| **P8** Service binary | rust-pipeline-engineer | `crates/sentineld`: `run`, JSON config and env, `Secret`, TLS policy, HTTP endpoint, `tracing-subscriber`, signals, shutdown, `check-config`; `sentineld.example.json` | Config: unknown keys rejected; insecure transport refused without the dev flag; `Debug` redacts; secret keys in the file rejected. Shutdown: SIGTERM mid-stream commits the last epoch within the deadline (`MemorySource`). HTTP: the `/readyz` transitions; requests over 8 KiB refused. The log marker test. Before `run` output can reach the OpenCTI connector, `verify.sh data` is green at coverage level `publish` (D6; detection-engineer raises it, detection-auditor checks). | P1, P5; P6b and P9 for the `run` sources |
+| **P8** Service binary | rust-pipeline-engineer | `crates/sentineld`: `run`, JSON config and env, `Secret`, TLS policy, HTTP endpoint, `tracing-subscriber`, signals, shutdown, `check-config`; `sentineld.example.json` | Config: unknown keys rejected; insecure transport refused without the dev flag; `Debug` redacts; secret keys in the file rejected. Shutdown: SIGTERM mid-stream commits the last epoch within the deadline (`MemorySource`). HTTP: the `/readyz` transitions; requests over 8 KiB refused. The log marker test. Before `run` output can reach the OpenCTI connector, `verify.sh data` is green at coverage level `publish` (D6; detection-engineer raises it, detection-auditor checks). `publish` waits for an inventory input to the harness (open question 11, F-f). | P1, P5; P6b and P9 for the `run` sources |
 | **P9** OpenSearch source | rust-pipeline-engineer | `crates/sentinel-ingest`: `OpenSearchSource`, checkpoint file; the `opensearch` config section (`cursor_field`, `settle_lag`, ingest-time sort) | Unit: query JSON built with `json!` (golden); checkpoint atomic write; PIT-expiry classification. IT-6, IT-7. | P1 |
 | **P10** Plan 0006 integration | rust-pipeline-engineer; detection-engineer for new rules | accessor entries for the new classes, entity mappings for the new observable types, adapter update; rules for the new sources. The seven remaining known-threat stubs become JSON rules under their IDs, and the catalogue, its schema, `known.rs`, `sentinel_udm.threats` and the catalogue check in `check_ocsf_profile.py` are deleted (D7; rust-pipeline-engineer and opencti-integrator through `/contract-change`). | Every plan 0006 vector flows through the pipeline: each observable maps to an entity. The e2e gates still pass. New rules meet the coverage level in force. `stub_parity.rs` passes for each converted stub before it is deleted. | **plan 0006 C**, P2, P4 |
 | **P11** Budgets and docs | rust-pipeline-engineer (benches); architect (docs) | `benches/throughput.rs`, `s0_latency.rs` baselines; `docs/architecture.md` updated to what exists; this plan's Status | ≥ 100k events/s per core class and S0 p99 ≤ 50 µs on the agreed hardware (open question 13) | P5, P8 |
 
 **Parallelism:**
 - L, P1 and P6a start at once, in parallel with plan 0006. P0 follows L's gate.
-- P0b (the D1–D7 format decisions) lands before P2 merges, because the loader is
-  `deny_unknown_fields`.
+- P0b (the D1–D7 format decisions) and P2-pre (`revoked`) land before P2 merges, because the
+  loader and the typed indicator are `deny_unknown_fields`.
+- detection-engineer's P3 coverage scenarios (§4.4 D6) start now.
+- The plan 0006 session-field step (C3 or C3a, then C7) must merge before P3.
 - P2 → P3 → P4 is the critical path.
 - P9 needs only P1.
 - P7 and P8 follow P5.
@@ -1381,6 +1582,7 @@ Reviewers are listed under Review gates.
 | Phase | contract-guardian | detection-auditor | security-reviewer |
 |---|---|---|---|
 | P0 | — | yes: format, coverage, look-alikes | — |
+| P2-pre | **yes**: `revoked` on `stix.Indicator`, both mirrors, changelog and evidence (M2) | — | yes: the strict reading of `revoked` before and after |
 | P0b | yes: the regenerated golden examples; `related_events[].attacks` use (D1) | yes: D1–D7 applied, coverage slots and level, the new service rule | yes: no evasion or false-positive text in `description` (D5) |
 | P1 | — | — | yes: dead-letter text, channel bounds |
 | P2 | yes: the D7 catalogue change (`/contract-change`) | yes: semantics, eval diff, stub parity, coverage test | yes: `regex` limits, intel loading and the D3 filters, the `notes` marker test |
@@ -1459,6 +1661,10 @@ dependencies.
     Kerberos does not complete the sequence. Only step 1, the admin-share rule, still makes a
     finding of its own, because steps 0 and 2 are `step_only`. Owner:
     detection-engineer, as an evasion item in `coverage.json` (D6) at level `p3`.
+21. **The domain-controller logon rate for `sequence_dc_rate` (F-b).** No repo data gives the rate of
+    distinct NTLM network-logon sessions per 15 minutes on a domain controller. The lead names a
+    source before P3 sizes `max_join_tuples`: a measured production export, or a documented
+    simulator profile. Owner: lead, with detection-engineer.
 
 ## Status
 In progress, 2026-12-04. P1 is built: `crates/sentinel-pipeline` (source and sink traits, in-memory
@@ -1473,7 +1679,7 @@ CloudEvents `type` segment is a bounded source type equal to `sentinelsourcetype
 from that re-review. Phase L is done (2026-12-04): the detection rule, agent, skill and team doc say rules are JSON, the
 `performance.md` and `detection-engineering.md` path lists name `sentinel-correlate` and `sentineld`,
 the `fingerprints` gate runs in `verify.sh data`, and `siem/config/opensearch.yaml` is retired.
-P6a has landed (2026-12-04; contract-guardian and security-reviewer approved with fixes, which are in): `schemas/bus-topology.v2.json` lets the `pipeline` user publish to `sentinel.raw.dlx` and names the `dead_letter_headers` (kind, reason, stage, and the trust rule: authoritative only with no `x-death` and `user_id` = `pipeline`); `topology_version` stays 2 (additive; no queue argument changed). `sentinel-bus` and `sentinel_udm.bus` mirror it, and `crates/sentinel-bus/tests/dead_letter_contract.rs` ties the header values to `sentinel-pipeline`. No AMQP I/O yet: until P6b the fallback of §3.6 stands. P0 is in progress on `feat/fingerprints-p0` (not merged; detection-auditor has reviewed it). P0b, P2 to P5 and P6b to P11 are not started. Ahead of P2, `crates/sentinel-fingerprint` holds the
+P6a has landed (2026-12-04; contract-guardian and security-reviewer approved with fixes, which are in): `schemas/bus-topology.v2.json` lets the `pipeline` user publish to `sentinel.raw.dlx` and names the `dead_letter_headers` (kind, reason, stage, and the trust rule: authoritative only with no `x-death` and `user_id` = `pipeline`); `topology_version` stays 2 (additive; no queue argument changed). `sentinel-bus` and `sentinel_udm.bus` mirror it, and `crates/sentinel-bus/tests/dead_letter_contract.rs` ties the header values to `sentinel-pipeline`. No AMQP I/O yet: until P6b the fallback of §3.6 stands. P0 has merged to develop: the library is at version 2, with a lock checked against a git baseline. Its audit's Lows L-a to L-f go to P0b. P0b, P2-pre, P2 to P5 and P6b to P11 are not started. Plan 0006 C2 has merged, so `entity_type_of_observable` and `OBSERVABLE_TYPES` exist in `sentinel-core`. Ahead of P2, `crates/sentinel-fingerprint` holds the
 known-threat stubs: the `KnownThreat` enum from `schemas/threats/known-threats.v1.json` with one fixed
 predicate per threat over a normalised OCSF event (no rule loader, no pipeline wiring, no benches).
 P2 replaces each stub with the JSON fingerprint of the same id and adds the criterion baseline. ADR 0009 is Accepted (2026-12-03). Open questions 1, 2,
@@ -1483,16 +1689,28 @@ Decided before P2 (2026-12-04). These are the rule-format questions from the det
 P0 review, recorded in ADR 0013 (Proposed). They are decided, not built: P0b applies them to the
 library and P2/P3 build them.
 
+They were revised the same day after the contract-guardian review (M1–M3, L1–L5) and the
+detection-auditor review (F-a to F-j):
+- the session join is a plan 0006 mapping step, and P3 waits for it (§10);
+- `revoked` is added to `stix.Indicator` by P2-pre;
+- the step key resolves through `entity_type_of_observable`;
+- progression needs three distinct findings on three distinct events;
+- the chaff guarantee is bounded;
+- an indicator with no origin label never matches;
+- Critical-reachable rules need ≥ 3 look-alikes;
+- `publish` waits for an inventory input;
+- P0b bumps every rule to version 3 and adds a hash-scheme line.
+
 | # | Decision | Where | Owner and proving test |
 |---|---|---|---|
 | D1 | Sequence `attack` entries carry `step`; the binding travels in `related_events[].attacks`; the chain sorts by (`first_seen`, step rank, technique ID); the golden example follows (auditor H6) | §4.4 sequence, §4.7 | detection-engineer (P0b: schema, rule, golden), `synthetic repro`; rust-pipeline-engineer P2 loader errors, P3-i, P4-i |
-| D2 | `by` entity type + per-step observable `key` + `join` variables; the reference joins on the logon session (normaliser maps it to `session.uid`/`actor.session.uid` before P3) | §4.4 sequence, evaluator | detection-engineer (P0b rule); rust-pipeline-engineer P3-f, g, h and the normaliser golden |
-| Lead | P0 ships the sequence at `high`; the reference Critical comes from §4.6 raises; "a completed sequence" is no longer a raise and no finding raises itself | §4.4, §4.6 | detection-engineer (P0b rule, raise sizes); rust-pipeline-engineer P4-j; P5 Critical recall without inventory |
-| D3 | `indicator_types` → `observable_types`; optional `min_confidence` and `kill_chain_phases`; validity in event time, origin, revoked and `benign` always enforced; techniques from the rule only | §4.4 atomic | detection-engineer (P0b schema and C2 rule); rust-pipeline-engineer P2 atomic matcher tests |
-| D4 | Lock hash excludes `title`, `description`, `references`, `notes`; canonical JSON pinned (i64 integers, duplicate keys rejected, code-point key order sorted explicitly in Rust, escaping, no defaults filled) | §4.4 version discipline | detection-engineer (P0b gate and vectors); rust-pipeline-engineer P2 `tests/lock.rs` |
+| D2 | `by` entity type + per-step observable `key` (resolved by `entity_type_of_observable`) + `join` variables; absent join fields counted; the reference joins on the logon session, mapped by plan 0006 "The session fields" (C3/C3a, C5, C7) before P3 merges; escaped `unmapped.<key>` paths | §4.4 sequence, fields, evaluator; §10 | lead (plan 0006 mapping); rust-pipeline-engineer C7 vector test, P3-f, g, h; detection-engineer (P0b rule) |
+| Lead | P0 ships the sequence at `high`; the reference Critical comes from §4.6 raises; "a completed sequence" is no longer a raise; no finding's own evidence raises it (asset criticality may); progression needs three distinct findings on three distinct events | §4.4, §4.6 | detection-engineer (P0b rule, raise sizes); rust-pipeline-engineer P4-j; P5 Critical recall without inventory |
+| D3 | `indicator_types` → `observable_types`; pinned STIX-type → entity map; optional `min_confidence` and `kill_chain_phases` (no phases = no phase-filtered match, counted); validity in event time, origin (missing = never matches, counted), revoked (strict until P2-pre) and `benign` always enforced; techniques from the rule only | §4.4 atomic | rust-pipeline-engineer + opencti-integrator P2-pre; detection-engineer (P0b schema and C2 rule); rust-pipeline-engineer P2 atomic matcher tests |
+| D4 | Lock hash excludes `title`, `description`, `references`, `notes`; canonical JSON pinned (i64 integers, duplicate keys rejected, code-point key order sorted explicitly in Rust, escaping, no defaults filled); `hash-scheme` header; P0b bumps every rule 2 → 3 once | §4.4 version discipline | detection-engineer (P0b gate, vectors, Lows L-a–L-f); rust-pipeline-engineer P2 `tests/lock.rs` |
 | D5 | Engineering notes in a never-published `notes` object | §4.4 field table | detection-engineer (P0b); rust-pipeline-engineer P2 marker test |
-| D6 | Coverage slots `true_positive`, `true_negative`, `look_alike`, `evasion`, `edge_case`, per-slot `gap`; levels `p0` → `p3` → `p5` → `publish` | §4.4 coverage | detection-engineer raises the level in the P3, P5 and publishing PRs; detection-auditor checks; P2 `tests/coverage.rs` |
-| D7 | Known-threat catalogue retired in favour of the library: `fp-pers-suspicious-service-install` becomes a JSON rule (P0b); overlaps leave the catalogue with a disjointness gate (P2); the rest convert in P10 | §4.4 catalogue | detection-engineer (P0b rule, gate); rust-pipeline-engineer + opencti-integrator `/contract-change` (P2), `tests/stub_parity.rs` |
+| D6 | Coverage slots `true_positive`, `true_negative`, `look_alike`, `evasion`, `edge_case`, per-slot `gap`; levels `p0` → `p3` → `p5` → `publish`; ≥ 1 look-alike per non-step-only rule at `p5`; ≥ 3 for Critical-reachable rules; only `benign_refs` events count; `publish` blocked until the harness has an inventory | §4.4 coverage | detection-engineer: P3 coverage scenarios starting now, level raises in the P3, P5 and publishing PRs; detection-auditor checks; P2 `tests/coverage.rs`; P4 `MAX_TOTAL_RAISE` parity |
+| D7 | Known-threat catalogue retired in favour of the library: `fp-pers-suspicious-service-install` becomes a JSON rule (P0b); overlaps leave the catalogue with a disjointness gate and a `$comment` changelog, no catalogue version bump (P2); the rest convert in P10 | §4.4 catalogue | detection-engineer (P0b rule, gate); rust-pipeline-engineer + opencti-integrator `/contract-change` (P2), `tests/stub_parity.rs` |
 
 Carried from the P6a review (2026-12-04), one line each, not yet built:
 - **P6b, M2 (a, b):** `AmqpSink` sets `user_id=pipeline` on dead letters and builds a fresh header table: the three typed headers and the pipeline's own `x-udm-version`. Nothing inbound is copied under those names, and inbound `x-sentinel-*`, `x-death`, `x-first-death-*`, `x-last-death-*` and `x-delivery-count` are never copied. For replay, the original UDM version and content type may be kept as `x-sentinel-original-udm-version` and `x-sentinel-original-content-type` (outside the `x-sentinel-dead-letter-*` prefix), each capped at 256 bytes and omitted, with a note, when longer; they are the producer's values and untrusted, and `docs/developer/schemas.md` says so. `traceparent` is kept only if it parses as W3C; `tracestate` is dropped. The reduced `unpublishable` letter drops every copied header (ADR 0009 §6: fixed, minimal headers); copied headers are the likeliest reason the full letter was refused.
