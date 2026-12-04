@@ -51,8 +51,10 @@ version only when both of these hold:
 
 Each such tightening gets an entry in the schema changelog (`$comment` in
 `schemas/udm/v2/udm.schema.json`). The entry gives the date, what was narrowed, the evidence that
-every in-repository producer already conforms, and the rollout order: consumers first
-(`sentinel-pipeline`, `sentinel-udm`), then producers. Any other non-additive change, including a
+every in-repository producer already conforms, and the rollout order: consumers first (every
+in-repository reader: `sentinel-core` users such as `sentinel-pipeline` and `sentinel-eval`, then
+`sentinel-udm` users), then producers. The same rule covers the other versioned schemas
+(`schemas/log/v1`, `log_version`), each with its own changelog. Any other non-additive change, including a
 tightening that fails either condition, still needs a new `schemas/udm/v<N+1>/` with dual-read.
 
 Why: v2 had already been tightened in place twice without a written rule (Authentication

@@ -36,12 +36,14 @@ the connector publishes only `WireIncidentBundle`s. The RabbitMQ topology follow
 - Schema first, then both mirrors, examples and the reference generator, **in one commit**.
 - Additive optional field → same `udm_version`.
 - A tightening (an existing field accepts a strict subset of what it did, with the same meaning: a
-  smaller enum, a stricter pattern, a length or range bound) → same `udm_version` only if **both**
+  smaller enum, a stricter pattern, a length or range bound) → same schema version only if **both**
   hold: every producer in this repository already satisfies it, and no consumer outside this
   repository reads that version. Record it in the schema `$comment` changelog: the date, what was
   narrowed, the evidence that every in-repository producer conforms, and the rollout order
-  (consumers first: `sentinel-pipeline`, `sentinel-udm`; then producers). ADR 0003, amendment of
-  2026-12-04.
+  (consumers first: every in-repository reader, that is `sentinel-core` users such as
+  `sentinel-pipeline` and `sentinel-eval`, then `sentinel-udm` users; then producers). ADR 0003,
+  amendment of 2026-12-04. The same rule applies to every versioned schema here (`udm_version`,
+  `log_version`), with the entry in that schema's own `$comment`.
 - Anything else (rename, remove, type change, new required field, semantics change, OCSF version
   bump, or a tightening that fails either condition) → new `schemas/udm/v<N+1>/` beside the old
   one, and consumers read both until the producer has rolled out.

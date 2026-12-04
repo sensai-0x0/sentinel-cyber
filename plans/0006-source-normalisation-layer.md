@@ -32,7 +32,8 @@ open schema.
 
 New canonical classes: **4002, 4003, 6003, 6005, 6006**. Each is checked against the pinned
 OCSF 1.10.0 (`scripts/check_ocsf_profile.py`). Adding them is additive: `udm_version` stays "2",
-because nothing outside this repository consumes v2 yet.
+because nothing outside this repository consumes v2 yet. Step A also carried one tightening
+(Authentication `status_id`); see the schema `$comment` changelog.
 
 ## Design summary
 - `data-model/v1/sources/<source>.schema.json`: the input contract (JSON Schema 2020-12) for
