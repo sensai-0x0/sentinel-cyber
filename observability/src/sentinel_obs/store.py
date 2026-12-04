@@ -7,39 +7,67 @@ standard library only, four tables.
 Granularity: one row per transaction, per state change and per notable event, never one per
 pipeline record. The hot path batches; this store records what each batch did.
 
-Nothing here holds event content. Event `detail` takes IDs, counts and codes only, and is refused
-otherwise. Error messages never echo a value.
+Nothing here holds event content. Event `detail` is a flat object whose values are integers,
+booleans, null, or strings that are a UUID, a Sentinel ID (`<prefix>--<uuid>`) or a short lowercase
+code; anything else is refused. A subject id is a Sentinel ID or a short lowercase name (a service
+name, an epoch number). Principal names and transaction keys are identities, not content: short
+tokens without spaces. The schema enforces the same forms for any writer. Error messages never echo
+a value.
 """
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 import re
 import sqlite3
+import stat
 import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import cache
 from importlib.resources import files
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+# Version 1 had no migration path: its rules held only for the Python writer, and its rows were
+# never released (no service wrote to it). A version 1 file is refused, not upgraded.
+_UNMIGRATED_VERSIONS = frozenset({1})
+# The highest time (epoch ms) and state version: 2**53 - 1, exact in JSON and JavaScript, and
+# far from SQLite's 2**63 - 1. A state at MAX_INT can never move again: version numbers belong to
+# the writer that owns the subject, which counts up from 1.
+MAX_INT = 2**53 - 1
 # UUIDv5 namespace for every identifier this store derives. Fixed forever: changing it renames
 # every principal, transaction and event.
 NAMESPACE = uuid.UUID("01504bfc-1fd4-4569-8b8a-332f46dfc87e")
 
-_TOKEN = re.compile(r"[A-Za-z0-9_.:/@-]{1,128}")
+# An identity (an org, user or service name) or a transaction key: a short token, no spaces. Not
+# content: it names who acted or what work it was. Stored for principals; hashed for keys.
+_NAME = re.compile(r"[A-Za-z0-9_.:/@-]{1,128}")
+_UUID_PATTERN = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+# A Sentinel ID, `<prefix>--<uuid>` (`incident--...`, `marking-definition--...`).
+_SENTINEL_ID_PATTERN = rf"[a-z][a-z0-9-]{{0,62}}--{_UUID_PATTERN}"
+# A subject id: a Sentinel ID, or a short lowercase name (`sentinel-cti`, an epoch `41`, a UUID).
+_SUBJECT_ID = re.compile(rf"[a-z0-9][a-z0-9_.-]{{0,63}}|{_SENTINEL_ID_PATTERN}")
 _DETAIL_KEY = re.compile(r"[a-z][a-z0-9_]{0,63}")
+# A detail string: a UUID, a Sentinel ID, or an enum-like code (`exception.timeout`).
+_DETAIL_STRING = re.compile(rf"{_UUID_PATTERN}|{_SENTINEL_ID_PATTERN}|[a-z][a-z0-9_.]{{0,63}}")
+_INT64_MIN, _INT64_MAX = -(2**63), 2**63 - 1
 _EVENT_TYPE = re.compile(r"[a-z][a-z0-9_]*\.[a-z0-9_.]+")
 _STATE = re.compile(r"[a-z0-9_]{1,32}")
 _REASON = re.compile(r"[a-z0-9_.-]{1,64}")
 _TRACE = re.compile(r"[0-9a-f]{32}")
-_NAME_MAX = 128
 _DETAIL_MAX_BYTES = 4096
+_BUSY_TIMEOUT_MS = 5000
+_FILE_MODE = 0o600
+_DIR_MODE = 0o700
 
-Scalar = int | float | bool | str | None
+# A detail value. Strings must match `_DETAIL_STRING`; integers fit in 64 bits; no floats.
+Scalar = int | bool | str | None
 
 
 class ObservabilityError(ValueError):
@@ -79,13 +107,14 @@ class SubjectType(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class Subject:
-    """A tracked element: its type and its own identifier (an incident ID, an epoch number, ...)."""
+    """A tracked element: its type and its own identifier, a Sentinel ID (`incident--<uuid>`) or
+    a short lowercase name (`sentinel-cti`, an epoch number `41`, a UUID)."""
 
     type: SubjectType
     id: str
 
     def __post_init__(self) -> None:
-        _check(_TOKEN, self.id, "subject id")
+        _check(_SUBJECT_ID, self.id, "subject id")
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,24 +146,213 @@ def wall_clock_ms() -> int:
     return time.time_ns() // 1_000_000
 
 
+def _check_int(value: object, field: str, low: int) -> int:
+    """An exact `int` (not a bool, not a float) from `low` to `MAX_INT`."""
+    if type(value) is not int or not low <= value <= MAX_INT:
+        raise ObservabilityError(f"{field} must be an integer from {low} to {MAX_INT}")
+    return value
+
+
 def _check(pattern: re.Pattern[str], value: str, field: str) -> None:
     if not isinstance(value, str) or not pattern.fullmatch(value):
         raise ObservabilityError(f"{field} is not in the allowed form")
 
 
+def _check_detail_value(key: str, value: object) -> None:
+    if value is None or isinstance(value, bool):
+        return
+    if isinstance(value, int):
+        if not _INT64_MIN <= value <= _INT64_MAX:
+            raise ObservabilityError(f"detail[{key}] is out of the 64-bit integer range")
+        return
+    if isinstance(value, str) and _DETAIL_STRING.fullmatch(value):
+        return
+    raise ObservabilityError(
+        f"detail[{key}] must be an integer, bool, null, UUID, Sentinel ID or lowercase code"
+    )
+
+
 def _detail_json(detail: Mapping[str, Scalar] | None) -> str:
-    """IDs, counts and codes only: flat, short, token-safe strings. Never event content."""
-    detail = detail or {}
-    for key, value in detail.items():
+    """IDs, counts and codes only (see the module docstring). Never event content."""
+    items = list((detail or {}).items())  # read once: what is checked is what is stored
+    for key, value in items:
         _check(_DETAIL_KEY, key, "detail key")
-        if isinstance(value, str):
-            _check(_TOKEN, value, f"detail[{key}]")
-        elif value is not None and not isinstance(value, int | float | bool):
-            raise ObservabilityError(f"detail[{key}] must be a number, bool, token or null")
-    text = json.dumps(dict(sorted(detail.items())), separators=(",", ":"), allow_nan=False)
+        _check_detail_value(key, value)
+    flat = dict(items)
+    if len(flat) != len(items):
+        raise ObservabilityError("detail has a repeated key")
+    text = json.dumps(dict(sorted(flat.items())), separators=(",", ":"), allow_nan=False)
     if len(text.encode()) > _DETAIL_MAX_BYTES:
         raise ObservabilityError("detail is too large")
     return text
+
+
+def _schema_statements() -> list[str]:
+    """`schema.sql`, one statement at a time (never `executescript`, which commits first)."""
+    script = files("sentinel_obs").joinpath("schema.sql").read_text(encoding="utf-8")
+    statements: list[str] = []
+    pending = ""
+    for line in script.splitlines(keepends=True):
+        pending += line
+        if sqlite3.complete_statement(pending):
+            statements.append(pending.strip())
+            pending = ""
+    leftover = [s for s in pending.splitlines() if s.strip() and not s.lstrip().startswith("--")]
+    if leftover:
+        raise ObservabilityError("schema.sql ends with an incomplete statement")
+    return statements
+
+
+def _schema_of(db: sqlite3.Connection) -> tuple[tuple[str, str, str, str], ...]:
+    """Every object in `sqlite_schema`, its SQL with whitespace normalised. `sqlite_stat*` tables
+    (written by `ANALYZE`, planner hints only) are ignored."""
+    rows = db.execute(
+        "SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name"
+    ).fetchall()
+    return tuple(
+        (kind, name, table, " ".join((sql or "").split()))
+        for kind, name, table, sql in rows
+        if not name.startswith("sqlite_stat")
+    )
+
+
+@cache
+def _expected_schema() -> tuple[tuple[str, str, str, str], ...]:
+    with closing(sqlite3.connect(":memory:", isolation_level=None)) as reference:
+        for statement in _schema_statements():
+            reference.execute(statement)
+        return _schema_of(reference)
+
+
+def _enable_wal(connection: sqlite3.Connection) -> None:
+    """Switch to WAL. Two connections switching a fresh file at once can get SQLITE_BUSY without
+    the busy handler being called, so retry for as long as the busy timeout would have waited."""
+    deadline = time.monotonic() + _BUSY_TIMEOUT_MS / 1000
+    while True:
+        try:
+            (mode,) = connection.execute("PRAGMA journal_mode = WAL").fetchone()
+        except sqlite3.OperationalError as error:
+            if error.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY:
+                raise
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.01)
+            continue
+        if mode != "wal":
+            raise ObservabilityError("the store file cannot use WAL")
+        return
+
+
+def _make_private_dirs(directory: Path) -> None:
+    """Create every missing directory down to `directory`, each 0700 (narrowed further by the
+    umask, never widened). `Path.mkdir(parents=True)` would give the intermediate ones the default
+    mode."""
+    missing: list[Path] = []
+    current = directory
+    while not current.exists() and not current.is_symlink() and current.parent != current:
+        missing.append(current)
+        current = current.parent
+    for created in reversed(missing):
+        with suppress(FileExistsError):  # made concurrently: it is checked when it is opened
+            created.mkdir(mode=_DIR_MODE)
+
+
+def _check_private_dir(fd: int) -> None:
+    status = os.fstat(fd)
+    if not stat.S_ISDIR(status.st_mode):
+        raise ObservabilityError("the store directory is not a directory")
+    if status.st_uid != os.geteuid():
+        raise ObservabilityError("the store directory must be owned by this user")
+    if status.st_mode & 0o022:
+        raise ObservabilityError("the store directory must not be writable by others")
+
+
+def _check_private_file(fd: int) -> None:
+    """A regular file owned by this user with no other hard link; narrowed to 0600 if wider."""
+    status = os.fstat(fd)
+    if not stat.S_ISREG(status.st_mode):
+        raise ObservabilityError("the store file is not a regular file")
+    if status.st_uid != os.geteuid():
+        raise ObservabilityError("the store file must be owned by this user")
+    if status.st_nlink != 1:
+        raise ObservabilityError("the store file must not have other hard links")
+    mode = stat.S_IMODE(status.st_mode)
+    if mode & ~_FILE_MODE:
+        os.fchmod(fd, mode & _FILE_MODE)
+
+
+def _open_private_file(name: str, dir_fd: int, *, create: bool) -> int | None:
+    """Open `name` in the directory without following a symbolic link, and check it
+    (`_check_private_file`). None if it does not exist and `create` is false."""
+    flags = os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+    try:
+        fd = os.open(name, flags | (os.O_CREAT if create else 0), _FILE_MODE, dir_fd=dir_fd)
+    except FileNotFoundError:
+        if create:
+            raise
+        return None
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise ObservabilityError("the store file is a symbolic link; refusing it") from None
+        raise ObservabilityError(f"cannot open the store file: {error.strerror}") from None
+    try:
+        _check_private_file(fd)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+class _PrivateFile:
+    """Holds the store file by descriptor, checked, while SQLite opens it by path; then checks that
+    SQLite got the same file and narrows the `-wal` and `-shm` files it made or found."""
+
+    _SIDECARS = ("-wal", "-shm")
+
+    def __init__(self, target: Path) -> None:
+        self._target = target
+        self._dir_fd = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        self._fd: int | None = None
+        try:
+            _check_private_dir(self._dir_fd)
+            self._fd = _open_private_file(target.name, self._dir_fd, create=True)
+            self._check_sidecars()
+        except BaseException:
+            self.close()
+            raise
+
+    def __enter__(self) -> _PrivateFile:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def check_opened(self) -> None:
+        """SQLite opened the file by path: it must be the very file this descriptor holds."""
+        if self._fd is None:
+            raise ObservabilityError("the store file is not open")
+        held = os.fstat(self._fd)
+        try:
+            opened = self._target.stat()
+        except OSError:
+            opened = None
+        if opened is None or (opened.st_dev, opened.st_ino) != (held.st_dev, held.st_ino):
+            raise ObservabilityError("the store file was replaced while it was being opened")
+        self._check_sidecars()
+
+    def _check_sidecars(self) -> None:
+        for suffix in self._SIDECARS:
+            fd = _open_private_file(self._target.name + suffix, self._dir_fd, create=False)
+            if fd is not None:
+                os.close(fd)
+
+    def close(self) -> None:
+        if self._fd is not None:
+            os.close(self._fd)
+            self._fd = None
+        if self._dir_fd >= 0:
+            os.close(self._dir_fd)
+            self._dir_fd = -1
 
 
 class Store:
@@ -147,22 +365,47 @@ class Store:
     # --- lifecycle -------------------------------------------------------------------------
     @classmethod
     def open(cls, path: Path | str, *, now_ms: Callable[[], int] = wall_clock_ms) -> Store:
-        """Open (and create or migrate) the store. `":memory:"` gives a private in-memory store."""
-        memory = str(path) == ":memory:"
-        if not memory:
-            target = Path(path)
-            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            target.touch(mode=0o600, exist_ok=True)
-        connection = sqlite3.connect(str(path), isolation_level=None)
-        for pragma in (
-            "PRAGMA foreign_keys = ON",
-            "PRAGMA trusted_schema = OFF",
-            "PRAGMA busy_timeout = 5000",
-            *(() if memory else ("PRAGMA journal_mode = WAL", "PRAGMA synchronous = NORMAL")),
-        ):
-            connection.execute(pragma)
-        store = cls(connection, now_ms=now_ms)
-        store._migrate()
+        """Open (and create) the store. `":memory:"` gives a private in-memory store.
+
+        A file store is private and never reached through a link: missing directories are created
+        0700; the directory must be owned by this user and not writable by others; the file (and
+        its `-wal` and `-shm`) must be a regular file owned by this user, not a symbolic link, and
+        is narrowed to 0600. The schema on disk must be exactly `schema.sql` at `SCHEMA_VERSION`;
+        anything else (a forged, stale or foreign file) is refused."""
+        if str(path) == ":memory:":
+            return cls._connect(":memory:", now_ms=now_ms, wal=False)
+        target = Path(path)
+        _make_private_dirs(target.parent)
+        with _PrivateFile(target) as private:
+            store = cls._connect(str(target), now_ms=now_ms, wal=True)
+            try:
+                private.check_opened()
+            except BaseException:
+                store.close()
+                raise
+        return store
+
+    @classmethod
+    def _connect(cls, path: str, *, now_ms: Callable[[], int], wal: bool) -> Store:
+        connection = sqlite3.connect(path, isolation_level=None)
+        try:
+            for pragma in (
+                "PRAGMA foreign_keys = ON",
+                "PRAGMA trusted_schema = OFF",
+                f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}",
+            ):
+                connection.execute(pragma)
+            if wal:
+                _enable_wal(connection)
+                connection.execute("PRAGMA synchronous = NORMAL")
+            store = cls(connection, now_ms=now_ms)
+            store._migrate()
+        except sqlite3.DatabaseError as error:
+            connection.close()
+            raise ObservabilityError(f"cannot open the store: {type(error).__name__}") from None
+        except BaseException:
+            connection.close()
+            raise
         return store
 
     def close(self) -> None:
@@ -175,15 +418,30 @@ class Store:
         self.close()
 
     def _migrate(self) -> None:
-        (version,) = self._db.execute("PRAGMA user_version").fetchone()
-        if version == SCHEMA_VERSION:
-            return
-        if version != 0:
-            raise ObservabilityError(
-                f"store schema version {version} is not {SCHEMA_VERSION}; migrate it first"
-            )
-        schema = files("sentinel_obs").joinpath("schema.sql").read_text(encoding="utf-8")
-        self._db.executescript(f"BEGIN IMMEDIATE;\n{schema}\nCOMMIT;")
+        """Create the schema in a fresh file, or check the one there. All under one write lock
+        (`BEGIN IMMEDIATE`), re-reading the version inside it, so two processes opening the same
+        new file cannot both create the schema."""
+        with self._atomic():
+            (version,) = self._db.execute("PRAGMA user_version").fetchone()
+            if version == 0:
+                (objects,) = self._db.execute("SELECT count(*) FROM sqlite_schema").fetchone()
+                if objects:
+                    raise ObservabilityError("the file is not an empty store and has no version")
+                for statement in _schema_statements():
+                    self._db.execute(statement)
+            elif version in _UNMIGRATED_VERSIONS:
+                raise ObservabilityError(
+                    f"store schema version {version} has no migration to {SCHEMA_VERSION}; "
+                    "move the file aside and open a new store"
+                )
+            elif version != SCHEMA_VERSION:
+                raise ObservabilityError(
+                    f"store schema version {version} is not {SCHEMA_VERSION}; refusing to open it"
+                )
+            if _schema_of(self._db) != _expected_schema():
+                raise ObservabilityError(
+                    "the store schema does not match schema.sql; refusing a forged or stale file"
+                )
 
     @contextmanager
     def _atomic(self) -> Iterator[None]:
@@ -192,9 +450,13 @@ class Store:
         try:
             yield
         except BaseException:
-            self._db.execute("ROLLBACK")
+            if self._db.in_transaction:  # SQLite may already have rolled back
+                self._db.execute("ROLLBACK")
             raise
         self._db.execute("COMMIT")
+
+    def _clock(self) -> int:
+        return _check_int(self._now(), "the clock", 0)
 
     def _write(self, sql: str, params: tuple[object, ...]) -> int:
         try:
@@ -206,12 +468,12 @@ class Store:
     # --- principals: one UUID per org and per user or service ------------------------------
     def org(self, name: str) -> str:
         """The org's UUID, created on first use. The same name always gives the same UUID."""
-        _check(_TOKEN, name, "org name")
+        _check(_NAME, name, "org name")
         org_uuid = derive_uuid("principal", PrincipalKind.ORG, name)
         self._write(
             "INSERT INTO principal (principal_uuid, kind, org_uuid, name, created_at) "
             "VALUES (?, 'org', NULL, ?, ?) ON CONFLICT (principal_uuid) DO NOTHING",
-            (org_uuid, name, self._now()),
+            (org_uuid, name, self._clock()),
         )
         return org_uuid
 
@@ -219,12 +481,12 @@ class Store:
         """A user's (or service's) UUID inside an org, created on first use."""
         if kind is PrincipalKind.ORG:
             raise ObservabilityError("use org() for organisations")
-        _check(_TOKEN, name, "user name")
+        _check(_NAME, name, "user name")
         user_uuid = derive_uuid("principal", kind, org, name)
         self._write(
             "INSERT INTO principal (principal_uuid, kind, org_uuid, name, created_at) "
             "VALUES (?, ?, ?, ?, ?) ON CONFLICT (principal_uuid) DO NOTHING",
-            (user_uuid, kind.value, org, name, self._now()),
+            (user_uuid, kind.value, org, name, self._clock()),
         )
         return user_uuid
 
@@ -240,16 +502,26 @@ class Store:
         parent: str | None = None,
     ) -> str:
         """Open a transaction. `key` names the work (e.g. the epoch number); the same org, kind
-        and key always give the same transaction UUID, so a retried begin is a no-op."""
-        _check(_TOKEN, key, "transaction key")
+        and key always give the same transaction UUID, so a retried begin (same actor, trace id
+        and parent) is a no-op. Reusing the key for different work is refused."""
+        _check(_NAME, key, "transaction key")
         if trace_id is not None:
             _check(_TRACE, trace_id, "trace id")
         txn_uuid = derive_uuid("txn", org, kind, key)
-        self._write(
-            "INSERT INTO txn (txn_uuid, org_uuid, actor_uuid, parent_txn_uuid, kind, trace_id, "
-            "started_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (txn_uuid) DO NOTHING",
-            (txn_uuid, org, actor, parent, kind.value, trace_id, self._now()),
-        )
+        with self._atomic():
+            self._write(
+                "INSERT INTO txn (txn_uuid, org_uuid, actor_uuid, parent_txn_uuid, kind, "
+                "trace_id, started_at) VALUES (?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT (txn_uuid) DO NOTHING",
+                (txn_uuid, org, actor, parent, kind.value, trace_id, self._clock()),
+            )
+            stored = self._db.execute(
+                "SELECT org_uuid, actor_uuid, parent_txn_uuid, kind, trace_id FROM txn "
+                "WHERE txn_uuid = ?",
+                (txn_uuid,),
+            ).fetchone()
+        if stored != (org, actor, parent, kind.value, trace_id):
+            raise ObservabilityError("the transaction key is already used by different work")
         return txn_uuid
 
     def commit(self, txn: str) -> None:
@@ -263,7 +535,7 @@ class Store:
         changed = self._write(
             "UPDATE txn SET status = ?, reason_code = ?, ended_at = max(started_at, ?) "
             "WHERE txn_uuid = ? AND status = 'open'",
-            (status.value, reason, self._now(), txn),
+            (status.value, reason, self._clock(), txn),
         )
         if changed == 0:
             row = self._db.execute("SELECT status FROM txn WHERE txn_uuid = ?", (txn,)).fetchone()
@@ -284,13 +556,20 @@ class Store:
         parent: str | None = None,
     ) -> Iterator[str]:
         """`with store.transaction(...) as txn:` commits on success, aborts on an exception
-        (reason code `exception.<type>`) and re-raises."""
+        (reason code `exception.<type>`) and re-raises it. A key whose transaction is already
+        closed is refused before the body runs. If the abort itself fails (the body closed the
+        transaction), the body's exception still propagates, with a note."""
         txn = self.begin(kind, org=org, actor=actor, key=key, trace_id=trace_id, parent=parent)
+        if self.txn_status(org, txn) is not TxnStatus.OPEN:
+            raise ObservabilityError("transaction is already closed")
         try:
             yield txn
         except Exception as error:
             reason = re.sub(r"[^a-z0-9_]", "_", type(error).__name__.lower())[:54]
-            self.abort(txn, f"exception.{reason}")
+            try:
+                self.abort(txn, f"exception.{reason}")
+            except (ObservabilityError, sqlite3.Error):
+                error.add_note("observability: the transaction could not be marked aborted")
             raise
         self.commit(txn)
 
@@ -310,7 +589,7 @@ class Store:
         recording the same event again (re-delivery) is a no-op."""
         _check(_EVENT_TYPE, event_type, "event type")
         detail_json = _detail_json(detail)
-        moment = self._now() if at is None else at
+        moment = self._clock() if at is None else _check_int(at, "at", 0)
         subject_type = subject.type.value if subject else None
         subject_id = subject.id if subject else None
         event_uuid = derive_uuid(
@@ -348,8 +627,7 @@ class Store:
         """Move a tracked element to `state`. Versions only go up: a write whose version is not
         above the stored one is ignored (returns False), so out-of-order delivery is safe."""
         _check(_STATE, state, "state")
-        if isinstance(version, bool) or not isinstance(version, int) or version < 1:
-            raise ObservabilityError("version must be a positive integer")
+        _check_int(version, "version", 1)
         changed = self._write(
             "INSERT INTO state (org_uuid, subject_type, subject_id, state, version, "
             "last_event_uuid, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) "
@@ -357,7 +635,7 @@ class Store:
             "state = excluded.state, version = excluded.version, "
             "last_event_uuid = excluded.last_event_uuid, updated_at = excluded.updated_at "
             "WHERE excluded.version > state.version",
-            (org, subject.type.value, subject.id, state, version, event, self._now()),
+            (org, subject.type.value, subject.id, state, version, event, self._clock()),
         )
         return changed > 0
 
@@ -422,6 +700,9 @@ class Store:
             for r in rows
         ]
 
-    def txn_status(self, txn: str) -> TxnStatus | None:
-        row = self._db.execute("SELECT status FROM txn WHERE txn_uuid = ?", (txn,)).fetchone()
+    def txn_status(self, org: str, txn: str) -> TxnStatus | None:
+        """The status of a transaction of `org`; None if `org` has no such transaction."""
+        row = self._db.execute(
+            "SELECT status FROM txn WHERE org_uuid = ? AND txn_uuid = ?", (org, txn)
+        ).fetchone()
         return None if row is None else TxnStatus(row[0])

@@ -1,0 +1,209 @@
+"""The store file: private, never through a link, the expected schema only, created once."""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import sqlite3
+import stat
+import threading
+from collections.abc import Callable, Iterator
+from importlib.resources import files
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from sentinel_obs import SCHEMA_VERSION, ObservabilityError, Store
+
+Bare = Callable[[Path], sqlite3.Connection]
+
+
+@contextlib.contextmanager
+def _umask(mask: int) -> Iterator[None]:
+    previous = os.umask(mask)
+    try:
+        yield
+    finally:
+        os.umask(previous)
+
+
+def _mode(path: Path) -> int:
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+def _create(path: Path) -> str:
+    with Store.open(path) as created:
+        return created.org("corp")
+
+
+# --- M3 (1): directories, links, owner and mode ------------------------------------------------
+def test_every_missing_parent_directory_is_created_private(tmp_path: Path) -> None:
+    path = tmp_path / "a" / "b" / "c" / "sentinel.sqlite3"
+    with _umask(0o022):
+        _create(path)
+    for directory in (tmp_path / "a", tmp_path / "a" / "b", tmp_path / "a" / "b" / "c"):
+        assert _mode(directory) == 0o700, directory.name
+    assert _mode(path) == 0o600
+
+
+def test_a_symlinked_store_file_is_refused(tmp_path: Path, db_path: Path) -> None:
+    real = tmp_path / "elsewhere.sqlite3"
+    _create(real)
+    db_path.parent.mkdir(mode=0o700)
+    db_path.symlink_to(real)
+    with pytest.raises(ObservabilityError, match="symbolic link"):
+        Store.open(db_path)
+
+
+def test_a_dangling_symlink_is_refused_and_nothing_is_created(
+    tmp_path: Path, db_path: Path
+) -> None:
+    target = tmp_path / "planted.sqlite3"
+    db_path.parent.mkdir(mode=0o700)
+    db_path.symlink_to(target)
+    with pytest.raises(ObservabilityError, match="symbolic link"):
+        Store.open(db_path)
+    assert not target.exists()
+
+
+def test_a_wider_file_and_its_wal_and_shm_are_narrowed(db_path: Path) -> None:
+    _create(db_path)
+    db_path.chmod(0o644)
+    wal, shm = Path(f"{db_path}-wal"), Path(f"{db_path}-shm")
+    for sidecar in (wal, shm):
+        sidecar.touch(mode=0o644)
+        sidecar.chmod(0o644)
+    with Store.open(db_path):
+        for path in (db_path, wal, shm):
+            assert _mode(path) == 0o600, path.name
+
+
+def test_a_symlinked_wal_is_refused(tmp_path: Path, db_path: Path) -> None:
+    _create(db_path)
+    Path(f"{db_path}-wal").symlink_to(tmp_path / "planted-wal")
+    with pytest.raises(ObservabilityError, match="symbolic link"):
+        Store.open(db_path)
+
+
+def test_a_file_owned_by_someone_else_is_refused(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _create(db_path)
+    owner = db_path.stat().st_uid
+    monkeypatch.setattr(os, "geteuid", lambda: owner + 1)
+    with pytest.raises(ObservabilityError, match="owned by this user"):
+        Store.open(db_path)
+
+
+def test_a_directory_others_can_write_is_refused(db_path: Path) -> None:
+    _create(db_path)
+    db_path.parent.chmod(0o770)
+    with pytest.raises(ObservabilityError, match="writable by others"):
+        Store.open(db_path)
+
+
+# --- M3 (2): the schema on disk is exactly the expected one ----------------------------------
+@pytest.mark.parametrize(
+    "forgery",
+    [
+        "DROP TRIGGER event_append_only_update",  # a rule quietly removed
+        "CREATE TABLE extra (x INTEGER) STRICT",  # something added
+        "CREATE TRIGGER wipe AFTER INSERT ON event BEGIN SELECT 1; END",
+        "DROP INDEX event_by_type",
+    ],
+)
+def test_a_forged_schema_is_refused(db_path: Path, bare: Bare, forgery: str) -> None:
+    _create(db_path)
+    bare(db_path).execute(forgery)
+    with pytest.raises(ObservabilityError, match="schema does not match"):
+        Store.open(db_path)
+
+
+def test_a_foreign_database_is_refused(db_path: Path) -> None:
+    db_path.parent.mkdir(mode=0o700)
+    with contextlib.closing(sqlite3.connect(db_path)) as other:
+        other.execute("CREATE TABLE notes (body TEXT)")
+    db_path.chmod(0o600)
+    with pytest.raises(ObservabilityError, match="not an empty"):
+        Store.open(db_path)
+
+
+def test_a_version_1_store_is_refused_not_upgraded(db_path: Path, bare: Bare) -> None:
+    _create(db_path)
+    bare(db_path).execute("PRAGMA user_version = 1")
+    with pytest.raises(ObservabilityError, match="version 1 has no migration"):
+        Store.open(db_path)
+
+
+def test_an_unknown_version_is_refused(db_path: Path, bare: Bare) -> None:
+    _create(db_path)
+    bare(db_path).execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
+    with pytest.raises(ObservabilityError, match="schema version"):
+        Store.open(db_path)
+
+
+# --- M3 (3): two processes opening a fresh file do not race ----------------------------------
+def test_two_stores_opening_a_new_file_do_not_race(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both openers read the schema version, then wait for each other before writing: the worst
+    interleaving. Reading the version outside the write lock lets both try to create the schema."""
+    barrier = threading.Barrier(2)
+
+    class Racing(sqlite3.Connection):
+        def execute(self, sql: str, *args: Any) -> sqlite3.Cursor:
+            cursor = super().execute(sql, *args)
+            if sql.strip().upper() == "PRAGMA USER_VERSION":
+                with contextlib.suppress(threading.BrokenBarrierError):
+                    barrier.wait(timeout=1)
+            return cursor
+
+    connect = sqlite3.connect
+
+    def racing_connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        return connect(*args, **kwargs, factory=Racing)
+
+    monkeypatch.setattr(sqlite3, "connect", racing_connect)
+    errors: list[BaseException] = []
+    orgs: list[str] = []
+
+    def opener() -> None:
+        try:
+            orgs.append(_create(db_path))
+        except BaseException as error:  # noqa: BLE001 - collected and asserted below
+            errors.append(error)
+
+    threads = [threading.Thread(target=opener) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert errors == []
+    assert len(set(orgs)) == 1
+
+
+def test_many_stores_opening_new_files_at_once_all_succeed(tmp_path: Path) -> None:
+    """Switching a fresh file to WAL from two connections at once can fail with SQLITE_BUSY
+    without the busy handler being called; the store retries it."""
+    errors: list[BaseException] = []
+    for attempt in range(25):
+        path = tmp_path / str(attempt) / "sentinel.sqlite3"
+
+        def opener(path: Path = path) -> None:
+            try:
+                _create(path)
+            except BaseException as error:  # noqa: BLE001 - collected and asserted below
+                errors.append(error)
+
+        threads = [threading.Thread(target=opener) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    assert errors == []
+
+
+def test_the_schema_file_sets_the_version_the_code_expects() -> None:
+    schema = files("sentinel_obs").joinpath("schema.sql").read_text(encoding="utf-8")
+    assert f"PRAGMA user_version = {SCHEMA_VERSION};" in schema
