@@ -179,29 +179,42 @@ struct Segment {
     close_after: bool,
 }
 
-/// Split `batch` around its suspect records. Without one (the common case) the batch is a
-/// single segment, with no copy.
+/// Split `batch` around its suspect records, and wherever the next record would take a segment
+/// over `max_bytes` (the whole in-flight budget), so no segment of more than one record exceeds
+/// the budget. Without a cut (the common case) the batch is a single segment, with no copy.
 fn segments<S: Source>(
     source: &S,
     policy: &ClassifyPolicy,
+    max_bytes: u64,
     batch: SourceBatch,
     out: &mut VecDeque<Segment>,
 ) {
     let n = batch.records.len();
-    let mut cuts: Vec<(usize, bool)> = Vec::new();
+    // (end, isolated, body bytes) of each segment but the last.
+    let mut cuts: Vec<(usize, bool, u64)> = Vec::new();
     let mut start = 0;
+    let mut bytes = 0u64;
     for (i, record) in batch.records.iter().enumerate() {
+        let len = record.body.len() as u64;
         if policy.is_suspect(&record.meta) {
             if i > start {
-                cuts.push((i, false));
+                cuts.push((i, false, bytes));
             }
-            cuts.push((i + 1, true));
+            cuts.push((i + 1, true, len));
             start = i + 1;
+            bytes = 0;
+            continue;
         }
+        if i > start && bytes.saturating_add(len) > max_bytes {
+            cuts.push((i, false, bytes));
+            start = i;
+            bytes = 0;
+        }
+        bytes = bytes.saturating_add(len);
     }
     if cuts.is_empty() {
         out.push_back(Segment {
-            bytes: body_bytes(&batch.records),
+            bytes,
             records: batch.records,
             token: batch.commit,
             isolated: false,
@@ -210,11 +223,11 @@ fn segments<S: Source>(
         return;
     }
     if start < n {
-        cuts.push((n, false));
+        cuts.push((n, false, bytes));
     }
     let tokens: Vec<CommitToken> = cuts
         .iter()
-        .map(|(end, _)| {
+        .map(|(end, _, _)| {
             if *end == n {
                 batch.commit.clone()
             } else {
@@ -224,23 +237,17 @@ fn segments<S: Source>(
         .collect();
     let mut records = batch.records.into_iter();
     let mut taken = 0;
-    for (k, ((end, isolated), token)) in cuts.iter().zip(tokens).enumerate() {
-        let before_suspect = cuts.get(k + 1).is_some_and(|(_, next)| *next);
-        let records: Vec<InputRecord> = records.by_ref().take(end - taken).collect();
+    for (k, ((end, isolated, bytes), token)) in cuts.iter().zip(tokens).enumerate() {
+        let before_suspect = cuts.get(k + 1).is_some_and(|(_, next, _)| *next);
         out.push_back(Segment {
-            bytes: body_bytes(&records),
-            records,
+            records: records.by_ref().take(end - taken).collect(),
+            bytes: *bytes,
             token,
             isolated: *isolated,
             close_after: *isolated || before_suspect,
         });
         taken = *end;
     }
-}
-
-/// The body bytes of `records`.
-fn body_bytes(records: &[InputRecord]) -> u64 {
-    records.iter().map(|r| r.body.len() as u64).sum()
 }
 
 /// A share of the in-flight byte budget, in KiB permits. Dropping it gives the bytes back.
@@ -266,8 +273,9 @@ impl ByteBudget {
         }
     }
 
-    /// Permits for `bytes`, rounded up, and never more than the whole budget, so one batch
-    /// larger than the budget still goes through, alone.
+    /// Permits for `bytes`, rounded up, and never more than the whole budget. Segments are cut
+    /// to fit the budget ([`segments`]), so only rounding (a segment within 1 KiB of the whole
+    /// budget) meets the cap; it then goes through alone rather than deadlock.
     fn permits_for(&self, bytes: u64) -> u32 {
         u32::try_from(bytes.div_ceil(1024))
             .unwrap_or(u32::MAX)
@@ -830,6 +838,17 @@ impl SourceTask<'_> {
         });
     }
 
+    /// Queue a batch for dispatch, cut into segments that fit the byte budget.
+    fn queue<S: Source>(&self, source: &S, batch: SourceBatch, out: &mut Outbox) {
+        segments(
+            source,
+            self.policy,
+            self.config.inflight.max_bytes,
+            batch,
+            &mut out.pending,
+        );
+    }
+
     /// Commit for the controller; `true` if the source committed.
     async fn serve<S: Source>(&self, source: &mut S, request: CommitRequest) -> bool {
         let after = self.commit_timeout();
@@ -922,7 +941,7 @@ impl SourceTask<'_> {
                 Step::Batch(Ok(Some(batch))) => {
                     backoff.reset();
                     self.health.set_source(source.health());
-                    segments(source, self.policy, batch, &mut out.pending);
+                    self.queue(source, batch, &mut out);
                 }
                 Step::Batch(Ok(None)) => {
                     self.health.set_source(source.health());
@@ -1284,6 +1303,8 @@ impl CommitController<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::memory::MemorySource;
+    use crate::record::RecordMeta;
 
     fn processed(seq: u64, budget: &Arc<Semaphore>) -> Processed<u64> {
         Processed {
@@ -1300,6 +1321,64 @@ mod tests {
             isolated: false,
             close_after: false,
         }
+    }
+
+    /// Security re-review M-a (1): a batch is cut wherever the next record would take a
+    /// segment over the budget, as well as around suspects; each cut commits a prefix.
+    #[test]
+    fn segments_are_cut_at_the_byte_budget_and_around_suspects() {
+        let suspect = RecordMeta {
+            delivery_count: Some(4),
+            redelivered: true,
+            ..RecordMeta::default()
+        };
+        let policy = ClassifyPolicy {
+            delivery_limit: Some(5),
+            ..ClassifyPolicy::source_built(100)
+        };
+        // Body lengths; `S` marks the suspect.
+        let lens = [40, 40, 40, 10, 100, 30, 30, 30];
+        let records = lens
+            .iter()
+            .enumerate()
+            .map(|(i, len)| {
+                let record = InputRecord::new(vec![0; *len]);
+                if i == 4 {
+                    record.with_meta(suspect.clone())
+                } else {
+                    record
+                }
+            })
+            .collect();
+        // Records 10..18 of the source, so the batch's own token is Memory(18).
+        let batch = SourceBatch {
+            records,
+            commit: CommitToken::Memory(18),
+        };
+        let source = MemorySource::from_records(Vec::new());
+        let mut out = VecDeque::new();
+        segments(&source, &policy, 100, batch, &mut out);
+        let got: Vec<(usize, u64, CommitToken, bool, bool)> = out
+            .iter()
+            .map(|s| {
+                (
+                    s.records.len(),
+                    s.bytes,
+                    s.token.clone(),
+                    s.isolated,
+                    s.close_after,
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (2, 80, CommitToken::Memory(12), false, false),
+                (2, 50, CommitToken::Memory(14), false, true),
+                (1, 100, CommitToken::Memory(15), true, true),
+                (3, 90, CommitToken::Memory(18), false, false),
+            ]
+        );
     }
 
     /// Security re-review M-b: a flush closes the epoch once it holds the batch, waits while

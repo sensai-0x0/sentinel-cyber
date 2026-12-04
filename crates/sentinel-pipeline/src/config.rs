@@ -118,8 +118,8 @@ impl Default for WatchdogConfig {
 /// A segment takes its records' body bytes from the budget when it is dispatched and gives them
 /// back when its epoch commits (or when the run drops it), so the bodies the pipeline holds, and
 /// the outputs and dead letters made from them, stay within `max_bytes` whatever the record count.
-/// It must be at least `ClassifyPolicy::max_record_bytes`, so one record always fits. One batch
-/// larger than the whole budget is still dispatched, alone, so the pipeline cannot deadlock.
+/// It must be at least `ClassifyPolicy::max_record_bytes`, so one record always fits, and a
+/// source batch larger than the budget is cut into segments that each fit.
 ///
 /// Records a source has read but not dispatched are outside this budget: the AMQP source holds
 /// up to `prefetch` unacked deliveries, so its buffer can reach `prefetch × max_record_bytes`
