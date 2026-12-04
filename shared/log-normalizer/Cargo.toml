@@ -31,6 +31,9 @@ pyo3 = { version = "0.30.1", optional = true, features = ["abi3-py313"] }
 jsonschema.workspace = true
 # Property tests for the hand-written credential scanner (rules/rust.md).
 proptest.workspace = true
+# Test oracle only: the Unicode Default_Ignorable_Code_Point table, independent of the normaliser's
+# own list (review M-1). Already in the lock through jsonschema; no regex engine is compiled in.
+regex-syntax = { version = "0.8.12", default-features = false, features = ["std", "unicode-bool"] }
 
 [lints]
 workspace = true

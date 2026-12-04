@@ -279,9 +279,11 @@ fn format_time(t: DateTime<Utc>) -> String {
 /// Characters other than controls that are invisible or reorder text: every Unicode 16 format
 /// character (general category Cf: soft hyphen, bidi marks and isolates, zero-width characters,
 /// invisible operators, interlinear annotation, tag characters, …), the line and paragraph
-/// separators, and the fillers that render as nothing (combining grapheme joiner, Hangul fillers,
-/// Khmer inherent vowels, Mongolian variation selectors). Inclusive ranges, sorted. The schema's
-/// `SafeText` pattern refuses the same set (`schemas/log/v1/log-record.schema.json`).
+/// separators, and every `Default_Ignorable_Code_Point` (combining grapheme joiner, Hangul fillers,
+/// Khmer inherent vowels, variation selectors, used to smuggle text past a reader, and the
+/// unassigned default-ignorable ranges, which a later Unicode version may fill). Inclusive ranges,
+/// sorted. `tests/schema.rs` checks the set against the Unicode tables. The schema's `SafeText`
+/// pattern refuses the same set (`schemas/log/v1/log-record.schema.json`).
 const INVISIBLE: &[(char, char)] = &[
     ('\u{00AD}', '\u{00AD}'),
     ('\u{034F}', '\u{034F}'),
@@ -298,15 +300,16 @@ const INVISIBLE: &[(char, char)] = &[
     ('\u{2028}', '\u{202E}'),
     ('\u{2060}', '\u{206F}'),
     ('\u{3164}', '\u{3164}'),
+    ('\u{FE00}', '\u{FE0F}'),
     ('\u{FEFF}', '\u{FEFF}'),
     ('\u{FFA0}', '\u{FFA0}'),
-    ('\u{FFF9}', '\u{FFFB}'),
+    ('\u{FFF0}', '\u{FFFB}'),
     ('\u{110BD}', '\u{110BD}'),
     ('\u{110CD}', '\u{110CD}'),
     ('\u{13430}', '\u{1343F}'),
     ('\u{1BCA0}', '\u{1BCA3}'),
     ('\u{1D173}', '\u{1D17A}'),
-    ('\u{E0000}', '\u{E007F}'),
+    ('\u{E0000}', '\u{E0FFF}'),
 ];
 
 /// Characters that can forge lines, hide text or reorder it on a terminal.

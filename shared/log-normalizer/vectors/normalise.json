@@ -793,6 +793,37 @@
      "sentinel.log.time_invalid": true
     }
    }
+  },
+  {
+   "name": "variation_selectors_and_every_default_ignorable_are_neutralised",
+   "raw": {
+    "time": 1796342400000000000,
+    "message": "x\ufe00x\ufe0fx\udb40\udd00x\udb40\uddefx\udb40\udc80x\udb40\udcffx\udb40\uddf0x\udb43\udfffx\ufff0x\ufff8x\u2065x",
+    "scope": "s",
+    "attributes": {
+     "note": "Bea\ufe0frer abc123",
+     "emoji": "\u2764\ufe0f"
+    }
+   },
+   "expected": {
+    "log_version": 1,
+    "timestamp": "2026-12-04T00:00:00.000000Z",
+    "observed_timestamp": "2026-12-04T00:00:00.000000Z",
+    "severity_number": 9,
+    "severity_text": "INFO",
+    "body": "x\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx",
+    "scope": "s",
+    "resource": {
+     "service.name": "sentinel-test",
+     "service.version": "0.0.0"
+    },
+    "attributes": {
+     "emoji": "\u2764\ufffd",
+     "note": "[redacted]",
+     "sentinel.log.redacted": true,
+     "sentinel.log.sanitised": true
+    }
+   }
   }
  ]
 }
