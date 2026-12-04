@@ -33,6 +33,14 @@ Template:
 
 ---
 
+### 0005 · 2026-12-04 03:32Z · The spec pack goes home
+`chore/untrack-synthetic-enterprise` @ `0e15db8` → [hourly record](progress/2026-12-04.md#s-0005-the-spec-pack-goes-home)
+
+> `git rm --cached`: the polite way to tell a folder it can stay, just not in the photo.
+
+**Intent.** Stop tracking `simulator/sentinel_synthetic_enterprise/` and keep it local only, by
+owner decision, reversing the tracking choice in `44acf6d` for this folder alone.
+
 ### 0004 · 2026-12-04 03:10Z · The simulator learns to have a day
 `feat/simulator-generators` @ `353c7d4` → [hourly record](progress/2026-12-04.md#s-0004-the-simulator-learns-to-have-a-day)
 
