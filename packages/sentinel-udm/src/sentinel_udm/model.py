@@ -63,7 +63,11 @@ class Producer(SentinelModel):
 
 
 class Entity(SentinelModel):
-    """Entity registry entry; observables with its ``observable_type_id`` and key resolve here."""
+    """Entity registry entry.
+
+    An observable resolves here when its type derived from (``name``, ``type_id``) is ``type``, its
+    ``type_id`` is ``observable_type_id`` and its ``value`` is ``key`` (ADR 0012 section 4).
+    """
 
     id: EntityId
     udm_version: UdmVersion

@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use super::ocsf::Observable;
 use super::{EntityId, NonEmptyString, UdmVersion};
 
 /// What kind of thing an [`Entity`] is.
@@ -173,9 +174,31 @@ pub enum Criticality {
     Unknown,
 }
 
+/// What an event observable resolves on, and an entity is found by (ADR 0012 §4): the entity
+/// type, the OCSF observable `type_id` and the key.
+pub type ResolutionKey<'a> = (EntityType, i64, &'a str);
+
+impl Observable {
+    /// Its entity type, derived from (`name`, `type_id`) by [`entity_type_of_observable`].
+    #[must_use]
+    pub fn entity_type(&self) -> Option<EntityType> {
+        entity_type_of_observable(self.name.as_str(), self.type_id)
+    }
+
+    /// The [`Entity::resolution_key`] this observable resolves to: its derived entity type,
+    /// its `type_id` and its `value`. `None` when no entity type derives: it resolves to
+    /// nothing.
+    #[must_use]
+    pub fn resolution_key(&self) -> Option<ResolutionKey<'_>> {
+        self.entity_type()
+            .map(|t| (t, self.type_id, self.value.as_str()))
+    }
+}
+
 /// A registry entry. Its ID is UUIDv5 of `entity:<type>:<normalised key>`; an OCSF observable
-/// resolves to it when the observable's `type_id` is [`Self::observable_type_id`] and its
-/// `value` is [`Self::key`].
+/// resolves to it when the two [`ResolutionKey`]s are equal (ADR 0012 §4): the observable's
+/// entity type, derived from (`name`, `type_id`), is [`Self::entity_type`], its `type_id` is
+/// [`Self::observable_type_id`] and its `value` is [`Self::key`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entity {
@@ -193,6 +216,15 @@ pub struct Entity {
     /// Type-specific detail (enrichment from the inventory).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attributes: Option<Map<String, Value>>,
+}
+
+impl Entity {
+    /// What an event observable must match to resolve to this entity: (`type`,
+    /// `observable_type_id`, `key`). See [`Observable::resolution_key`].
+    #[must_use]
+    pub fn resolution_key(&self) -> ResolutionKey<'_> {
+        (self.entity_type, self.observable_type_id, self.key.as_str())
+    }
 }
 
 #[cfg(test)]
@@ -233,6 +265,41 @@ mod tests {
             entity_type_of_observable("win_service.name", 10),
             Some(EntityType::Service)
         );
+    }
+
+    fn observable(name: &str, type_id: i64, value: &str) -> Observable {
+        serde_json::from_value(
+            serde_json::json!({"name": name, "type_id": type_id, "value": value}),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn observable_and_entity_resolution_keys_meet_on_the_derived_type() {
+        let query = observable("query.hostname", 1, "a.example");
+        assert_eq!(
+            query.resolution_key(),
+            Some((EntityType::Domain, 1, "a.example"))
+        );
+        let entity: Entity = serde_json::from_value(serde_json::json!({
+            "id": super::super::ids::entity_id(EntityType::Domain, "a.example"),
+            "udm_version": "2",
+            "type": "domain",
+            "key": "a.example",
+            "observable_type_id": 1,
+        }))
+        .unwrap();
+        assert_eq!(query.resolution_key(), Some(entity.resolution_key()));
+        // A single-row type_id ignores the name; a shared one with an unlisted name derives none.
+        assert_eq!(
+            observable("anything", 2, "192.0.2.1").resolution_key(),
+            Some((EntityType::Ip, 2, "192.0.2.1"))
+        );
+        assert_eq!(
+            observable("src_endpoint.hostname", 1, "a.example").resolution_key(),
+            None
+        );
+        assert_eq!(observable("x", 99, "v").entity_type(), None);
     }
 
     #[test]

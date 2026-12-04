@@ -1065,11 +1065,14 @@ def attack(technique: str) -> dict[str, Any]:
 
 def union_observables(evts: list[str]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
-    keys: set[tuple[int, str]] = set()
+    # The identity resolution uses (ADR 0012 section 4): derived entity type, type_id, value. So a
+    # query.hostname (domain) and a device.hostname (host) with one value are two observables.
+    keys: set[tuple[str | None, int, str]] = set()
     for e in evts:
         for o in ev_by_id[e]["observables"]:
-            if (o["type_id"], o["value"]) not in keys:
-                keys.add((o["type_id"], o["value"]))
+            key = (observable_kind(o["name"], o["type_id"]), o["type_id"], o["value"])
+            if key not in keys:
+                keys.add(key)
                 out.append(o)
     return out
 
