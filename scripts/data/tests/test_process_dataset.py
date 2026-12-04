@@ -1367,3 +1367,31 @@ def test_a_canonical_class_is_named_in_the_report(tmp_path: Path) -> None:
     event["type_uid"] += 1
     _, report, _ = _run(tmp_path, [event])
     assert f"| error | event | class {EVENT['class_uid']} |" in report
+
+
+# --- review 4 L1: the report never follows a symlink or replaces a file -------------------------
+REPORT_NAME = "schema-inconsistency-2026-12-04T010203Z"
+
+
+@pytest.mark.parametrize("existing", ["file", "symlink"])
+def test_the_report_never_replaces_or_follows_an_existing_name(
+    tmp_path: Path, existing: str
+) -> None:
+    data = _write(tmp_path / "in" / "data.ndjson", [RAW])
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    victim = tmp_path / "victim.txt"
+    victim.write_text("untouched", encoding="utf-8")
+    taken = reports / f"{REPORT_NAME}.md"
+    if existing == "file":
+        taken.write_text("untouched", encoding="utf-8")
+    else:
+        taken.symlink_to(victim)
+    (reports / f"{REPORT_NAME}-1.md").write_text("untouched", encoding="utf-8")
+    assert pd.main([str(data), "--report-dir", str(reports)], now=NOW) == 0
+    assert victim.read_text(encoding="utf-8") == "untouched"
+    assert (reports / f"{REPORT_NAME}-1.md").read_text(encoding="utf-8") == "untouched"
+    if existing == "file":
+        assert taken.read_text(encoding="utf-8") == "untouched"
+    written = (reports / f"{REPORT_NAME}-2.md").read_text(encoding="utf-8")
+    assert written.startswith("# Schema inconsistency report")

@@ -52,6 +52,7 @@ import argparse
 import base64
 import binascii
 import contextlib
+import errno
 import importlib
 import json
 import math
@@ -99,6 +100,15 @@ MAX_LOCATIONS = 5
 MAX_JSON_BYTES = 64 * 1024 * 1024  # a `.json` document is read whole: refused above this size
 SKIP_CHUNK_BYTES = 1024 * 1024
 MAX_FINDINGS = 1000  # distinct report rows per table; the rest are counted in an overflow row
+MAX_REPORT_SUFFIX = 1000  # `<name>-<n>.md` tried when the report's name is taken
+# The report is created, never opened: an existing file or a symlink at its name is left alone.
+REPORT_FLAGS = (
+    os.O_WRONLY
+    | os.O_CREAT
+    | os.O_EXCL
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_CLOEXEC", 0)
+)
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 # --- label material ---------------------------------------------------------------------------
@@ -1643,6 +1653,25 @@ def render(report: Report, *, now: datetime, out_dir: Path | None, strict: bool)
     return "\n".join(lines)
 
 
+def write_report(directory: Path, stem: str, text: str) -> Path:
+    """Create `<stem>.md` in `directory`, or `<stem>-<n>.md` if that name is taken (a file, a
+    symlink): never replaces a file and never writes through a link. Raises OSError."""
+    for suffix in range(MAX_REPORT_SUFFIX):
+        path = directory / (f"{stem}.md" if suffix == 0 else f"{stem}-{suffix}.md")
+        try:
+            handle = os.open(path, REPORT_FLAGS, 0o644)
+        except FileExistsError:
+            continue
+        except OSError as error:
+            if error.errno == errno.ELOOP:  # a symlink, on systems that report it this way
+                continue
+            raise
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.write(text)
+        return path
+    raise FileExistsError(errno.EEXIST, "every report name is taken")
+
+
 def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("inputs", nargs="+", type=Path, help="data files or directories")
@@ -1714,13 +1743,17 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
         strict=args.strict,
     )
     report.catalogue_names = None if names is None else len(names)
-    args.report_dir.mkdir(parents=True, exist_ok=True)
-    report_path = (
-        args.report_dir / f"schema-inconsistency-{now.astimezone(UTC):%Y-%m-%dT%H%M%SZ}.md"
-    )
-    report_path.write_text(
-        render(report, now=now, out_dir=args.out, strict=args.strict), encoding="utf-8"
-    )
+    try:
+        args.report_dir.mkdir(parents=True, exist_ok=True)
+        report_path = write_report(
+            args.report_dir,
+            f"schema-inconsistency-{now.astimezone(UTC):%Y-%m-%dT%H%M%SZ}",
+            render(report, now=now, out_dir=args.out, strict=args.strict),
+        )
+    except OSError:
+        # The OS message can quote the (hostile) path; it is not echoed.
+        sys.stderr.write("error: the report could not be written in --report-dir\n")
+        return 2
     labels_left = args.out is None and bool(report.redaction_count)
     sys.stdout.write(
         f"{report.read} read, {report.written} clean, {report.rejected} rejected, "
