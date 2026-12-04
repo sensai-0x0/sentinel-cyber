@@ -44,6 +44,10 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
+# `format` is an annotation unless a checker asserts it: without one `2026-02-30T00:00:00Z` passes
+# the Timestamp pattern. `date-time` is checked through rfc3339-validator (a jsonschema extra).
+FORMAT_CHECKER = Draft202012Validator.FORMAT_CHECKER
+
 # Raw JSON values are attacker-controlled and untyped by nature (python.md allows Any for them).
 Json = Any
 
@@ -331,7 +335,7 @@ class Checker:
 
         def validator(ref: str) -> Draft202012Validator:
             schema = {"$schema": canonical["$schema"], "$ref": f"#/$defs/{ref}", "$defs": defs}
-            return Draft202012Validator(schema)
+            return Draft202012Validator(schema, format_checker=FORMAT_CHECKER)
 
         self.raw = validator("RawRecord")
         self.event = validator("ocsf.Event")
@@ -344,7 +348,9 @@ class Checker:
         if name not in self._sources:
             path = self._source_dir / f"{name}.schema.json"
             schema = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
-            self._sources[name] = Draft202012Validator(schema) if schema else None
+            self._sources[name] = (
+                Draft202012Validator(schema, format_checker=FORMAT_CHECKER) if schema else None
+            )
         return self._sources[name]
 
 
@@ -412,13 +418,15 @@ def check_raw(
         keep = False
     for name in record:
         if name not in CLOUDEVENTS_CONTEXT and name not in SENTINEL_EXTENSIONS:
+            # RawRecord is closed (`unevaluatedProperties: false`): any other attribute, even a
+            # well-formed CloudEvents extension name, breaks the base and the record is rejected.
             valid = EXTENSION_NAME.match(name)
             note(
                 "envelope-unknown-extension" if valid else "envelope-invalid-attribute-name",
-                "inconsistency" if valid else "error",
+                "error",
                 safe_path([name]),
             )
-            keep = keep and bool(valid)
+            keep = False
     for error in checker.raw.iter_errors(record):
         # sentinelsourcetype is reported above with its own code.
         if error.validator == "required" and "sentinelsourcetype" in error.message:

@@ -310,3 +310,23 @@ def test_unexpected_error_becomes_a_finding_without_its_text(
     assert (code, len(clean)) == (1, 1)
     assert "record-internal-error" in report
     assert "attacker-text-in-exception" not in report
+
+
+# --- L3: formats are checked, and severities agree with the schema ----------------------------
+INDICATOR = json.loads((SCENARIO / "indicators.ndjson").read_text(encoding="utf-8").splitlines()[0])
+
+
+def test_invalid_date_time_format_is_rejected(tmp_path: Path) -> None:
+    bad = copy.deepcopy(INDICATOR)
+    bad["valid_from"] = "2026-02-30T00:00:00Z"  # matches the Timestamp pattern; no such day
+    code, report, clean = _run(tmp_path, [bad, INDICATOR])
+    assert (code, len(clean)) == (1, 1)
+    assert "`stix-indicator-format`" in report
+
+
+def test_unknown_extension_is_an_error_like_the_raw_record_schema(tmp_path: Path) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["vendorext"] = "x"
+    code, report, clean = _run(tmp_path, [raw])
+    assert (code, clean) == (1, [])
+    assert "| error | raw | sysmon | `envelope-unknown-extension` |" in report
