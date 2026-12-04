@@ -1,6 +1,8 @@
 # ADR 0013: Fingerprint rule format v1: per-step ATT&CK binding, sequence keys, lock scope, unpublished notes
 
-- Status: Proposed (2026-12-04). It becomes Accepted when the lead merges `docs/plan-0007-p2-format`.
+- Status: Accepted (2026-12-04). The lead merged `docs/plan-0007-p2-format` into develop at `c2f8b0a`
+  and confirmed the status on 2026-12-04. Decided, not built: P0b applies D1–D7 to the library, and
+  P2/P3 build them (plan 0007).
 - Date: 2026-12-04 (revised the same day after the contract-guardian and detection-auditor reviews)
 - Context docs:
   - ADR 0006 (canonical model), ADR 0008 (hybrid cascade), ADR 0009 (pipeline runtime);
