@@ -242,10 +242,15 @@ __marimo__/
 /threat-intel/processed/*
 !/threat-intel/processed/README.md
 
-# Simulator: emitted telemetry stays local; generate it with the emitter (simulator/README.md)
+# Simulator: emitted telemetry and the synthetic-enterprise spec pack stay local;
+# the event-logs dataset is tracked under simulator/
 /simulator/data/*
 !/simulator/data/README.md
+/simulator/sentinel_synthetic_enterprise/
 /simulator/*.zip
+
+# Emitter dataset: too large for GitHub (>100 MB); generate or fetch locally
+/simulator/sentinel_event_logs_dataset/logs/events.jsonl
 
 # Labels are restricted under any spelling; only the harness reads them, from local disk.
 **/ground_truth_restricted/
@@ -262,6 +267,57 @@ __marimo__/
 *.key
 *.p12
 *.pfx
+
+# Private keys, credential stores and tokens (the formats above are not the whole family).
+*.jks
+*.keystore
+*.kdbx
+id_rsa*
+id_ed25519*
+**/secrets/
+*.secret
+*.secrets
+*.token
+.netrc
+.pypirc
+
+# Personal agent and editor settings; may hold local paths, notes or tokens.
+CLAUDE.local.md
+AGENTS.local.md
+.claude/*.local.*
+.vscode/
+.idea/
+*.code-workspace
+
+# OS metadata leaks folder and file names.
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Ground truth under the hyphen spelling too; the underscore spellings are above.
+**/restricted-ground-truth/
+**/ground_truth*.json
+
+# Captured real telemetry: attacker-controlled, possibly PII.
+/captures/
+*.pcap
+*.pcapng
+*.har
+
+# Local Docker state and database files hold real events and intel.
+docker-compose.override.yml
+compose.override.yaml
+**/opensearch-data/
+**/opencti-data/
+**/elasticsearch-data/
+**/redis-data/
+**/minio-data/
+**/rabbitmq-data/
+*.sqlite
+*.sqlite3
+*.db
+*.dump
+*.bak
 
 # Observability store files stay local.
 /observability/data/

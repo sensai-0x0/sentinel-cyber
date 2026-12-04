@@ -536,7 +536,8 @@ Use the `/contract-change` skill. It walks the same steps. In short:
    | Change | Version |
    |---|---|
    | New optional field, new class, new optional object | Additive: same `udm_version` ("2"). Add a line to the schema `$comment` changelog. |
-   | Rename, removal, type change, new required field, changed meaning, OCSF version bump | New `schemas/udm/v<N+1>/` beside v2. Consumers read both until the producer has rolled out. |
+   | Tightening (a smaller enum, a stricter pattern, a length or range bound; same meaning), when every producer in this repository already satisfies it **and** no consumer outside this repository reads the version | Same `udm_version`. Add a changelog entry with the date, what was narrowed, the evidence that every in-repository producer conforms, and the rollout order: consumers first (`sentinel-pipeline`, `sentinel-udm`), then producers. ADR 0003, amendment of 2026-12-04. |
+   | Rename, removal, type change, new required field, changed meaning, OCSF version bump, or a tightening that fails either condition | New `schemas/udm/v<N+1>/` beside v2. Consumers read both until the producer has rolled out. |
 
 2. **Schema first.** Edit `schemas/udm/v2/udm.schema.json`. Prefer an existing OCSF or STIX
    attribute. Never redefine an OCSF or STIX field. Sentinel-specific fields go only in

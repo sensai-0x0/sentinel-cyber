@@ -47,11 +47,14 @@ if [[ "$scope" == all || "$scope" == python ]]; then
   run "pytest obs"      uv run --quiet --package sentinel-obs      pytest -q observability
   # The shared log normaliser through its Python binding: the same vectors the Rust tests run.
   run "pytest log"      uv run --quiet --package sentinel-log      pytest -q shared/log-normalizer/python
-  # The simulator is its own project (not a workspace member yet): run its tests in isolation.
-  run "pytest simulator" bash -c 'cd simulator && uv run --quiet --isolated --no-project \
-    --with pytest --with pyyaml --with "pydantic>=2.8" --with pydantic-settings --with tzdata \
-    --with "jsonschema>=4.26" \
-    -- python -m pytest -q -p no:cacheprovider tests'
+  # simulator/ is its own uv project (own lockfile, ruff and mypy config), so its gates run from
+  # that directory rather than through the root workspace.
+  sim() { (cd simulator && uv run --quiet --locked "$@"); }
+  run "simulator sync"   bash -c 'cd simulator && uv sync --quiet --locked'
+  run "simulator ruff"   sim ruff check emitter tests
+  run "simulator format" sim ruff format --check emitter tests
+  run "simulator mypy"   sim mypy emitter tests
+  run "simulator pytest" sim pytest -q -m "not integration"
 fi
 
 if [[ "$scope" == all || "$scope" == data ]]; then

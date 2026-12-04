@@ -717,7 +717,10 @@ pub struct SourceType(String);
 
 /// Not a valid source type key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("source type must match ^[a-z0-9]+(-[a-z0-9]+)*$ and be at most 64 bytes")]
+#[error(
+    "source type must match ^[a-z0-9]+(-[a-z0-9]+)*$ and be at most {} bytes",
+    SourceType::MAX_LEN
+)]
 pub struct SourceTypeError;
 
 impl SourceType {
@@ -1103,6 +1106,13 @@ mod tests {
     #[test]
     fn source_types_are_at_most_64_bytes() {
         assert_eq!(SourceType::MAX_LEN, 64);
+        // The error states the bound the check uses.
+        assert!(
+            SourceTypeError
+                .to_string()
+                .ends_with(&format!("at most {} bytes", SourceType::MAX_LEN)),
+            "{SourceTypeError}"
+        );
         let longest = "a".repeat(64);
         assert!(SourceType::try_from(longest.as_str()).is_ok());
         let hyphenated = format!("{}-b", "a".repeat(63));

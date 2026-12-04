@@ -210,7 +210,7 @@ mod tests {
     fn compiles_and_masks_values() {
         let schema = UdmSchema::load().unwrap();
         let errors = schema.errors("Entity", &serde_json::json!({"id": "ent--\u{1b}evil"}));
-        assert!(!errors.is_empty());
+        assert!(!errors.is_empty(), "expected schema errors, got none");
         assert!(errors.iter().all(|e| !e.contains("evil")), "{errors:?}");
     }
 }

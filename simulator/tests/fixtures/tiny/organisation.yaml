@@ -1,0 +1,31 @@
+# A five-person, six-endpoint organisation: enough to exercise every generator quickly.
+name: Tiny Synthetic Holdings
+domain: tiny.example
+netbios: TINY
+endpoints: { windows: 4, macos: 1, linux: 1 }
+customers: 10
+financial_transactions: 10
+azure_resource_groups: 2
+sharepoint_sites: 2
+
+timezones:
+  Australia/Sydney: 1.0
+
+roles:
+  customer_support:
+    count: 3
+    department: customer_operations
+    tasks_per_hour: 6
+    activities: { crm_case: 6, mail: 2, teams: 1, sharepoint: 1, web: 1 }
+    apps: [browser, office-suite, teams]
+  finance_analyst:
+    count: 2
+    department: finance
+    tasks_per_hour: 5
+    activities: { txn_review: 5, invoice_approval: 2, purchase_order: 1, mail: 2, sharepoint: 1 }
+    apps: [browser, office-suite, teams]
+  service_account:
+    count: 1
+    department: platform_operations
+    kind: service
+    jobs: { db_sync: 3, azure_inventory: 2, backup: 1, health_check: 3 }

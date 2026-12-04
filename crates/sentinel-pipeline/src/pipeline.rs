@@ -10,8 +10,10 @@
 //!   block reaches the source, which stops reading (back-pressure).
 //! - A semaphore of 4W permits is taken when a batch is dispatched and released only when the
 //!   merge hands it on in order, so a slow batch cannot make the merge buffer grow.
-//! - A second semaphore, over body bytes (in KiB), is taken at dispatch and released when the
-//!   batch's epoch commits, so the bytes in flight stay within `inflight.max_bytes`.
+//! - A second semaphore, over bytes (in KiB), is taken at dispatch and released when the
+//!   batch's epoch commits: each segment is charged its body bytes × (1 + `output_factor`), for
+//!   the bodies and the outputs made from them, and the charges stay within `inflight.max_bytes`
+//!   ([`crate::InflightConfig`] says exactly what that does and does not bound).
 //! - The source task owns the source. It serves the commit controller's commit requests while
 //!   it reads or waits, so a full pipeline never deadlocks against a pending commit.
 //! - Epochs commit strictly in order: dead letters published and confirmed, messages published
@@ -23,6 +25,9 @@
 //! - A suspect record (its last delivery) is isolated (plan 0007 §5.3): the source task splits
 //!   its batch around it, waits until everything dispatched before it is committed, dispatches
 //!   it alone in its own epoch, and dispatches nothing after it until it is committed.
+//!   While it waits, it asks the commit controller to close the open epoch through the last
+//!   batch it dispatched (a `watch` of that sequence number), so it never waits for the
+//!   epoch timer.
 //! - A watchdog ends the run with [`RunEnd::Stalled`] when a record runs longer than
 //!   `watchdog.record_budget_ms`, or a batch goes missing from the merge that long.
 
@@ -40,7 +45,7 @@ use tracing::{debug, info, warn};
 
 use crate::backoff::Backoff;
 use crate::classify::ClassifyPolicy;
-use crate::config::{ConfigError, PipelineConfig};
+use crate::config::{ConfigError, InflightConfig, PipelineConfig};
 use crate::dead_letter::{DeadLetter, DeadLetterKind, DeadLetterReason, Stage};
 use crate::health::Health;
 use crate::merge::{InOrder, MergeError};
@@ -166,7 +171,7 @@ enum Phase {
 /// (plan 0007 §5.3).
 struct Segment {
     records: Vec<InputRecord>,
-    /// The records' body bytes.
+    /// The records' charge: body bytes × (1 + `output_factor`).
     bytes: u64,
     token: CommitToken,
     /// A suspect, alone: everything dispatched before it is committed before it is dispatched,
@@ -176,29 +181,43 @@ struct Segment {
     close_after: bool,
 }
 
-/// Split `batch` around its suspect records. Without one (the common case) the batch is a
-/// single segment, with no copy.
+/// Split `batch` around its suspect records, and wherever the next record would take a segment's
+/// charge ([`InflightConfig::charge`]) over the whole in-flight budget, so no segment of more
+/// than one record exceeds the budget. Without a cut (the common case) the batch is a single segment, with no copy.
 fn segments<S: Source>(
     source: &S,
     policy: &ClassifyPolicy,
+    inflight: &InflightConfig,
     batch: SourceBatch,
     out: &mut VecDeque<Segment>,
 ) {
     let n = batch.records.len();
-    let mut cuts: Vec<(usize, bool)> = Vec::new();
+    let max_bytes = inflight.max_bytes;
+    // (end, isolated, charge) of each segment but the last.
+    let mut cuts: Vec<(usize, bool, u64)> = Vec::new();
     let mut start = 0;
+    let mut bytes = 0u64;
     for (i, record) in batch.records.iter().enumerate() {
+        let len = inflight.charge(record.body.len() as u64);
         if policy.is_suspect(&record.meta) {
             if i > start {
-                cuts.push((i, false));
+                cuts.push((i, false, bytes));
             }
-            cuts.push((i + 1, true));
+            cuts.push((i + 1, true, len));
             start = i + 1;
+            bytes = 0;
+            continue;
         }
+        if i > start && bytes.saturating_add(len) > max_bytes {
+            cuts.push((i, false, bytes));
+            start = i;
+            bytes = 0;
+        }
+        bytes = bytes.saturating_add(len);
     }
     if cuts.is_empty() {
         out.push_back(Segment {
-            bytes: body_bytes(&batch.records),
+            bytes,
             records: batch.records,
             token: batch.commit,
             isolated: false,
@@ -207,11 +226,11 @@ fn segments<S: Source>(
         return;
     }
     if start < n {
-        cuts.push((n, false));
+        cuts.push((n, false, bytes));
     }
     let tokens: Vec<CommitToken> = cuts
         .iter()
-        .map(|(end, _)| {
+        .map(|(end, _, _)| {
             if *end == n {
                 batch.commit.clone()
             } else {
@@ -221,23 +240,17 @@ fn segments<S: Source>(
         .collect();
     let mut records = batch.records.into_iter();
     let mut taken = 0;
-    for (k, ((end, isolated), token)) in cuts.iter().zip(tokens).enumerate() {
-        let before_suspect = cuts.get(k + 1).is_some_and(|(_, next)| *next);
-        let records: Vec<InputRecord> = records.by_ref().take(end - taken).collect();
+    for (k, ((end, isolated, bytes), token)) in cuts.iter().zip(tokens).enumerate() {
+        let before_suspect = cuts.get(k + 1).is_some_and(|(_, next, _)| *next);
         out.push_back(Segment {
-            bytes: body_bytes(&records),
-            records,
+            records: records.by_ref().take(end - taken).collect(),
+            bytes: *bytes,
             token,
             isolated: *isolated,
             close_after: *isolated || before_suspect,
         });
         taken = *end;
     }
-}
-
-/// The body bytes of `records`.
-fn body_bytes(records: &[InputRecord]) -> u64 {
-    records.iter().map(|r| r.body.len() as u64).sum()
 }
 
 /// A share of the in-flight byte budget, in KiB permits. Dropping it gives the bytes back.
@@ -263,8 +276,9 @@ impl ByteBudget {
         }
     }
 
-    /// Permits for `bytes`, rounded up, and never more than the whole budget, so one batch
-    /// larger than the budget still goes through, alone.
+    /// Permits for `bytes`, rounded up, and never more than the whole budget. Segments are cut
+    /// to fit the budget ([`segments`]), so only rounding (a segment within 1 KiB of the whole
+    /// budget) meets the cap; it then goes through alone rather than deadlock.
     fn permits_for(&self, bytes: u64) -> u32 {
         u32::try_from(bytes.div_ceil(1024))
             .unwrap_or(u32::MAX)
@@ -315,7 +329,7 @@ impl<F: EventFn> Pipeline<F> {
         policy: ClassifyPolicy,
         event_fn: F,
     ) -> Result<Self, ConfigError> {
-        config.validate_with(policy.max_record_bytes)?;
+        config.validate_with(&policy)?;
         Ok(Self {
             config,
             policy,
@@ -348,6 +362,8 @@ impl<F: EventFn> Pipeline<F> {
             mpsc::channel::<Processed<F::Output>>(self.config.commit.queue_batches.get());
         let (commit_tx, commit_rx) = mpsc::channel::<CommitRequest>(1);
         let (phase_tx, phase_rx) = watch::channel(Phase::Running);
+        // Held here, not by the source task, so the controller never sees it close mid-run.
+        let (flush_tx, flush_rx) = watch::channel::<Option<u64>>(None);
         let window = Arc::new(Semaphore::new(4 * workers));
         let budget = ByteBudget::new(self.config.inflight.max_bytes);
         let progress = Arc::new(Watch::new(workers));
@@ -371,6 +387,7 @@ impl<F: EventFn> Pipeline<F> {
             window,
             budget,
             phase: phase_rx.clone(),
+            flush: &flush_tx,
         }
         .run(source, dispatch_tx, commit_rx);
         let merge_task = merge(
@@ -385,6 +402,7 @@ impl<F: EventFn> Pipeline<F> {
             metrics: &self.metrics,
             health: &self.health,
             phase: phase_rx,
+            flush: flush_rx,
         }
         .run(sink, ordered_rx, commit_tx);
 
@@ -398,12 +416,9 @@ impl<F: EventFn> Pipeline<F> {
 
         let phase = *phase_tx.borrow();
         // After an abort a worker may be stuck in a record (a hang is not a panic); joining it
-        // would defeat the deadline, so the threads are left to the process exit.
-        let panicked = if phase == Phase::Abort {
-            0
-        } else {
-            join_workers(handles).await
-        };
+        // would defeat the deadline, so only the threads that already ended are joined, and the
+        // rest are left to the process exit. A worker that died still counts (re-review L-a).
+        let panicked = join_workers(handles, phase == Phase::Abort).await;
         let uncommitted = self.metrics.uncommitted_records();
         let end = if let Err(fault) = merged.and(committed) {
             RunEnd::Fault(fault)
@@ -494,11 +509,13 @@ impl<F: EventFn> Pipeline<F> {
     }
 }
 
-/// Join the worker threads off the runtime; the number that panicked.
-async fn join_workers(handles: Vec<JoinHandle<()>>) -> usize {
+/// Join the worker threads off the runtime (with `finished_only`, only those that have ended,
+/// so the join never blocks); the number that panicked.
+async fn join_workers(handles: Vec<JoinHandle<()>>, finished_only: bool) -> usize {
     let joined = tokio::task::spawn_blocking(move || {
         handles
             .into_iter()
+            .filter(|handle| !finished_only || handle.is_finished())
             .map(JoinHandle::join)
             .filter(Result::is_err)
             .count()
@@ -517,9 +534,27 @@ struct Worker<F: EventFn> {
     watch: Arc<Watch>,
 }
 
+/// Clears a worker's watchdog slot however the worker ends, a panic included, so the watchdog
+/// never takes a dead worker's lost batch for one in progress (security re-review L-a): it then
+/// sees the merge waiting for that batch, and the run ends with the worker counted as panicked.
+struct SlotGuard<'a> {
+    watch: &'a Watch,
+    index: usize,
+}
+
+impl Drop for SlotGuard<'_> {
+    fn drop(&mut self) {
+        self.watch.batch_handed_on(self.index);
+    }
+}
+
 impl<F: EventFn> Worker<F> {
     /// Process whole batches until the dispatch channel closes or the merge is gone.
     fn run(self) {
+        let _slot = SlotGuard {
+            watch: &self.watch,
+            index: self.index,
+        };
         loop {
             // The lock is per batch, never per event; a waiting worker holds it while idle.
             let next = self
@@ -682,6 +717,8 @@ struct SourceTask<'a> {
     window: Arc<Semaphore>,
     budget: ByteBudget,
     phase: watch::Receiver<Phase>,
+    /// Ask the commit controller to close the open epoch through this batch sequence number.
+    flush: &'a watch::Sender<Option<u64>>,
 }
 
 /// What the source task waits for next, besides commit requests and phase changes.
@@ -788,6 +825,33 @@ impl SourceTask<'_> {
         Duration::from_millis(self.config.commit.source_commit_timeout_ms)
     }
 
+    /// Waiting for everything dispatched before `seq` to commit: ask the controller to close
+    /// the open epoch through batch `seq − 1` now, not when its timer fires (security re-review
+    /// M-b). Sends only when that raises the request, so a repeated wait is free.
+    fn flush_through(&self, seq: u64) {
+        let Some(through) = seq.checked_sub(1) else {
+            return;
+        };
+        self.flush.send_if_modified(|asked| {
+            let raise = *asked < Some(through);
+            if raise {
+                *asked = Some(through);
+            }
+            raise
+        });
+    }
+
+    /// Queue a batch for dispatch, cut into segments that fit the byte budget.
+    fn queue<S: Source>(&self, source: &S, batch: SourceBatch, out: &mut Outbox) {
+        segments(
+            source,
+            self.policy,
+            &self.config.inflight,
+            batch,
+            &mut out.pending,
+        );
+    }
+
     /// Commit for the controller; `true` if the source committed.
     async fn serve<S: Source>(&self, source: &mut S, request: CommitRequest) -> bool {
         let after = self.commit_timeout();
@@ -828,6 +892,9 @@ impl SourceTask<'_> {
             let need = out
                 .need(&self.budget)
                 .unwrap_or_else(|| retry_at.map_or(Need::Batch, Need::RetryAt));
+            if matches!(need, Need::Quiet) {
+                self.flush_through(out.seq);
+            }
             if matches!(need, Need::Permit | Need::Bytes(_) | Need::Slot) && blocked_since.is_none()
             {
                 blocked_since = Some(Instant::now());
@@ -877,7 +944,7 @@ impl SourceTask<'_> {
                 Step::Batch(Ok(Some(batch))) => {
                     backoff.reset();
                     self.health.set_source(source.health());
-                    segments(source, self.policy, batch, &mut out.pending);
+                    self.queue(source, batch, &mut out);
                 }
                 Step::Batch(Ok(None)) => {
                     self.health.set_source(source.health());
@@ -913,6 +980,8 @@ struct Epoch<O> {
     records: u64,
     outputs: Vec<O>,
     dead_letters: Vec<DeadLetter>,
+    /// The first batch's sequence number.
+    first: Option<u64>,
     /// The last batch's token and sequence number.
     last: Option<(CommitToken, u64)>,
     closes_at: Option<Instant>,
@@ -927,6 +996,7 @@ impl<O> Epoch<O> {
             records: 0,
             outputs: Vec::new(),
             dead_letters: Vec::new(),
+            first: None,
             last: None,
             closes_at: None,
             bytes: Vec::new(),
@@ -937,17 +1007,39 @@ impl<O> Epoch<O> {
         if self.closes_at.is_none() {
             self.closes_at = Some(Instant::now() + interval);
         }
+        self.first.get_or_insert(batch.seq);
         self.records += batch.records;
         self.outputs.extend(batch.outputs);
         self.dead_letters.extend(batch.dead_letters);
         self.last = Some((batch.token, batch.seq));
         self.bytes.push(batch.bytes);
     }
+
+    /// Where a request to close through batch `through` stands against this epoch.
+    fn flush(&self, through: u64) -> Flush {
+        match (self.first, &self.last) {
+            (Some(first), _) if first > through => Flush::Stale,
+            (Some(_), Some((_, last))) if *last >= through => Flush::Now,
+            _ => Flush::Later,
+        }
+    }
+}
+
+/// A flush request against the open epoch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Flush {
+    /// The epoch holds the batch: close it.
+    Now,
+    /// The batch has not reached the epoch yet.
+    Later,
+    /// An earlier epoch held the batch and has closed.
+    Stale,
 }
 
 /// What woke the commit controller.
 enum Wake<O> {
     Timer,
+    Flush,
     Input(Option<Processed<O>>),
 }
 
@@ -956,6 +1048,8 @@ struct CommitController<'a> {
     metrics: &'a Metrics,
     health: &'a Health,
     phase: watch::Receiver<Phase>,
+    /// The source task's requests to close the open epoch through a batch.
+    flush: watch::Receiver<Option<u64>>,
 }
 
 /// The run was aborted mid-commit.
@@ -977,11 +1071,15 @@ impl CommitController<'_> {
         self.health.set_sink(sink.health());
         let interval = Duration::from_millis(self.config.commit.interval_ms);
         let mut epoch = Epoch::new();
+        // A flush request not yet met: close the epoch once it holds this batch.
+        let mut flush: Option<u64> = None;
         loop {
             let closes_at = epoch.closes_at;
             let wake = tokio::select! {
                 biased;
                 () = aborted(&mut self.phase) => return (sink, Ok(())),
+                // The sender lives as long as the run, so this never fails before it ends.
+                Ok(()) = self.flush.changed() => Wake::Flush,
                 () = async {
                     match closes_at {
                         Some(at) => sleep_until(at).await,
@@ -992,6 +1090,10 @@ impl CommitController<'_> {
             };
             let close = match wake {
                 Wake::Timer => true,
+                Wake::Flush => {
+                    flush = *self.flush.borrow_and_update();
+                    false
+                }
                 Wake::Input(None) => {
                     // Input finished: commit the last epoch, then stop.
                     let result = self.commit(&mut sink, epoch, &commit_tx).await;
@@ -1011,6 +1113,18 @@ impl CommitController<'_> {
                     close_after || epoch.records >= self.config.commit.max_records
                 }
             };
+            let flush_now = match flush.map(|through| epoch.flush(through)) {
+                Some(Flush::Now) => {
+                    flush = None;
+                    true
+                }
+                Some(Flush::Stale) => {
+                    flush = None;
+                    false
+                }
+                Some(Flush::Later) | None => false,
+            };
+            let close = close || flush_now;
             if close && let Some(end) = self.close(&mut sink, &mut epoch, &commit_tx).await {
                 return (sink, end);
             }
@@ -1186,5 +1300,108 @@ impl CommitController<'_> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::MemorySource;
+    use crate::record::RecordMeta;
+
+    fn processed(seq: u64, budget: &Arc<Semaphore>) -> Processed<u64> {
+        Processed {
+            seq,
+            records: 1,
+            outputs: vec![seq],
+            dead_letters: Vec::new(),
+            token: CommitToken::Memory(seq + 1),
+            permit: None,
+            bytes: Bytes {
+                bytes: 1,
+                _permit: Arc::clone(budget).try_acquire_owned().unwrap(),
+            },
+            isolated: false,
+            close_after: false,
+        }
+    }
+
+    /// Security re-review M-a (1): a batch is cut wherever the next record would take a
+    /// segment over the budget, as well as around suspects; each cut commits a prefix.
+    #[test]
+    fn segments_are_cut_at_the_byte_budget_and_around_suspects() {
+        let suspect = RecordMeta {
+            delivery_count: Some(4),
+            redelivered: true,
+            ..RecordMeta::default()
+        };
+        let policy = ClassifyPolicy {
+            delivery_limit: Some(5),
+            ..ClassifyPolicy::source_built(100)
+        };
+        // Body lengths; `S` marks the suspect.
+        let lens = [40, 40, 40, 10, 100, 30, 30, 30];
+        let records = lens
+            .iter()
+            .enumerate()
+            .map(|(i, len)| {
+                let record = InputRecord::new(vec![0; *len]);
+                if i == 4 {
+                    record.with_meta(suspect.clone())
+                } else {
+                    record
+                }
+            })
+            .collect();
+        // Records 10..18 of the source, so the batch's own token is Memory(18).
+        let batch = SourceBatch {
+            records,
+            commit: CommitToken::Memory(18),
+        };
+        let source = MemorySource::from_records(Vec::new());
+        let mut out = VecDeque::new();
+        let inflight = InflightConfig {
+            max_bytes: 100,
+            output_factor: 0,
+        };
+        segments(&source, &policy, &inflight, batch, &mut out);
+        let got: Vec<(usize, u64, CommitToken, bool, bool)> = out
+            .iter()
+            .map(|s| {
+                (
+                    s.records.len(),
+                    s.bytes,
+                    s.token.clone(),
+                    s.isolated,
+                    s.close_after,
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (2, 80, CommitToken::Memory(12), false, false),
+                (2, 50, CommitToken::Memory(14), false, true),
+                (1, 100, CommitToken::Memory(15), true, true),
+                (3, 90, CommitToken::Memory(18), false, false),
+            ]
+        );
+    }
+
+    /// Security re-review M-b: a flush closes the epoch once it holds the batch, waits while
+    /// the batch is still in a worker, and is dropped once an earlier epoch closed with it.
+    #[test]
+    fn a_flush_closes_the_epoch_that_holds_its_batch() {
+        let budget = Arc::new(Semaphore::new(8));
+        let interval = Duration::from_secs(1);
+        let mut epoch = Epoch::new();
+        assert_eq!(epoch.flush(3), Flush::Later, "empty: not arrived yet");
+        epoch.add(processed(2, &budget), interval);
+        assert_eq!(epoch.flush(3), Flush::Later);
+        assert_eq!(epoch.flush(1), Flush::Stale);
+        epoch.add(processed(3, &budget), interval);
+        assert_eq!(epoch.flush(3), Flush::Now);
+        assert_eq!(epoch.flush(2), Flush::Now);
+        assert_eq!(epoch.flush(4), Flush::Later);
     }
 }

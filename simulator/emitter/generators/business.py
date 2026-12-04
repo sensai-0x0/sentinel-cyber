@@ -19,7 +19,12 @@ class Workload(StrEnum):
     TEAMS = "MicrosoftTeams"
 
 
-_RECORD_TYPES = {Workload.EXCHANGE: 50, Workload.SHAREPOINT: 6, Workload.ONEDRIVE: 6, Workload.TEAMS: 25}
+_RECORD_TYPES = {
+    Workload.EXCHANGE: 50,
+    Workload.SHAREPOINT: 6,
+    Workload.ONEDRIVE: 6,
+    Workload.TEAMS: 25,
+}
 
 
 def m365(

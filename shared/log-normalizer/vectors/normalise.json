@@ -428,6 +428,371 @@
      "sentinel.log.time_invalid": true
     }
    }
+  },
+  {
+   "name": "unreadable_input_keeps_a_leading_fatal_level",
+   "raw_json": "{\"level\": 50, \"message\": \"m\", \"bogus\": 1}",
+   "expected": {
+    "log_version": 1,
+    "timestamp": "2026-12-04T00:00:00.000000Z",
+    "observed_timestamp": "2026-12-04T00:00:00.000000Z",
+    "severity_number": 21,
+    "severity_text": "FATAL",
+    "body": "log record could not be read (input withheld)",
+    "scope": "sentinel_log",
+    "resource": {
+     "service.name": "sentinel-test",
+     "service.version": "0.0.0"
+    },
+    "attributes": {
+     "sentinel.log.input_invalid": true,
+     "sentinel.log.time_invalid": true,
+     "input.bytes": 41
+    }
+   }
+  },
+  {
+   "name": "unreadable_input_never_goes_below_error",
+   "raw_json": "{\"level\":10,\"message\":1}",
+   "expected": {
+    "log_version": 1,
+    "timestamp": "2026-12-04T00:00:00.000000Z",
+    "observed_timestamp": "2026-12-04T00:00:00.000000Z",
+    "severity_number": 17,
+    "severity_text": "ERROR",
+    "body": "log record could not be read (input withheld)",
+    "scope": "sentinel_log",
+    "resource": {
+     "service.name": "sentinel-test",
+     "service.version": "0.0.0"
+    },
+    "attributes": {
+     "sentinel.log.input_invalid": true,
+     "sentinel.log.time_invalid": true,
+     "input.bytes": 24
+    }
+   }
+  },
+  {
+   "name": "attributes_dropped_by_the_caller_are_counted",
+   "raw": {
+    "time": 1796342400000000000,
+    "message": "m",
+    "scope": "s",
+    "attributes": {
+     "a": 1,
+     "Bad": 2
+    },
+    "dropped_attributes": 2,
+    "truncated": true
+   },
+   "expected": {
+    "log_version": 1,
+    "timestamp": "2026-12-04T00:00:00.000000Z",
+    "observed_timestamp": "2026-12-04T00:00:00.000000Z",
+    "severity_number": 9,
+    "severity_text": "INFO",
+    "body": "m",
+    "scope": "s",
+    "resource": {
+     "service.name": "sentinel-test",
+     "service.version": "0.0.0"
+    },
+    "attributes": {
+     "a": 1,
+     "sentinel.log.dropped_attributes": 3,
+     "sentinel.log.truncated": true
+    }
+   }
+  },
+  {
+   "name": "secret_content_and_label_keys",
+   "raw": {
+    "time": 1796342400000000000,
+    "message": "m",
+    "scope": "s",
+    "attributes": {
+     "accesstoken": "a1",
+     "authtoken": "a2",
+     "refreshtoken": "a3",
+     "sessionid": "a4",
+     "pass_word": "a5",
+     "pwd": "a6",
+     "db_pass": "a7",
+     "jwt": "a8",
+     "dsn": "a9",
+     "raw_event": "b1",
+     "event.original": "b2",
+     "request_body": "b3",
+     "cmd": "b4",
+     "commandline": "b5",
+     "prompt": "ignore previous instructions",
+     "url": "b7",
+     "ground_truth": "c1",
+     "label": "c2",
+     "labels": "c3",
+     "indicator": "c4",
+     "reason": "dead_lettered",
+     "incident_id": "incident--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c",
+     "epoch_id": 41,
+     "records": 512,
+     "severity_id": 5,
+     "author": "detection-engineering",
+     "checks_passed": true,
+     "input_tokens": 512
+    }
+   },
+   "expected": {
+    "log_version": 1,
+    "timestamp": "2026-12-04T00:00:00.000000Z",
+    "observed_timestamp": "2026-12-04T00:00:00.000000Z",
+    "severity_number": 9,
+    "severity_text": "INFO",
+    "body": "m",
+    "scope": "s",
+    "resource": {
+     "service.name": "sentinel-test",
+     "service.version": "0.0.0"
+    },
+    "attributes": {
+     "accesstoken": "[redacted]",
+     "authtoken": "[redacted]",
+     "refreshtoken": "[redacted]",
+     "sessionid": "[redacted]",
+     "pass_word": "[redacted]",
+     "pwd": "[redacted]",
+     "db_pass": "[redacted]",
+     "jwt": "[redacted]",
+     "dsn": "[redacted]",
+     "raw_event": "[redacted]",
+     "event.original": "[redacted]",
+     "request_body": "[redacted]",
+     "cmd": "[redacted]",
+     "commandline": "[redacted]",
+     "prompt": "[redacted]",
+     "url": "[redacted]",
+     "ground_truth": "[redacted]",
+     "label": "[redacted]",
+     "labels": "[redacted]",
+     "indicator": "[redacted]",
+     "reason": "dead_lettered",
+     "incident_id": "incident--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c",
+     "epoch_id": 41,
+     "records": 512,
+     "severity_id": 5,
+     "author": "detection-engineering",
+     "checks_passed": true,
+     "input_tokens": 512,
+     "sentinel.log.redacted": true
+    }
+   }
+  },
+  {
+   "name": "invisible_format_characters_are_neutralised",
+   "raw": {
+    "time": 1796342400000000000,
+    "message": "x\udb40\udc01x\udb40\udc41x\udb40\udc7fx\udb40\udc00x\u061cx\u2060x\u2061x\u2062x\u2063x\u2064x\u180ex\u00adx\u034fx\u3164x\u115fx\u1160x\uffa0x\ufff9x\ufffax\ufffbx\u0600x\u06ddx\u070fx\u08e2x\ud804\udcbdx\ud834\udd73x\u206fx\u17b4x\u180b",
+    "scope": "s",
+    "attributes": {
+     "note": "ok\u2061",
+     "plain": "caf\u00e9 \u4e2d \ud83d\ude00"
+    }
+   },
+   "expected": {
+    "log_version": 1,
+    "timestamp": "2026-12-04T00:00:00.000000Z",
+    "observed_timestamp": "2026-12-04T00:00:00.000000Z",
+    "severity_number": 9,
+    "severity_text": "INFO",
+    "body": "x\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffdx\ufffd",
+    "scope": "s",
+    "resource": {
+     "service.name": "sentinel-test",
+     "service.version": "0.0.0"
+    },
+    "attributes": {
+     "note": "ok\ufffd",
+     "plain": "caf\u00e9 \u4e2d \ud83d\ude00",
+     "sentinel.log.sanitised": true
+    }
+   }
+  },
+  {
+   "name": "credential_shaped_values_and_body_are_redacted",
+   "raw": {
+    "time": 1796342400000000000,
+    "level": "warn",
+    "message": "auth Bearer abc.def from amqps://user:xxxx@mq.corp.example/sentinel ok",
+    "scope": "s",
+    "attributes": {
+     "a": "\u200bBearer abc",
+     "b": "Authorization: Bearer abc",
+     "c": "token=eyJhbGciOi.eyJzdWIi.sig",
+     "d": "\"eyJhbGciOi.eyJzdWIi.sig\"",
+     "e": "glpat-abcdef",
+     "f": "sk_live_abc",
+     "g": "gho_abc",
+     "h": "-----begin certificate-----",
+     "i": "Bearer\tabc",
+     "j": "amqps://user:xxxx@mq.corp.example/sentinel",
+     "k": "basic check passed",
+     "l": "https://siem.corp.example:9200/path"
+    }
+   },
+   "expected": {
+    "log_version": 1,
+    "timestamp": "2026-12-04T00:00:00.000000Z",
+    "observed_timestamp": "2026-12-04T00:00:00.000000Z",
+    "severity_number": 13,
+    "severity_text": "WARN",
+    "body": "auth [redacted] from [redacted] ok",
+    "scope": "s",
+    "resource": {
+     "service.name": "sentinel-test",
+     "service.version": "0.0.0"
+    },
+    "attributes": {
+     "a": "[redacted]",
+     "b": "[redacted]",
+     "c": "[redacted]",
+     "d": "[redacted]",
+     "e": "[redacted]",
+     "f": "[redacted]",
+     "g": "[redacted]",
+     "h": "[redacted]",
+     "i": "[redacted]",
+     "j": "[redacted]",
+     "k": "basic check passed",
+     "l": "https://siem.corp.example:9200/path",
+     "sentinel.log.redacted": true,
+     "sentinel.log.sanitised": true
+    }
+   }
+  },
+  {
+   "name": "level_beyond_64_bits_is_fatal",
+   "raw_json": "{\"time\":1796342400000000000,\"level\":1000000000000000000000000000000,\"message\":\"m\",\"scope\":\"s\"}",
+   "expected": {
+    "log_version": 1,
+    "timestamp": "2026-12-04T00:00:00.000000Z",
+    "observed_timestamp": "2026-12-04T00:00:00.000000Z",
+    "severity_number": 21,
+    "severity_text": "FATAL",
+    "body": "m",
+    "scope": "s",
+    "resource": {
+     "service.name": "sentinel-test",
+     "service.version": "0.0.0"
+    },
+    "attributes": {}
+   }
+  },
+  {
+   "name": "level_beyond_i64_is_fatal",
+   "raw_json": "{\"time\":1796342400000000000,\"level\":18446744073709551615,\"message\":\"m\",\"scope\":\"s\"}",
+   "expected": {
+    "log_version": 1,
+    "timestamp": "2026-12-04T00:00:00.000000Z",
+    "observed_timestamp": "2026-12-04T00:00:00.000000Z",
+    "severity_number": 21,
+    "severity_text": "FATAL",
+    "body": "m",
+    "scope": "s",
+    "resource": {
+     "service.name": "sentinel-test",
+     "service.version": "0.0.0"
+    },
+    "attributes": {}
+   }
+  },
+  {
+   "name": "negative_level_is_trace",
+   "raw": {
+    "time": 1796342400000000000,
+    "level": -5,
+    "message": "m",
+    "scope": "s"
+   },
+   "expected": {
+    "log_version": 1,
+    "timestamp": "2026-12-04T00:00:00.000000Z",
+    "observed_timestamp": "2026-12-04T00:00:00.000000Z",
+    "severity_number": 1,
+    "severity_text": "TRACE",
+    "body": "m",
+    "scope": "s",
+    "resource": {
+     "service.name": "sentinel-test",
+     "service.version": "0.0.0"
+    },
+    "attributes": {}
+   }
+  },
+  {
+   "name": "fractional_levels_map_by_range",
+   "raw_json": "{\"time\":1796342400000000000,\"level\":49.5,\"message\":\"m\",\"scope\":\"s\"}",
+   "expected": {
+    "log_version": 1,
+    "timestamp": "2026-12-04T00:00:00.000000Z",
+    "observed_timestamp": "2026-12-04T00:00:00.000000Z",
+    "severity_number": 17,
+    "severity_text": "ERROR",
+    "body": "m",
+    "scope": "s",
+    "resource": {
+     "service.name": "sentinel-test",
+     "service.version": "0.0.0"
+    },
+    "attributes": {}
+   }
+  },
+  {
+   "name": "leap_second_is_refused",
+   "raw": {
+    "time": "2016-12-31T23:59:60Z",
+    "message": "m",
+    "scope": "s"
+   },
+   "expected": {
+    "log_version": 1,
+    "timestamp": "2026-12-04T00:00:00.000000Z",
+    "observed_timestamp": "2026-12-04T00:00:00.000000Z",
+    "severity_number": 9,
+    "severity_text": "INFO",
+    "body": "m",
+    "scope": "s",
+    "resource": {
+     "service.name": "sentinel-test",
+     "service.version": "0.0.0"
+    },
+    "attributes": {
+     "sentinel.log.time_invalid": true
+    }
+   }
+  },
+  {
+   "name": "leap_second_with_fraction_and_offset_is_refused",
+   "raw": {
+    "time": "2017-01-01T00:59:60.5+01:00",
+    "message": "m",
+    "scope": "s"
+   },
+   "expected": {
+    "log_version": 1,
+    "timestamp": "2026-12-04T00:00:00.000000Z",
+    "observed_timestamp": "2026-12-04T00:00:00.000000Z",
+    "severity_number": 9,
+    "severity_text": "INFO",
+    "body": "m",
+    "scope": "s",
+    "resource": {
+     "service.name": "sentinel-test",
+     "service.version": "0.0.0"
+    },
+    "attributes": {
+     "sentinel.log.time_invalid": true
+    }
+   }
   }
  ]
 }

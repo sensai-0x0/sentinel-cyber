@@ -19,7 +19,10 @@ def dns_query(
     if actor.device.os is not OperatingSystem.WINDOWS:
         return None
     return sysmon_record(
-        ctx, at, actor, 22,
+        ctx,
+        at,
+        actor,
+        22,
         {
             "ProcessId": process.pid,
             "Image": process.image,
@@ -36,7 +39,10 @@ def network_connect(
     if actor.device.os is OperatingSystem.MACOS:
         return None
     emission = sysmon_record(
-        ctx, at, actor, 3,
+        ctx,
+        at,
+        actor,
+        3,
         {
             "ProcessId": process.pid,
             "Image": process.image,
@@ -49,7 +55,9 @@ def network_connect(
         },
     )
     entities = (*emission.entities, ("ip", destination))
-    return Emission(emission.time, emission.source_type, emission.subject, emission.data, emission.key, entities)
+    return Emission(
+        emission.time, emission.source_type, emission.subject, emission.data, emission.key, entities
+    )
 
 
 def proxy_request(

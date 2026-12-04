@@ -14,7 +14,7 @@ LIST_RESOURCES = "MICROSOFT.RESOURCES/SUBSCRIPTIONS/RESOURCES/READ"
 READ_DEPLOYMENT = "MICROSOFT.RESOURCES/DEPLOYMENTS/READ"
 READ_CONFIG = "MICROSOFT.WEB/SITES/CONFIG/READ"
 WRITE_ROLE_ASSIGNMENT = "MICROSOFT.AUTHORIZATION/ROLEASSIGNMENTS/WRITE"
-READ_SECRET = "MICROSOFT.KEYVAULT/VAULTS/SECRETS/READ"
+READ_SECRET = "MICROSOFT.KEYVAULT/VAULTS/SECRETS/READ"  # noqa: S105 - an operation name, not a credential
 LIST_KEYVAULTS = "MICROSOFT.KEYVAULT/VAULTS/READ"
 
 
@@ -46,7 +46,11 @@ def activity(
             },
             "authorization": {"action": operation, "scope": resource_id},
         },
-        "properties": {"eventCategory": "Administrative", "entity": resource_id, "hierarchy": "corp"},
+        "properties": {
+            "eventCategory": "Administrative",
+            "entity": resource_id,
+            "hierarchy": "corp",
+        },
     }
     entities = (*actor.entities(), ("cloud_resource", resource_id.lower()))
     return Emission(at, AZURE_ACTIVITY, identity.upn, data, record_id, entities)

@@ -35,7 +35,11 @@ class OperatingSystem(StrEnum):
     LINUX = "linux"
 
 
-_HOST_TAG = {OperatingSystem.WINDOWS: "win", OperatingSystem.MACOS: "mac", OperatingSystem.LINUX: "lin"}
+_HOST_TAG = {
+    OperatingSystem.WINDOWS: "win",
+    OperatingSystem.MACOS: "mac",
+    OperatingSystem.LINUX: "lin",
+}
 
 
 @dataclass(frozen=True, slots=True)

@@ -608,7 +608,10 @@ fn a_logon_without_a_source_address_has_no_ip_entity() {
         "{src:?}"
     );
     assert!(src.contains_key("hostname"));
-    assert!(observables(&e, "src_endpoint.ip").is_empty());
+    assert!(
+        observables(&e, "src_endpoint.ip").is_empty(),
+        "unexpected source IP observable"
+    );
     assert_eq!(unmapped(&e, "IpAddress"), None);
     assert_eq!(unmapped(&e, "IpPort"), None);
 }
@@ -638,7 +641,10 @@ fn empty_entity_keys_make_no_observable() {
     let mut v = record("windows-security", 7045);
     v["data"]["winlog"]["computer_name"] = json!("");
     let e = normalised(&v);
-    assert!(observables(&e, "device.hostname").is_empty());
+    assert!(
+        observables(&e, "device.hostname").is_empty(),
+        "unexpected hostname observable"
+    );
     for o in e["observables"].as_array().unwrap() {
         assert_ne!(o["value"], "", "{o}");
     }

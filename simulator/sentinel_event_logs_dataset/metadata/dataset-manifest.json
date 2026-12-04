@@ -1,0 +1,46 @@
+{
+  "status": "retired",
+  "simulation_id": "AU-ENTERPRISE-001",
+  "start_utc": "2026-12-01T00:00:00+00:00",
+  "duration_days": 7,
+  "duration_seconds": 604800,
+  "event_count": 604800,
+  "average_events_per_second": 1,
+  "endpoint_population": {
+    "windows": 300,
+    "macos": 125,
+    "linux": 75,
+    "total": 500
+  },
+  "customer_records": 10000,
+  "financial_transactions": 50000,
+  "event_category_counts": {
+    "endpoint": 114654,
+    "m365": 60458,
+    "network": 72564,
+    "authentication": 145604,
+    "business": 36477,
+    "database": 78743,
+    "cloud": 60334,
+    "file_integrity": 35966
+  },
+  "endpoint_os_counts": {
+    "windows": 363606,
+    "macos": 150604,
+    "linux": 90590
+  },
+  "outcome_counts": {
+    "success": 597521,
+    "failure": 7274,
+    "denied": 5
+  },
+  "sha256_events_jsonl": "1e524853ecd6e3d475c0fe29b4136b6e990cd47bfc750b3129512ece93aeafc8",
+  "notes": [
+    "RETIRED: this dataset's ground truth was committed to git history (cebc853) and is public.",
+    "Do not use it to evaluate detection; regenerate with a new secret seed (SENTINEL_SIM_SEED).",
+    "The seed and scenario counts were removed from this manifest: they are label material.",
+    "All data is synthetic.",
+    "Event logs intentionally omit scenario IDs, ground-truth labels and expected outcomes.",
+    "The dataset is generated at 1 EPS, the lower bound of the agreed 1-5 EPS range."
+  ]
+}

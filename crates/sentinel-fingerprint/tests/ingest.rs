@@ -324,6 +324,11 @@ fn detection_audit_regressions_through_the_normaliser() {
     for image in [
         "C:\\Windows\\system32\\cmd /Q /c whoami",
         "cmd/c whoami",
+        // Stub audit F1, F2: forward slashes with no extension, and any 8.3 short name.
+        "C:/Windows/System32/cmd /c whoami",
+        "C:/Windows/System32/WindowsPowerShell/v1.0/powershell -nop",
+        "C:/Windows/System32/cmd/c whoami",
+        "C:\\Windows\\System32\\WINDOW~1\\v1.0\\POWERS~2.EXE -nop",
         "\\\\DC01.corp.example\\C$\\Windows\\x.exe",
         "C:/Windows/Temp/x.exe",
     ] {
@@ -340,6 +345,8 @@ fn detection_audit_regressions_through_the_normaliser() {
     for image in [
         "C:\\Program Files\\Acme\\pwshagent\\agent.exe",
         "C:\\Program Files\\Vendor\\svcmd.exe",
+        "C:\\Program Files\\Vendor\\POWERS~X.EXE",
+        "C:\\Program Files\\Vendor\\powers~.exe",
     ] {
         assert!(
             hits_of(

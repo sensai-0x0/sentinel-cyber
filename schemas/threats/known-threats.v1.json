@@ -99,7 +99,7 @@
         }
       ],
       "rust_normaliser": true,
-      "stub": "The service program (the first token, quoted or not) is a shell or script host (cmd, %COMSPEC%, powershell, pwsh, mshta, rundll32, regsvr32, wscript, cscript), or the image is on a UNC or administrative share, or in a temp, AppData or Users\\Public path."
+      "stub": "Any token of the service image names a shell or script host (cmd, %COMSPEC%, powershell, pwsh, mshta, rundll32, regsvr32, wscript, cscript; by file name, so wrappers and 8.3 names count), or the image is on a UNC or administrative share, or in a temp, AppData or Public path (including %TEMP%-style variables)."
     },
     {
       "id": "fp-lat-admin-share-access",
@@ -236,7 +236,7 @@
         }
       ],
       "rust_normaliser": false,
-      "stub": "A POST or PUT to a URL the proxy categorises as file sharing, file storage, file hosting, online storage, personal storage or cloud storage, with -, _ and / read as spaces."
+      "stub": "A POST or PUT to a URL the proxy categorises as file sharing, file storage, file hosting, online storage, personal storage or cloud storage, with -, _ and / read as spaces (fileshare also counts)."
     },
     {
       "id": "fp-coll-inbox-rule-change",
@@ -324,7 +324,7 @@
         }
       ],
       "rust_normaliser": false,
-      "stub": "A COPY statement with TO PROGRAM or FROM PROGRAM anywhere in the logged text (any case and spacing; comments, quoted text and statement separators handled)."
+      "stub": "A COPY with TO PROGRAM or FROM PROGRAM in the logged text, found by a lexed scan (comments, quoted text, statements) or a raw word scan that quoting cannot hide; text that only mentions the words also matches."
     },
     {
       "id": "fp-pers-macos-launch-agent",
@@ -356,7 +356,7 @@
         }
       ],
       "rust_normaliser": false,
-      "stub": "A .plist file created, updated or renamed into a Library/LaunchAgents directory (any separators). For a rename, the profile carries one file, so this matches when that file is the destination."
+      "stub": "A .plist file created, updated or renamed directly into a Library/LaunchAgents directory (any separators, no '..'). For a rename, the profile carries one file, so this matches when that file is the destination."
     }
   ]
 }

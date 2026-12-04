@@ -24,8 +24,11 @@ table in plans/0002 first.
    mutation test on both sides; the plan/ADR table is updated for new codes.
 6. Nothing-left-behind: no change lets an incident reference something it does not carry, or
    lets a member be dropped on the way to OpenCTI.
-7. Version decision: additive optional → same `udm_version`; anything else → new `schemas/udm/v<N+1>/`
-   with a dual-read consumer. Rollout order is stated: consumer first, then producer.
+7. Version decision: additive optional → same `udm_version`; a tightening that every in-repository
+   producer already satisfies, of a version no outside consumer reads → same `udm_version`, with a
+   changelog entry (date, what narrowed, evidence, rollout); anything else → new
+   `schemas/udm/v<N+1>/` with a dual-read consumer. Rollout order is stated: consumer first, then
+   producer.
 8. Wire: only `WireIncidentBundle`s (severity_id 4/5) can be published; `triage_reasons` stays non-empty.
 9. Bus topology: Rust constants, Python constants and `schemas/bus-topology.v2.json` agree.
 10. Normalisation: `crates/sentinel-normalise` reproduces the reference scenario's `events.ndjson`

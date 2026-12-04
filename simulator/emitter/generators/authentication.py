@@ -35,7 +35,9 @@ class SignInError(IntEnum):
 
 _DESCRIPTIONS = {
     SignInError.OK: "",
-    SignInError.INVALID_PASSWORD: "Invalid username or password or Invalid on-premise username or password.",
+    SignInError.INVALID_PASSWORD: (
+        "Invalid username or password or Invalid on-premise username or password."
+    ),
     SignInError.MFA_REQUIRED: "Strong Authentication is required.",
     SignInError.MFA_DENIED: "Authentication failed during strong authentication request.",
 }

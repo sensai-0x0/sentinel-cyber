@@ -88,3 +88,24 @@ fn huge_and_hostile_values_are_bounded_and_neutralised() {
     assert_eq!(line["attributes"]["sentinel.log.sanitised"], true);
     assert!(!line["body"].as_str().unwrap_or_default().contains('\n'));
 }
+
+#[test]
+fn a_credential_interpolated_into_the_message_is_redacted() {
+    let hdr = "Bearer abc.def";
+    let lines = capture(|| tracing::warn!("auth {} rejected", hdr));
+    let line = &lines[0];
+    assert_eq!(line["body"], "auth [redacted] rejected");
+    assert_eq!(line["attributes"]["sentinel.log.redacted"], true);
+}
+
+#[test]
+fn a_credential_cut_in_half_by_the_limit_is_still_found() {
+    // The `@` that marks the user info falls past the value limit; the password before it does not.
+    let pad = "x".repeat(sentinel_log::MAX_VALUE_CHARS - 13);
+    let url = format!("{pad}amqps://user:{}@mq.corp.example/s", "p".repeat(12));
+    let shown = format!("{pad}Bearer {}", "t".repeat(40));
+    let lines = capture(|| tracing::warn!(upstream = url.as_str(), detail = %shown, "m"));
+    let line = &lines[0];
+    assert_eq!(line["attributes"]["upstream"], "[redacted]");
+    assert_eq!(line["attributes"]["detail"], "[redacted]");
+}
