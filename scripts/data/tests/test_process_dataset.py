@@ -1305,3 +1305,44 @@ def test_benign_keys_near_the_new_stems_are_kept(tmp_path: Path) -> None:
     for key, value in kept.items():
         assert clean[0]["data"][key] == value
     assert clean[0]["data"]["winlog"]["event_data"]["Message"] == "labelsCount=2 credTeamId=1"
+
+
+# --- review 4 M3: label keys in free text written in other syntaxes -----------------------------
+@pytest.mark.parametrize(
+    "text",
+    [
+        "{'ground truth': 'malicious'}",  # Python repr: not JSON
+        "cfg={'Scenario Name': 'x'}",
+        "<GroundTruth>1</GroundTruth>",
+        "<emulationScenario>x</emulationScenario>",
+        "Expected outcome: detected",
+        '<14>Dec 4 host app: {"Ground Truth": "malicious"}',
+        '{"ground truth": "malicious"} trailing',
+        '{"n": 1' + "0" * 5000 + "}",  # does not parse
+        '{"n":' + "9" * 4400 + "}",  # an integer over Python's 4300-digit limit
+        "[{'unclosed': 1}",
+    ],
+)
+def test_label_keys_in_other_free_text_syntaxes_are_redacted(tmp_path: Path, text: str) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"]["winlog"]["event_data"]["Message"] = text
+    code, report, clean = _run(tmp_path, [raw])
+    assert code == 0, report
+    assert clean[0]["data"]["winlog"]["event_data"]["Message"] == pd.REDACTED
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "unexpected token at offset 3",
+        "<Event><Data>4624</Data></Event>",
+        '{"a": [1, 2]}',
+        "{213AD3D6-C61E-5ED7-9AED-060FEB16DB36}",
+        "[INFO] service started",
+    ],
+)
+def test_ordinary_free_text_in_those_syntaxes_is_kept(tmp_path: Path, text: str) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"]["winlog"]["event_data"]["Message"] = text
+    _, _, clean = _run(tmp_path, [raw])
+    assert clean[0]["data"]["winlog"]["event_data"]["Message"] == text

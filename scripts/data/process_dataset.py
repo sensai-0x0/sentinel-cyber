@@ -220,6 +220,18 @@ LABEL_ENTRY_JOIN = re.compile(r"[,;|]")
 # A token starts only where the previous character cannot extend it: without the lookbehind, a
 # long run of token characters is re-scanned from every position (quadratic, a ReDoS).
 KEY_IN_TEXT = re.compile(r"(?<![a-z0-9_.-])([a-z0-9_.-]+)[\"']?\s*[:=]", re.ASCII)
+# An XML or HTML tag name in free text (`<GroundTruth>1</GroundTruth>`): checked like a key.
+TAG_IN_TEXT = re.compile(r"<\s*/?\s*([a-z0-9_.:-]+)", re.ASCII)
+# Strong label stems looked for in the letters-and-digits-only free text (`squash`), so any syntax
+# around a key (`{'ground truth': 1}`, `Expected outcome: x`) does not hide it: `groundtruth`
+# anywhere, `scenario` followed by anything, `expected` at the start of a word (not `unexpected`),
+# and the weak `verdict` anywhere unless the source contract declares it.
+STEMS_ANYWHERE = re.compile(r"groundtruth|scenario[0-9a-z]", re.ASCII)
+# A string that starts like a JSON (or Python repr) object or array of strings: `{"`, `{'`, `{}`,
+# `[{`, `[[`, `["`, `['`, `[]`. If it does not parse it is replaced whole (fail closed). A braced
+# GUID (`{213AD3D6-...}`), a script block or a `[INFO]` prefix does not start like one; it is
+# checked as free text.
+JSON_LIKE = re.compile(r"""\A(?:\{\s*["'}]|\[\s*[\[{"'\]])""")
 # Characters before an embedded JSON document that do not stop it being one.
 JSON_LEAD = "\ufeff \t\r\n"
 LABEL_ENTRY_WORDS = (
@@ -670,6 +682,26 @@ def squash(folded: str) -> str:
     return NOT_ALNUM.sub("", folded)
 
 
+def word_start_find(folded: str, stem: str) -> bool:
+    """Whether `stem` occurs in the squashed text starting at the start of a word of `folded`
+    (`ex pected` counts: the stem may run across words, but must start one)."""
+    pieces: list[str] = []
+    starts: set[int] = set()
+    length = 0
+    for word in NOT_ALNUM.split(folded):
+        if word:
+            starts.add(length)
+            pieces.append(word)
+            length += len(word)
+    joined = "".join(pieces)
+    at = joined.find(stem)
+    while at != -1:
+        if at in starts:
+            return True
+        at = joined.find(stem, at + 1)
+    return False
+
+
 class Redactor:
     def __init__(
         self,
@@ -741,14 +773,21 @@ class Redactor:
     ) -> Json:
         """A string. An embedded JSON object/array (after any BOM or whitespace) is parsed,
         redacted and re-serialised, only if something was removed, so clean `raw_data` stays byte
-        for byte. Any other string is redacted whole if it holds a label value or a label key
-        token (free text such as a syslog line with JSON after its prefix)."""
+        for byte; one that starts like JSON (JSON_LIKE) but does not parse is replaced whole. Any
+        other string is redacted whole if it holds a label value, a label key token (`key=value`,
+        `"key":`, `<key>`) or a strong label stem in any syntax (free text such as a syslog line
+        with JSON after its prefix, a Python repr or XML)."""
         document = text.lstrip(JSON_LEAD)
         if document[:1] in {"{", "["}:
             try:
                 embedded = parse_json(document)
             except ValueError:
                 embedded = None
+                if JSON_LIKE.match(document):
+                    # Starts like JSON but does not parse (trailing text, a Python repr, an
+                    # integer over 4300 digits): its keys cannot be checked, so fail closed.
+                    hits.append(("unparsed-json", self.paths(path)))
+                    return REDACTED
             if isinstance(embedded, dict | list):
                 scan(embedded, len(path))  # depth counts from here: nesting stays bounded
                 inner: list[tuple[str, str]] = []
@@ -761,11 +800,21 @@ class Redactor:
         if self._folded_value(forms[0]):
             hits.append(("label-value", self.paths(path)))
             return REDACTED
-        tokens = (token for form in forms for token in KEY_IN_TEXT.findall(form))
-        if any(self._key_rule(token, in_source=in_source) for token in tokens):
+        if any(self._key_in_text(form, in_source=in_source) for form in forms):
             hits.append(("label-key-in-text", self.paths(path)))
             return REDACTED
         return text
+
+    def _key_in_text(self, folded: str, *, in_source: bool) -> bool:
+        tokens = (*KEY_IN_TEXT.findall(folded), *TAG_IN_TEXT.findall(folded))
+        if any(self._key_rule(token, in_source=in_source) for token in tokens):
+            return True
+        squashed = squash(folded)
+        if STEMS_ANYWHERE.search(squashed):
+            return True
+        if "verdict" in squashed and not (in_source and "verdict" in self._telemetry):
+            return True
+        return "expected" in squashed and word_start_find(folded, "expected")
 
     def _base64(self, text: Json, path: list[str | int], hits: list[tuple[str, str]]) -> Json:
         """CloudEvents `data_base64`: decoded and checked like `data`, or the record is refused."""
