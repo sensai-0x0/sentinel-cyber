@@ -10,6 +10,7 @@ import copy
 import importlib.util
 import json
 import sys
+import tracemalloc
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -673,3 +674,62 @@ def test_inputs_are_listed_by_index_and_locations_use_it(tmp_path: Path) -> None
     report = next(reports.iterdir()).read_text(encoding="utf-8")
     assert "| 1 | `in/data.ndjson` |" in report
     assert "| #1:1 |" in report
+
+
+# --- M3: size limits ---------------------------------------------------------------------------
+def test_oversized_json_file_is_refused_by_its_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pd, "MAX_JSON_BYTES", 1000)
+    big = tmp_path / "in" / "big.json"
+    big.parent.mkdir()
+    big.write_text(json.dumps([RAW] * 10), encoding="utf-8")
+    read: list[Path] = []
+    real = Path.read_bytes
+
+    def spy(self: Path) -> bytes:
+        read.append(self)
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", spy)
+    assert pd.main([str(big), "--report-dir", str(tmp_path / "reports")], now=NOW) == 1
+    assert big not in read
+    assert "record-oversized" in _report_of(tmp_path)
+
+
+def test_oversized_ndjson_line_is_skipped_without_reading_it_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pd, "MAX_LINE_BYTES", 64 * 1024)
+    data = tmp_path / "in" / "data.ndjson"
+    data.parent.mkdir()
+    with data.open("w", encoding="utf-8") as handle:
+        handle.write('{"pad": "' + "a" * (16 * 1024 * 1024) + '"}\n')
+        handle.write(json.dumps(RAW) + "\n")
+    tracemalloc.start()
+    try:
+        code = pd.main(
+            [str(data), "--out", str(tmp_path / "out"), "--report-dir", str(tmp_path / "reports")],
+            now=NOW,
+        )
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert code == 1
+    assert peak < 8 * 1024 * 1024
+    report = _report_of(tmp_path)
+    assert "record-oversized" in report and "#1:1" in report
+    assert len(next((tmp_path / "out").rglob("*.ndjson")).read_text().splitlines()) == 1
+
+
+def test_distinct_findings_are_capped_with_an_overflow_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pd, "MAX_FINDINGS", 3)
+    report = pd.Report()
+    for i in range(10):
+        report.add(pd.Finding(f"code-{i}", "error", "raw", "?", "(root)"), "#1:1")
+        report.add_redaction("label-key", f"path{i}")
+    assert len(report.findings) == 3
+    assert len(report.redactions) == 3
+    text = pd.render(report, now=NOW, out_dir=None, strict=False)
+    assert "`findings-overflow`" in text and "| 7 |" in text
+    assert "redactions-overflow" in text

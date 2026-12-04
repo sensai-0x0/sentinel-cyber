@@ -74,6 +74,9 @@ DEFAULT_REPORT_DIR = ROOT / "reports" / "data"
 DATA_SUFFIXES = (".ndjson", ".jsonl", ".json")
 MAX_LINE_BYTES = 4 * 1024 * 1024  # the normaliser's record limit (sentinel-normalise)
 MAX_LOCATIONS = 5
+MAX_JSON_BYTES = 64 * 1024 * 1024  # a `.json` document is read whole: refused above this size
+SKIP_CHUNK_BYTES = 1024 * 1024
+MAX_FINDINGS = 1000  # distinct report rows per table; the rest are counted in an overflow row
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 # --- label material ---------------------------------------------------------------------------
@@ -283,11 +286,34 @@ class Report:
     locations: dict[Finding, list[str]] = field(default_factory=lambda: defaultdict(list))
     redactions: Counter[tuple[str, str]] = field(default_factory=Counter)
     schemas_missing: Counter[str] = field(default_factory=Counter)  # names: never printed
+    # Beyond MAX_FINDINGS distinct rows, occurrences are counted here (one overflow row each).
+    findings_overflow: int = 0
+    redactions_overflow: int = 0
 
     def add(self, finding: Finding, where: str) -> None:
+        if finding not in self.findings and len(self.findings) >= MAX_FINDINGS:
+            self.findings_overflow += 1
+            return
         self.findings[finding] += 1
         if len(self.locations[finding]) < MAX_LOCATIONS:
             self.locations[finding].append(where)
+
+    def add_redaction(self, what: str, path: str) -> None:
+        key = (what, path)
+        if key not in self.redactions and len(self.redactions) >= MAX_FINDINGS:
+            self.redactions_overflow += 1
+            return
+        self.redactions[key] += 1
+
+    def missing_schema(self, name: str) -> None:
+        if name in self.schemas_missing or len(self.schemas_missing) < MAX_FINDINGS:
+            self.schemas_missing[name] += 1
+        else:
+            self.schemas_missing[""] += 1  # one bucket for the rest; names are never printed
+
+    @property
+    def redaction_count(self) -> int:
+        return sum(self.redactions.values()) + self.redactions_overflow
 
     @property
     def errors(self) -> int:
@@ -709,7 +735,7 @@ def check_raw(
     data = record.get("data")
     if isinstance(data, dict) and isinstance(name, str):
         if validator is None:
-            report.schemas_missing[name] += 1
+            report.missing_schema(name)
         else:
             for error in validator.iter_errors(data):
                 where_in = checker.paths(["data", *error.absolute_path])
@@ -933,18 +959,25 @@ def parse_line(data: bytes) -> Json:
 def records(path: Path) -> Iterator[tuple[int, Json]]:
     """(line number, parsed value or `Bad`)."""
     if path.suffix == ".json":
+        # A whole-file document: refused by its size before it is read.
+        if path.stat().st_size > MAX_JSON_BYTES:
+            yield 1, Bad("record-oversized")
+            return
         value = parse_line(path.read_bytes())
         for item in value if isinstance(value, list) else [value]:
             yield 1, item
         return
     with path.open("rb") as handle:
-        for number, line in enumerate(handle, start=1):
-            if not line.strip():
-                continue
-            if len(line) > MAX_LINE_BYTES:
+        number = 0
+        while line := handle.readline(MAX_LINE_BYTES + 1):  # never more than one record's worth
+            number += 1
+            if len(line) > MAX_LINE_BYTES and not line.endswith(b"\n"):
+                while (rest := handle.readline(SKIP_CHUNK_BYTES)) and not rest.endswith(b"\n"):
+                    pass  # skip the rest of the oversized line without holding it
                 yield number, Bad("record-oversized")
                 continue
-            yield number, parse_line(line)
+            if line.strip():
+                yield number, parse_line(line)
 
 
 # --- run ---------------------------------------------------------------------------------------
@@ -975,7 +1008,7 @@ def process(
                 report.by_kind[kind] += 1
                 if kind == "ground-truth":
                     report.dropped_ground_truth += 1
-                    report.redactions[("ground-truth-document", "(root)")] += 1
+                    report.add_redaction("ground-truth-document", "(root)")
                     continue
                 line = handle_record(
                     record,
@@ -1031,7 +1064,8 @@ def handle_record(
     else:
         report.add(Finding("record-unknown-kind", "error", "unknown", "?", "(root)"), where)
         keep = False
-    report.redactions.update(hits)
+    for what, path in hits:
+        report.add_redaction(what, path)
     return json.dumps(redacted, ensure_ascii=False, separators=(",", ":")) if keep else None
 
 
@@ -1067,7 +1101,7 @@ def render(report: Report, *, now: datetime, out_dir: Path | None, strict: bool)
         f"| Records written | {report.written if out_dir else 'none (check only)'} |",
         f"| Records rejected | {report.rejected} |",
         f"| Ground-truth documents dropped | {report.dropped_ground_truth} |",
-        f"| Label redactions | {sum(report.redactions.values()) - report.dropped_ground_truth} |",
+        f"| Label redactions | {report.redaction_count - report.dropped_ground_truth} |",
         f"| Data checked strictly | {'yes' if strict else 'no'} |",
         "",
         "Records by kind: "
@@ -1105,6 +1139,11 @@ def render(report: Report, *, now: datetime, out_dir: Path | None, strict: bool)
                 f"| {finding.severity} | {finding.kind} | {finding.source} | `{finding.code}` "
                 f"| `{finding.path}` | {count} | {where} |"
             )
+        if report.findings_overflow:
+            lines.append(
+                f"| - | - | - | `findings-overflow` | `-` | {report.findings_overflow} "
+                f"| more than {MAX_FINDINGS} distinct rows |"
+            )
     else:
         lines.append("None. Every record matches the base.")
     lines.append("")
@@ -1119,10 +1158,12 @@ def render(report: Report, *, now: datetime, out_dir: Path | None, strict: bool)
             "",
         ]
     lines += ["## Redactions", ""]
-    if report.redactions:
+    if report.redaction_count:
         lines += ["| What | Field | Count |", "|---|---|---|"]
         for (what, path), count in sorted(report.redactions.items()):
             lines.append(f"| {what} | `{path}` | {count} |")
+        if report.redactions_overflow:
+            lines.append(f"| redactions-overflow | `-` | {report.redactions_overflow} |")
     else:
         lines.append("None. No label material was found.")
     lines += [
@@ -1181,10 +1222,10 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
     report_path.write_text(
         render(report, now=now, out_dir=args.out, strict=args.strict), encoding="utf-8"
     )
-    labels_left = args.out is None and bool(report.redactions)
+    labels_left = args.out is None and bool(report.redaction_count)
     sys.stdout.write(
         f"{report.read} read, {report.written} clean, {report.rejected} rejected, "
-        f"{sum(report.redactions.values())} redactions; "
+        f"{report.redaction_count} redactions; "
         f"report: {relative(report_path, Path.cwd())}\n"
     )
     return 1 if report.rejected or labels_left else 0
