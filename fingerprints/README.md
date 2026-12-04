@@ -1,0 +1,168 @@
+# Fingerprint library
+
+The stage-S0 detection rules (ADR 0008), in the JSON format of plan 0007 §4.4. `detection-engineer`
+writes them; `detection-auditor` decides when a detection is done.
+
+## Pinned releases
+
+| Standard | Release | Checked by |
+|---|---|---|
+| MITRE ATT&CK Enterprise | **v20.1** | `/attack-lookup`; the `fingerprints` gate (`.cache/attack/enterprise-attack-20.1.json`) |
+| MITRE ATLAS | **2026.11** | `/atlas-lookup`; the `fingerprints` gate (`.cache/atlas/ATLAS-2026.11.json`) |
+| OCSF | **1.10.0** (with the Windows extension) | the `fingerprints` gate, through `scripts/check_ocsf_profile.py` |
+
+A release bump is a deliberate change: update this table, the constants at the top of
+`scripts/fingerprints/check_rules.py` and the fetch scripts together, then fix every rule the gate
+rejects.
+
+## Layout
+
+```
+fingerprints/
+  README.md            this file
+  rule.schema.json     JSON Schema 2020-12 for one rule (closed: unknown keys are errors)
+  rules/<layer>/<id>.json
+  fingerprints.lock    id, version and sha256 of each rule's canonical JSON
+  coverage.json        true-positive and true-negative events per rule (never read at runtime)
+```
+
+## Rule format
+
+One rule per file at `rules/<layer>/<id>.json`. The file name is the `id`, and the first directory
+is the `layer`.
+
+| Field | Rule |
+|---|---|
+| `id` | `^fp-[a-z0-9]+(-[a-z0-9]+)*$`, stable forever. By convention `fp-<tactic>-<what>`. |
+| `version` | Positive integer. Bump it on **any** logic change, because finding IDs include it. |
+| `layer` | `atomic` \| `behavioural` \| `sequence` \| `statistical` |
+| `title`, `description` | Trusted text; may reach OpenCTI. Say why this confidence, and the known false positives. |
+| `attack` | At least one `{technique, tactic}`. ATT&CK (`T1003.001`, `TA0006`) or ATLAS (`AML.T0051.001`, `AML.TA0005`), never mixed in one entry. Sub-techniques where they exist. |
+| `confidence` | 0..=100, base confidence |
+| `severity_floor` | `informational` \| `low` \| `medium` \| `high` \| `critical` (`critical` = Critical floor, ADR 0008) |
+| `references` | At least one `https://` URL |
+| `match` | Behavioural only (required there): see below |
+| `atomic`, `sequence`, `statistical` | Required by, and only allowed in, their own layer |
+| `step_only` | `true` = feeds sequences and makes no finding alone. Absent means `false`; only a behavioural rule may set it. |
+
+Rules must not name scenarios, and carry no labels (evals.md).
+
+### Behavioural: `match`
+
+```json
+"match": {
+  "class": "process_activity",
+  "activity": ["open"],
+  "all":  [ { "field": "process.file.name", "op": "equals_ci", "value": "lsass.exe" } ],
+  "any":  [ ... ],
+  "none": [ ... ]
+}
+```
+
+- `class` is the OCSF class name (`process_activity`, `authentication`, `smb_activity`,
+  `windows_service_activity`, ...).
+- `activity` lists OCSF activity captions in snake case (`Open` → `open`, `Set User ID` →
+  `set_user_id`). Absent means every activity of the class.
+- `all`, `any` and `none` hold conditions, and at least one of them is present. All present groups
+  must hold. A condition is a predicate or a nested group: an object with exactly one of `any`,
+  `all` or `none`.
+- A predicate is `{ "field", "op", "value" }`. `field` is an OCSF attribute path of the class, or
+  `unmapped.<dotted source path>`.
+
+| Operator | `value` | Attribute type |
+|---|---|---|
+| `equals` | string, integer or boolean | string, integer or boolean (the value's type must match) |
+| `in` | non-empty array of strings or integers | string or integer |
+| `equals_ci`, `contains_ci`, `starts_with_ci`, `ends_with_ci` | non-empty string | string (IP addresses count) |
+| `in_ci` | non-empty array of strings | string |
+| `regex` | `regex`-crate syntax, linear time | string |
+| `exists` | none | any, including objects |
+| `mask_any`, `mask_all` | positive decimal integer (`0x1010` is `4112`) | integer |
+| `gt`, `lt` | integer | integer or float |
+| `cidr` | one CIDR | IP address |
+
+`_ci` means Unicode simple case folding. Values are decimal integers, never floats, so that a
+rule's canonical JSON is the same in Python and Rust.
+
+### Atomic
+
+```json
+"atomic": { "fields": ["dst_endpoint.ip"], "indicator_types": ["ipv4-addr"] }
+```
+
+Field values are matched, after `normalise_key`, against STIX 2.1 indicators in the intel feed.
+In production the feed is OpenCTI intel; in the harness it is the scenarios' `indicators.ndjson`.
+`indicator_types` names the STIX cyber-observable types the indicator patterns compare.
+
+### Sequence
+
+```json
+"sequence": {
+  "key": "device.hostname",
+  "window_secs": 900,
+  "order": "strict",
+  "steps": [ { "ref": "fp-lat-ntlm-network-logon" }, { "ref": "fp-lat-admin-share-access" } ]
+}
+```
+
+`key` is the observable whose entity every step shares, and it must be an attribute of every step's
+class. `window_secs` is event time from the first step to the last. `order` is `strict` or `any`.
+There are at least two steps, and each names a behavioural rule, which may be `step_only`.
+
+### Statistical
+
+`{ "feature": <built-in feature>, "threshold": <number> }`. Advisory only: never `critical`. The
+evaluator is plan 0004 item 6. Until it exists the loader refuses this layer, so the gate refuses it
+too.
+
+## Version lock
+
+`fingerprints.lock` has one line per rule: `id version sha256`. The hash is over the rule's
+canonical JSON: keys sorted, no insignificant whitespace, UTF-8 without ASCII escaping. The gate
+fails if a rule's hash changed and its version did not. After a logic change and a version bump,
+rewrite the lock:
+
+```bash
+uv run python scripts/fingerprints/check_rules.py --write-lock
+```
+
+It refuses while any rule changed without a version bump, and never edits rules.
+
+## Coverage
+
+`coverage.json` links every rule to events in scenarios under `siem/incoming/synthetic/scenarios/`:
+
+```json
+{ "rules": { "<id>": {
+  "true_positive": [ { "scenario": "<dir>", "events": ["evt--..."] } ],
+  "true_negative": [ { "scenario": "<dir>", "events": ["evt--..."] } ],
+  "gap": "only when true_negative is empty: what is missing"
+} } }
+```
+
+A true negative is an event of the rule's own kind (class, and activity where the rule names one)
+that the rule must not match. Every rule needs a true positive. A rule without a true negative must
+say what is missing in `gap`, and the gate prints those rules on every run until the scenario
+exists. Only `verify.sh` and `detection-auditor` read this file. The runtime never does.
+
+## The gate
+
+`scripts/verify.sh data` runs the `fingerprints` gate (`scripts/fingerprints/check_rules.py`):
+
+- the schema;
+- file name and directory;
+- unique IDs;
+- sequence references;
+- ATT&CK and ATLAS existence and tactic fit;
+- OCSF classes, activities, paths and operator types;
+- the lock;
+- coverage.
+
+The `sentinel-fingerprint` loader (plan 0007 P2) checks the same rules again at start-up, and
+refuses to start on any invalid rule.
+
+## Authoring
+
+Use `/new-fingerprint`. Map with `/attack-lookup` (and `/atlas-lookup` for AI-related behaviour),
+never from memory. Write the scenario before the rule. Run `scripts/verify.sh data`, then hand the
+rule to `detection-auditor`.

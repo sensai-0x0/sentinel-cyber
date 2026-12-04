@@ -1,0 +1,352 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/sensai-0x0/sentinel-cyber/fingerprints/rule.schema.json",
+  "title": "Sentinel fingerprint rule",
+  "description": "One stage-S0 fingerprint rule (plan 0007 section 4.4). One rule per file at fingerprints/rules/<layer>/<id>.json. Rules are Sentinel-owned objects: every object here is closed. What this schema cannot express (OCSF class, activity and field resolution, operator/type fit, sequence references, ATT&CK and ATLAS existence, the version lock and coverage) is checked by scripts/fingerprints/check_rules.py, and again by the sentinel-fingerprint loader (plan 0007 P2).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "version",
+    "layer",
+    "title",
+    "description",
+    "attack",
+    "confidence",
+    "severity_floor",
+    "references"
+  ],
+  "properties": {
+    "id": {
+      "description": "Stable forever. Finding IDs include it.",
+      "type": "string",
+      "pattern": "^fp-[a-z0-9]+(-[a-z0-9]+)*$"
+    },
+    "version": {
+      "description": "Positive integer. Bump it on any logic change, because finding IDs include it.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "layer": {
+      "enum": ["atomic", "behavioural", "sequence", "statistical"]
+    },
+    "title": {
+      "description": "Trusted text; may reach OpenCTI.",
+      "type": "string",
+      "minLength": 1
+    },
+    "description": {
+      "description": "Trusted text; may reach OpenCTI.",
+      "type": "string",
+      "minLength": 1
+    },
+    "attack": {
+      "description": "At least one entry. Sub-techniques where they exist (detection-engineering.md). ATT&CK (v20.1) or ATLAS (2026.11); a technique and its tactic come from the same family.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/attack" }
+    },
+    "confidence": {
+      "description": "Base confidence, 0..=100.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "severity_floor": {
+      "description": "critical = Critical floor (ADR 0008): never forwarded below it.",
+      "enum": ["informational", "low", "medium", "high", "critical"]
+    },
+    "references": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^https://[^\\s]+$" }
+    },
+    "match": { "$ref": "#/$defs/match" },
+    "atomic": { "$ref": "#/$defs/atomic" },
+    "sequence": { "$ref": "#/$defs/sequence" },
+    "statistical": { "$ref": "#/$defs/statistical" },
+    "step_only": {
+      "description": "true = feeds sequences and makes no finding alone. Absent means false.",
+      "type": "boolean"
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "layer": { "const": "behavioural" } }, "required": ["layer"] },
+      "then": {
+        "required": ["match"],
+        "properties": { "atomic": false, "sequence": false, "statistical": false }
+      }
+    },
+    {
+      "if": { "properties": { "layer": { "const": "atomic" } }, "required": ["layer"] },
+      "then": {
+        "required": ["atomic"],
+        "properties": {
+          "match": false,
+          "sequence": false,
+          "statistical": false,
+          "step_only": { "const": false }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "layer": { "const": "sequence" } }, "required": ["layer"] },
+      "then": {
+        "required": ["sequence"],
+        "properties": {
+          "match": false,
+          "atomic": false,
+          "statistical": false,
+          "step_only": { "const": false }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "layer": { "const": "statistical" } }, "required": ["layer"] },
+      "then": {
+        "required": ["statistical"],
+        "properties": {
+          "match": false,
+          "atomic": false,
+          "sequence": false,
+          "step_only": { "const": false },
+          "severity_floor": { "not": { "const": "critical" } }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "attack": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["technique", "tactic"],
+      "properties": {
+        "technique": { "type": "string" },
+        "tactic": { "type": "string" }
+      },
+      "oneOf": [
+        {
+          "description": "MITRE ATT&CK",
+          "properties": {
+            "technique": { "pattern": "^T[0-9]{4}(\\.[0-9]{3})?$" },
+            "tactic": { "pattern": "^TA[0-9]{4}$" }
+          }
+        },
+        {
+          "description": "MITRE ATLAS",
+          "properties": {
+            "technique": { "pattern": "^AML\\.T[0-9]{4}(\\.[0-9]{3})?$" },
+            "tactic": { "pattern": "^AML\\.TA[0-9]{4}$" }
+          }
+        }
+      ]
+    },
+    "name": {
+      "description": "An OCSF name in snake case: a class name (process_activity) or an activity caption (Open -> open, Set User ID -> set_user_id).",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(_[a-z0-9]+)*$"
+    },
+    "field": {
+      "description": "An OCSF attribute path of the class (process.file.name), or unmapped.<dotted source path>.",
+      "type": "string",
+      "pattern": "^([a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*|unmapped\\.[^.\\s]+(\\.[^.\\s]+)*)$"
+    },
+    "conditions": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/condition" }
+    },
+    "condition": {
+      "oneOf": [{ "$ref": "#/$defs/predicate" }, { "$ref": "#/$defs/group" }]
+    },
+    "group": {
+      "description": "A nested group: exactly one of any, all or none.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "maxProperties": 1,
+      "properties": {
+        "any": { "$ref": "#/$defs/conditions" },
+        "all": { "$ref": "#/$defs/conditions" },
+        "none": { "$ref": "#/$defs/conditions" }
+      }
+    },
+    "predicate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["field", "op"],
+      "properties": {
+        "field": { "$ref": "#/$defs/field" },
+        "op": {
+          "enum": [
+            "equals",
+            "equals_ci",
+            "in",
+            "in_ci",
+            "contains_ci",
+            "starts_with_ci",
+            "ends_with_ci",
+            "regex",
+            "exists",
+            "mask_any",
+            "mask_all",
+            "gt",
+            "lt",
+            "cidr"
+          ]
+        },
+        "value": true
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "op": { "const": "exists" } } },
+          "then": { "properties": { "value": false } },
+          "else": { "required": ["value"] }
+        },
+        {
+          "if": { "properties": { "op": { "const": "equals" } } },
+          "then": { "properties": { "value": { "$ref": "#/$defs/scalar" } } }
+        },
+        {
+          "if": { "properties": { "op": { "const": "in" } } },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": { "$ref": "#/$defs/scalar" }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "op": { "const": "in_ci" } } },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": { "type": "string", "minLength": 1 }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": { "enum": ["equals_ci", "contains_ci", "starts_with_ci", "ends_with_ci", "regex"] }
+            }
+          },
+          "then": { "properties": { "value": { "type": "string", "minLength": 1 } } }
+        },
+        {
+          "if": { "properties": { "op": { "enum": ["mask_any", "mask_all"] } } },
+          "then": { "properties": { "value": { "type": "integer", "minimum": 1 } } }
+        },
+        {
+          "if": { "properties": { "op": { "enum": ["gt", "lt"] } } },
+          "then": { "properties": { "value": { "type": "integer" } } }
+        },
+        {
+          "if": { "properties": { "op": { "const": "cidr" } } },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "string",
+                "pattern": "^([0-9]{1,3}(\\.[0-9]{1,3}){3}/[0-9]{1,2}|[0-9A-Fa-f:]+/[0-9]{1,3})$"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "scalar": {
+      "description": "Integers are decimal; no floats, so the canonical JSON of a rule is the same in Python and Rust.",
+      "type": ["string", "integer", "boolean"]
+    },
+    "match": {
+      "description": "Behavioural only. class and activity use OCSF names. At least one of all, any or none.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["class"],
+      "anyOf": [{ "required": ["all"] }, { "required": ["any"] }, { "required": ["none"] }],
+      "properties": {
+        "class": { "$ref": "#/$defs/name" },
+        "activity": {
+          "description": "Absent means every activity of the class.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/name" }
+        },
+        "all": { "$ref": "#/$defs/conditions" },
+        "any": { "$ref": "#/$defs/conditions" },
+        "none": { "$ref": "#/$defs/conditions" }
+      }
+    },
+    "atomic": {
+      "description": "Field values matched, after normalise_key, against STIX 2.1 indicators of the intel feed.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fields", "indicator_types"],
+      "properties": {
+        "fields": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/field" }
+        },
+        "indicator_types": {
+          "description": "STIX 2.1 cyber-observable types the indicator patterns compare (ipv4-addr, domain-name, ...).",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" }
+        }
+      }
+    },
+    "sequence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "window_secs", "order", "steps"],
+      "properties": {
+        "key": {
+          "description": "The observable name whose entity every step must share.",
+          "$ref": "#/$defs/field"
+        },
+        "window_secs": {
+          "description": "Event time, from the first step to the last.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "order": { "enum": ["strict", "any"] },
+        "steps": {
+          "description": "Behavioural rules by id; they may be step_only.",
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["ref"],
+            "properties": { "ref": { "$ref": "#/properties/id" } }
+          }
+        }
+      }
+    },
+    "statistical": {
+      "description": "Advisory only; never a Critical floor. The evaluator is plan 0004 item 6; until it exists the loader refuses this layer.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["feature", "threshold"],
+      "properties": {
+        "feature": { "description": "A built-in feature name.", "$ref": "#/$defs/name" },
+        "threshold": { "type": "number" }
+      }
+    }
+  }
+}
