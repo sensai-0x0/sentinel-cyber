@@ -206,7 +206,7 @@ impl KnownThreat {
                 activity_ids: &[1],
                 sources: &[s!("windows-security", "7045")],
                 rust_normaliser: true,
-                stub: "The service program (the first token, quoted or not) is a shell or script host (cmd, %COMSPEC%, powershell, pwsh, mshta, rundll32, regsvr32, wscript, cscript), or the image is on a UNC or administrative share, or in a temp, AppData or Users\\Public path.",
+                stub: "Any token of the service image names a shell or script host (cmd, %COMSPEC%, powershell, pwsh, mshta, rundll32, regsvr32, wscript, cscript; by file name, so wrappers and 8.3 names count), or the image is on a UNC or administrative share, or in a temp, AppData or Public path (including %TEMP%-style variables).",
             },
             Self::AdminShareAccess => &ThreatInfo {
                 id: "fp-lat-admin-share-access",
@@ -261,7 +261,7 @@ impl KnownThreat {
                 activity_ids: &[6, 7],
                 sources: &[s!("web-proxy", "POST"), s!("web-proxy", "PUT")],
                 rust_normaliser: false,
-                stub: "A POST or PUT to a URL the proxy categorises as file sharing, file storage, file hosting, online storage, personal storage or cloud storage, with -, _ and / read as spaces.",
+                stub: "A POST or PUT to a URL the proxy categorises as file sharing, file storage, file hosting, online storage, personal storage or cloud storage, with -, _ and / read as spaces (fileshare also counts).",
             },
             Self::InboxRuleChange => &ThreatInfo {
                 id: "fp-coll-inbox-rule-change",
@@ -301,7 +301,7 @@ impl KnownThreat {
                 activity_ids: &[],
                 sources: &[s!("pgaudit", "COPY")],
                 rust_normaliser: false,
-                stub: "A COPY statement with TO PROGRAM or FROM PROGRAM anywhere in the logged text (any case and spacing; comments, quoted text and statement separators handled).",
+                stub: "A COPY with TO PROGRAM or FROM PROGRAM in the logged text, found by a lexed scan (comments, quoted text, statements) or a raw word scan that quoting cannot hide; text that only mentions the words also matches.",
             },
             Self::MacosLaunchAgent => &ThreatInfo {
                 id: "fp-pers-macos-launch-agent",
@@ -312,7 +312,7 @@ impl KnownThreat {
                 activity_ids: &[1, 3, 5],
                 sources: &[s!("macos-eslogger", "create")],
                 rust_normaliser: false,
-                stub: "A .plist file created, updated or renamed into a Library/LaunchAgents directory (any separators). For a rename, the profile carries one file, so this matches when that file is the destination.",
+                stub: "A .plist file created, updated or renamed directly into a Library/LaunchAgents directory (any separators, no '..'). For a rename, the profile carries one file, so this matches when that file is the destination.",
             },
         }
     }
@@ -516,8 +516,9 @@ fn hex(b: u8) -> u8 {
 fn upload_to_file_sharing(e: &HttpActivity) -> Option<&'static str> {
     // Compared with `fold_words`, so `online-storage-and-backup` (PAN-OS), `File Storage/Sharing`
     // (Blue Coat) and `FILE_HOST` (Zscaler) all match.
-    const CATEGORIES: [&str; 6] = [
+    const CATEGORIES: [&str; 7] = [
         "file shar",
+        "fileshar",
         "file stor",
         "file host",
         "online storage",
@@ -535,17 +536,17 @@ fn upload_to_file_sharing(e: &HttpActivity) -> Option<&'static str> {
         .then_some("upload to a file-sharing or storage category")
 }
 
-/// A plist in a `Library/LaunchAgents` directory, whatever the separators (`Library//LaunchAgents`).
+/// A plist directly in a `Library/LaunchAgents` directory (the only place launchd loads agents
+/// from), whatever the separators (`Library//LaunchAgents`). A path with `..` never matches.
 fn is_launch_agent_plist(path: &str) -> bool {
-    let mut previous = "";
-    let mut in_agents = false;
-    let mut last = "";
+    let (mut grandparent, mut parent, mut last) = ("", "", "");
     for part in path.split(['/', '\\']).filter(|p| !p.is_empty()) {
-        in_agents = in_agents || (eq_ci(previous, "Library") && eq_ci(part, "LaunchAgents"));
-        previous = part;
-        last = part;
+        if part == ".." {
+            return false;
+        }
+        (grandparent, parent, last) = (parent, last, part);
     }
-    in_agents && !eq_ci(last, "LaunchAgents") && ends_with_ci(last, ".plist")
+    eq_ci(grandparent, "Library") && eq_ci(parent, "LaunchAgents") && ends_with_ci(last, ".plist")
 }
 
 /// PowerShell accepts any unambiguous prefix of `-EncodedCommand` (down to `-e`) and the alias
@@ -576,14 +577,17 @@ fn has_encoded_command_switch(cmd_line: &str) -> bool {
 
 /// Why a service image path is suspicious, if it is.
 ///
-/// The program is the first token (quoted or not); its file name, with any `.exe` and any
-/// attached `/switch` removed, is compared with shells and script hosts, so `cmd/c`,
-/// `C:\Windows\system32\cmd /Q /c` and `%COMSPEC%` all count but `svcmd.exe` and
-/// `...\pwshagent\agent.exe` do not. Paths are compared with `/` read as `\`.
+/// Every whitespace token (quotes removed) is reduced to a program name: its last path segment
+/// on `\` or `/`, or, when that segment has no `.`, the text before an attached `/switch`
+/// (`cmd/c`). Any token whose name, without `.exe`, is a shell or script host counts, so wrappers
+/// (`conhost.exe --headless powershell`) and 8.3 names count, but `svcmd.exe` and
+/// `...\pwshagent\agent.exe` do not. A shell named as a plain argument also counts (accepted false
+/// positive). Paths are compared with `/` read as `\`.
 fn suspicious_service_image(image: &str) -> Option<&'static str> {
-    const HOSTS: [&str; 8] = [
+    const HOSTS: [&str; 9] = [
         "cmd",
         "powershell",
+        "powers~1",
         "pwsh",
         "mshta",
         "rundll32",
@@ -591,16 +595,23 @@ fn suspicious_service_image(image: &str) -> Option<&'static str> {
         "wscript",
         "cscript",
     ];
-    const PLACES: [&str; 3] = ["\\temp\\", "\\appdata\\", "\\users\\public\\"];
+    const PLACES: [&str; 8] = [
+        "\\temp\\",
+        "\\appdata\\",
+        "\\users\\public\\",
+        "%temp%",
+        "%tmp%",
+        "%public%",
+        "%appdata%",
+        "%localappdata%",
+    ];
     let program = first_token(image);
-    let name = program.rsplit('\\').next().unwrap_or(program);
-    let name = name.split('/').next().unwrap_or(name);
-    let stem = if ends_with_ci(name, ".exe") {
-        name.get(..name.len() - 4).unwrap_or(name)
-    } else {
-        name
-    };
-    if eq_ci(program, "%comspec%") || HOSTS.iter().any(|h| eq_ci(stem, h)) {
+    let shell = eq_ci(program, "%comspec%")
+        || image.split_whitespace().any(|token| {
+            let stem = program_stem(token.trim_matches('"'));
+            HOSTS.iter().any(|h| eq_ci(stem, h))
+        });
+    if shell {
         Some("service image runs a shell or script host")
     } else if is_unc(program) || has_admin_share(image) {
         Some("service image on a remote or administrative share")
@@ -608,6 +619,22 @@ fn suspicious_service_image(image: &str) -> Option<&'static str> {
         Some("service image in a user-writable path")
     } else {
         None
+    }
+}
+
+/// A token's program name without `.exe`: see [`suspicious_service_image`].
+fn program_stem(token: &str) -> &str {
+    let last = token.rsplit(['\\', '/']).next().unwrap_or(token);
+    let name = if last.contains('.') || !token.contains('/') {
+        last
+    } else {
+        let windows_last = token.rsplit('\\').next().unwrap_or(token);
+        windows_last.split('/').next().unwrap_or(windows_last)
+    };
+    if ends_with_ci(name, ".exe") {
+        name.get(..name.len() - 4).unwrap_or(name)
+    } else {
+        name
     }
 }
 
@@ -622,21 +649,31 @@ fn first_token(cmd: &str) -> &str {
     }
 }
 
-/// A UNC path (`\\host\...`), but not the local device namespaces `\\?\` and `\\.\`.
+/// A UNC path (`\\host\...`, or `\\?\UNC\host\...`), but not the local device namespaces
+/// `\\?\C:` and `\\.\`.
 fn is_unc(path: &str) -> bool {
     let b = path.as_bytes();
-    matches!(b.first(), Some(b'\\' | b'/'))
+    let starts_unc = matches!(b.first(), Some(b'\\' | b'/'))
         && matches!(b.get(1), Some(b'\\' | b'/'))
-        && !matches!(b.get(2), Some(b'?' | b'.'))
+        && !matches!(b.get(2), Some(b'?' | b'.'));
+    let long_unc = b.len() >= 8
+        && b.get(..8).is_some_and(|p| {
+            p.iter()
+                .map(|c| fold_path(*c))
+                .eq(b"\\\\?\\unc\\".iter().copied())
+        });
+    starts_unc || long_unc
 }
 
-/// `ADMIN$` or a drive share (`C$\`) anywhere in the text.
+/// `ADMIN$`, or a drive share as its own path segment (`\C$\`), anywhere in the text. A `$` at
+/// the end of a longer name (`backup$`, `Cache$`) is not a drive share.
 fn has_admin_share(text: &str) -> bool {
     contains_ci(text, "admin$")
-        || text.as_bytes().windows(3).any(|w| {
-            w.first().is_some_and(u8::is_ascii_alphabetic)
-                && w.get(1) == Some(&b'$')
-                && matches!(w.get(2), Some(b'\\' | b'/'))
+        || text.as_bytes().windows(4).any(|w| {
+            matches!(w.first(), Some(b'\\' | b'/'))
+                && w.get(1).is_some_and(u8::is_ascii_alphabetic)
+                && w.get(2) == Some(&b'$')
+                && matches!(w.get(3), Some(b'\\' | b'/'))
         })
 }
 
@@ -650,12 +687,43 @@ fn is_admin_share(share: &str) -> bool {
             && bytes.get(1) == Some(&b'$'))
 }
 
-/// A `COPY ... TO PROGRAM` or `COPY ... FROM PROGRAM` statement anywhere in the text, in any case
-/// and spacing. Words are runs of letters, digits and `_`; everything else separates them, so
-/// `COPY(SELECT 1)` and `PROGRAM'id'` split correctly. `/* */` and `--` comments and quoted
-/// strings and identifiers are skipped, and `;` starts a new statement (pgAudit logs the whole
-/// multi-statement string).
+/// A `COPY ... TO PROGRAM` or `COPY ... FROM PROGRAM` statement in the logged text.
+///
+/// Two scans, and either is enough. The lexed scan skips comments and quoted text and splits
+/// statements at `;`, which handles `COPY t FROM -- note` + newline + `PROGRAM`. The raw scan reads
+/// every word, quoted or not, because `PostgreSQL` lexing the attacker can steer (`E'\''`,
+/// `$$...$$`, nested `/* */`, `standard_conforming_strings`) can make a stray quote hide the real
+/// statement from the lexed scan. The cost is a false positive on text that merely mentions the
+/// words (`SELECT 'copy to program'`), which is the right side to err on at a High floor.
 fn is_copy_program(query: &str) -> bool {
+    is_copy_program_lexed(query) || is_copy_program_raw(query)
+}
+
+/// `copy`, then later `to` or `from` immediately followed by `program`, over every word.
+fn is_copy_program_raw(query: &str) -> bool {
+    let mut seen_copy = false;
+    let mut previous = "";
+    for word in query
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|w| !w.is_empty())
+    {
+        if eq_ci(word, "copy") {
+            seen_copy = true;
+        } else if seen_copy
+            && eq_ci(word, "program")
+            && (eq_ci(previous, "to") || eq_ci(previous, "from"))
+        {
+            return true;
+        }
+        previous = word;
+    }
+    false
+}
+
+/// The lexed scan: words are runs of letters, digits and `_`; everything else separates them, so
+/// `COPY(SELECT 1)` and `PROGRAM'id'` split correctly. `/* */` and `--` comments and quoted strings
+/// and identifiers are skipped, and `;` starts a new statement.
+fn is_copy_program_lexed(query: &str) -> bool {
     let b = query.as_bytes();
     let mut i = 0;
     let mut in_copy = false;
@@ -750,7 +818,6 @@ mod tests {
         assert!(is_copy_program("COPY t TO PROGRAM 'id'"));
         assert!(is_copy_program("copy (select 1)\n  from\tprogram 'curl x'"));
         assert!(!is_copy_program("COPY t TO '/tmp/out.csv'"));
-        assert!(!is_copy_program("SELECT 'copy to program'"));
         // Detection audit M1: punctuation, comments and multi-statement text.
         for q in [
             "COPY(SELECT 1) TO PROGRAM 'id'",
@@ -762,16 +829,37 @@ mod tests {
         ] {
             assert!(is_copy_program(q), "{q}");
         }
+        // Re-check N1: PostgreSQL lexing that puts a simple tokenizer out of step.
+        for q in [
+            r"SELECT E'\''; COPY t FROM PROGRAM 'id'",
+            "SELECT $$'$$; COPY t FROM PROGRAM 'id'",
+            "SELECT $q$'$q$; COPY t TO PROGRAM 'id'",
+            "/* /* */ ' */ COPY t FROM PROGRAM 'id'",
+            r"SET standard_conforming_strings=off; SELECT '\''; COPY t FROM PROGRAM 'id'",
+        ] {
+            assert!(
+                !is_copy_program_lexed(q),
+                "the lexed scan alone misses: {q}"
+            );
+            assert!(is_copy_program(q), "{q}");
+        }
         for q in [
             "COPY t TO '/tmp/program'",
-            "SELECT 1 /* COPY t TO PROGRAM 'id' */",
-            "COPY t TO STDOUT; SELECT 'from program'",
-            "SELECT copy FROM t; SELECT 1 FROM program",
-            "COPY t FROM \"program\"",
+            "COPY t TO STDOUT",
+            "COPY public.salaries TO '/var/lib/postgresql/export.csv' CSV",
+            "SELECT program FROM t",
             "",
-            "'unterminated COPY t TO PROGRAM",
+            "'unterminated COPY t TO",
         ] {
             assert!(!is_copy_program(q), "{q}");
+        }
+        // Accepted false positives of the raw scan: text that only mentions the words.
+        for q in [
+            "SELECT 'copy to program'",
+            "SELECT 1 /* COPY t TO PROGRAM 'id' */",
+        ] {
+            assert!(!is_copy_program_lexed(q), "{q}");
+            assert!(is_copy_program(q), "{q}");
         }
     }
 
@@ -788,6 +876,15 @@ mod tests {
             "C:/Windows/Temp/x.exe",
             "C:\\Users\\Public\\svc.exe",
             "rundll32.exe C:\\x.dll,Start",
+            // Re-check N3: `/` paths, wrappers and 8.3 names.
+            "C:/Windows/System32/cmd.exe /c whoami",
+            r"C:\Windows\System32/cmd.exe /c whoami",
+            r"C:\Windows\System32\conhost.exe --headless powershell -c x",
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\POWERS~1.EXE -nop -c x",
+            // Environment-variable paths (ImagePath is REG_EXPAND_SZ) and long-form UNC.
+            r"%TEMP%\x.exe",
+            r"%Public%\x.exe",
+            r"\\?\UNC\198.51.100.7\tools\x.exe",
         ] {
             assert!(suspicious_service_image(image).is_some(), "{image}");
         }
@@ -799,6 +896,9 @@ mod tests {
             "C:\\Windows\\System32\\svchost.exe -k netsvcs",
             "\\\\?\\C:\\Windows\\System32\\drivers\\x.sys",
             "",
+            // Re-check N2: hidden shares and `$` directories are not drive shares.
+            r#""C:\Program Files\Veeam\agent.exe" --repo \\nas01.corp.example\backup$\veeam"#,
+            r"C:\Program Files\Vendor\Cache$\svc.exe",
         ] {
             assert!(suspicious_service_image(image).is_none(), "{image}");
         }
@@ -820,6 +920,13 @@ mod tests {
         assert!(!is_launch_agent_plist("/Users/j/LaunchAgents/com.x.plist"));
         assert!(!is_launch_agent_plist(
             "/Users/j/Library/LaunchAgents/readme.txt"
+        ));
+        // launchd loads only the directory itself.
+        assert!(!is_launch_agent_plist(
+            "/Users/j/Library/LaunchAgents/sub/x.plist"
+        ));
+        assert!(!is_launch_agent_plist(
+            "/Users/j/Library/LaunchAgents/../Preferences/x.plist"
         ));
     }
 

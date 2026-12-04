@@ -128,8 +128,8 @@ CATALOGUE: MappingProxyType[KnownThreat, ThreatInfo] = MappingProxyType(
             sources=(_s("sysmon", "10"),),
             rust_normaliser=True,
             stub=(
-                "The target image is lsass.exe and the granted access includes"
-                " PROCESS_VM_READ (0x0010)."
+                "The target image is lsass.exe and the granted access includes PROCESS_VM_READ "
+                "(0x0010)."
             ),
         ),
         _T.POWERSHELL_ENCODED_COMMAND: ThreatInfo(
@@ -142,8 +142,8 @@ CATALOGUE: MappingProxyType[KnownThreat, ThreatInfo] = MappingProxyType(
             rust_normaliser=True,
             stub=(
                 "The image is powershell.exe or pwsh.exe and a switch (after -, /, or a Unicode "
-                "dash, with any surrounding double quotes removed) is a prefix of EncodedCommand,"
-                " or is ec."
+                "dash, with any surrounding double quotes removed) is a prefix of EncodedCommand, "
+                "or is ec."
             ),
         ),
         _T.SUSPICIOUS_SERVICE_INSTALL: ThreatInfo(
@@ -159,10 +159,10 @@ CATALOGUE: MappingProxyType[KnownThreat, ThreatInfo] = MappingProxyType(
             sources=(_s("windows-security", "7045"),),
             rust_normaliser=True,
             stub=(
-                "The service program (the first token, quoted or not) is a shell or script host "
-                "(cmd, %COMSPEC%, powershell, pwsh, mshta, rundll32, regsvr32, wscript, cscript),"
-                " or the image is on a UNC or administrative share, or in a temp, AppData or "
-                "Users\\Public path."
+                "Any token of the service image names a shell or script host (cmd, %COMSPEC%, "
+                "powershell, pwsh, mshta, rundll32, regsvr32, wscript, cscript; by file name, so "
+                "wrappers and 8.3 names count), or the image is on a UNC or administrative share, "
+                "or in a temp, AppData or Public path (including %TEMP%-style variables)."
             ),
         ),
         _T.ADMIN_SHARE_ACCESS: ThreatInfo(
@@ -184,8 +184,8 @@ CATALOGUE: MappingProxyType[KnownThreat, ThreatInfo] = MappingProxyType(
             sources=(_s("windows-security", "4624"),),
             rust_normaliser=True,
             stub=(
-                "Logon type Network (3) with protocol NTLM, by a user that is neither anonymous"
-                " nor a machine account."
+                "Logon type Network (3) with protocol NTLM, by a user that is neither anonymous "
+                "nor a machine account."
             ),
         ),
         _T.DNS_LONG_LABEL: ThreatInfo(
@@ -208,8 +208,8 @@ CATALOGUE: MappingProxyType[KnownThreat, ThreatInfo] = MappingProxyType(
             rust_normaliser=False,
             stub=(
                 "A GET whose URL file name, percent-decoded and without trailing slashes or "
-                ";params, ends in an executable or script extension (.exe, .dll, .ps1, .hta, "
-                ".vbs, .bat, .cmd, .scr, .msi, .lnk)."
+                ";params, ends in an executable or script extension (.exe, .dll, .ps1, .hta, .vbs,"
+                " .bat, .cmd, .scr, .msi, .lnk)."
             ),
         ),
         _T.UPLOAD_TO_FILE_SHARING: ThreatInfo(
@@ -221,9 +221,9 @@ CATALOGUE: MappingProxyType[KnownThreat, ThreatInfo] = MappingProxyType(
             sources=(_s("web-proxy", "POST"), _s("web-proxy", "PUT")),
             rust_normaliser=False,
             stub=(
-                "A POST or PUT to a URL the proxy categorises as file sharing, file storage, file"
-                " hosting, online storage, personal storage or cloud storage, with -, _ and / "
-                "read as spaces."
+                "A POST or PUT to a URL the proxy categorises as file sharing, file storage, file "
+                "hosting, online storage, personal storage or cloud storage, with -, _ and / read "
+                "as spaces (fileshare also counts)."
             ),
         ),
         _T.INBOX_RULE_CHANGE: ThreatInfo(
@@ -253,9 +253,9 @@ CATALOGUE: MappingProxyType[KnownThreat, ThreatInfo] = MappingProxyType(
             sources=(_s("azure-activity", "Microsoft.Authorization/roleAssignments/write"),),
             rust_normaliser=False,
             stub=(
-                "The operation is Microsoft.Authorization/roleAssignments/write (any case). Azure"
-                " Activity logs a Start and a Success event per operation, so one write can match"
-                " twice; the role is not checked yet."
+                "The operation is Microsoft.Authorization/roleAssignments/write (any case). Azure "
+                "Activity logs a Start and a Success event per operation, so one write can match "
+                "twice; the role is not checked yet."
             ),
         ),
         _T.DATABASE_COPY_PROGRAM: ThreatInfo(
@@ -267,8 +267,9 @@ CATALOGUE: MappingProxyType[KnownThreat, ThreatInfo] = MappingProxyType(
             sources=(_s("pgaudit", "COPY"),),
             rust_normaliser=False,
             stub=(
-                "A COPY statement with TO PROGRAM or FROM PROGRAM anywhere in the logged text "
-                "(any case and spacing; comments, quoted text and statement separators handled)."
+                "A COPY with TO PROGRAM or FROM PROGRAM in the logged text, found by a lexed scan "
+                "(comments, quoted text, statements) or a raw word scan that quoting cannot hide; "
+                "text that only mentions the words also matches."
             ),
         ),
         _T.MACOS_LAUNCH_AGENT: ThreatInfo(
@@ -280,9 +281,9 @@ CATALOGUE: MappingProxyType[KnownThreat, ThreatInfo] = MappingProxyType(
             sources=(_s("macos-eslogger", "create"),),
             rust_normaliser=False,
             stub=(
-                "A .plist file created, updated or renamed into a Library/LaunchAgents directory "
-                "(any separators). For a rename, the profile carries one file, so this matches "
-                "when that file is the destination."
+                "A .plist file created, updated or renamed directly into a Library/LaunchAgents "
+                "directory (any separators, no '..'). For a rename, the profile carries one file, "
+                "so this matches when that file is the destination."
             ),
         ),
     }
