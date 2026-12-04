@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import itertools
 import sqlite3
 import stat
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -22,23 +20,6 @@ from sentinel_obs import (
 
 INCIDENT = Subject(SubjectType.INCIDENT, "incident--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c")
 TRACE = "4bf92f3577b34da6a3ce929d0e0e4736"
-
-
-@pytest.fixture
-def store() -> Iterator[Store]:
-    ticks = itertools.count(1_764_579_600_000, 1000)  # a fixed UTC start, one second per call
-    with Store.open(":memory:", now_ms=lambda: next(ticks)) as opened:
-        yield opened
-
-
-@pytest.fixture
-def org(store: Store) -> str:
-    return store.org("corp")
-
-
-@pytest.fixture
-def svc(store: Store, org: str) -> str:
-    return store.user(org, "sentineld", kind=PrincipalKind.SERVICE)
 
 
 def _raw(store: Store) -> sqlite3.Connection:

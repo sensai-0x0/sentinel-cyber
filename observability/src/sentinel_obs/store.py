@@ -13,15 +13,19 @@ otherwise. Error messages never echo a value.
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 import re
 import sqlite3
+import stat
 import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import cache
 from importlib.resources import files
 from pathlib import Path
 
@@ -38,6 +42,8 @@ _REASON = re.compile(r"[a-z0-9_.-]{1,64}")
 _TRACE = re.compile(r"[0-9a-f]{32}")
 _NAME_MAX = 128
 _DETAIL_MAX_BYTES = 4096
+_FILE_MODE = 0o600
+_DIR_MODE = 0o700
 
 Scalar = int | float | bool | str | None
 
@@ -137,6 +143,155 @@ def _detail_json(detail: Mapping[str, Scalar] | None) -> str:
     return text
 
 
+def _schema_statements() -> list[str]:
+    """`schema.sql`, one statement at a time (never `executescript`, which commits first)."""
+    script = files("sentinel_obs").joinpath("schema.sql").read_text(encoding="utf-8")
+    statements: list[str] = []
+    pending = ""
+    for line in script.splitlines(keepends=True):
+        pending += line
+        if sqlite3.complete_statement(pending):
+            statements.append(pending.strip())
+            pending = ""
+    leftover = [s for s in pending.splitlines() if s.strip() and not s.lstrip().startswith("--")]
+    if leftover:
+        raise ObservabilityError("schema.sql ends with an incomplete statement")
+    return statements
+
+
+def _schema_of(db: sqlite3.Connection) -> tuple[tuple[str, str, str, str], ...]:
+    """Every object in `sqlite_schema`, its SQL with whitespace normalised. `sqlite_stat*` tables
+    (written by `ANALYZE`, planner hints only) are ignored."""
+    rows = db.execute(
+        "SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name"
+    ).fetchall()
+    return tuple(
+        (kind, name, table, " ".join((sql or "").split()))
+        for kind, name, table, sql in rows
+        if not name.startswith("sqlite_stat")
+    )
+
+
+@cache
+def _expected_schema() -> tuple[tuple[str, str, str, str], ...]:
+    with closing(sqlite3.connect(":memory:", isolation_level=None)) as reference:
+        for statement in _schema_statements():
+            reference.execute(statement)
+        return _schema_of(reference)
+
+
+def _make_private_dirs(directory: Path) -> None:
+    """Create every missing directory down to `directory`, each 0700 (narrowed further by the
+    umask, never widened). `Path.mkdir(parents=True)` would give the intermediate ones the default
+    mode."""
+    missing: list[Path] = []
+    current = directory
+    while not current.exists() and not current.is_symlink() and current.parent != current:
+        missing.append(current)
+        current = current.parent
+    for created in reversed(missing):
+        with suppress(FileExistsError):  # made concurrently: it is checked when it is opened
+            created.mkdir(mode=_DIR_MODE)
+
+
+def _check_private_dir(fd: int) -> None:
+    status = os.fstat(fd)
+    if not stat.S_ISDIR(status.st_mode):
+        raise ObservabilityError("the store directory is not a directory")
+    if status.st_uid != os.geteuid():
+        raise ObservabilityError("the store directory must be owned by this user")
+    if status.st_mode & 0o022:
+        raise ObservabilityError("the store directory must not be writable by others")
+
+
+def _check_private_file(fd: int) -> None:
+    """A regular file owned by this user with no other hard link; narrowed to 0600 if wider."""
+    status = os.fstat(fd)
+    if not stat.S_ISREG(status.st_mode):
+        raise ObservabilityError("the store file is not a regular file")
+    if status.st_uid != os.geteuid():
+        raise ObservabilityError("the store file must be owned by this user")
+    if status.st_nlink != 1:
+        raise ObservabilityError("the store file must not have other hard links")
+    mode = stat.S_IMODE(status.st_mode)
+    if mode & ~_FILE_MODE:
+        os.fchmod(fd, mode & _FILE_MODE)
+
+
+def _open_private_file(name: str, dir_fd: int, *, create: bool) -> int | None:
+    """Open `name` in the directory without following a symbolic link, and check it
+    (`_check_private_file`). None if it does not exist and `create` is false."""
+    flags = os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+    try:
+        fd = os.open(name, flags | (os.O_CREAT if create else 0), _FILE_MODE, dir_fd=dir_fd)
+    except FileNotFoundError:
+        if create:
+            raise
+        return None
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise ObservabilityError("the store file is a symbolic link; refusing it") from None
+        raise ObservabilityError(f"cannot open the store file: {error.strerror}") from None
+    try:
+        _check_private_file(fd)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+class _PrivateFile:
+    """Holds the store file by descriptor, checked, while SQLite opens it by path; then checks that
+    SQLite got the same file and narrows the `-wal` and `-shm` files it made or found."""
+
+    _SIDECARS = ("-wal", "-shm")
+
+    def __init__(self, target: Path) -> None:
+        self._target = target
+        self._dir_fd = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        self._fd: int | None = None
+        try:
+            _check_private_dir(self._dir_fd)
+            self._fd = _open_private_file(target.name, self._dir_fd, create=True)
+            self._check_sidecars()
+        except BaseException:
+            self.close()
+            raise
+
+    def __enter__(self) -> _PrivateFile:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def check_opened(self) -> None:
+        """SQLite opened the file by path: it must be the very file this descriptor holds."""
+        if self._fd is None:
+            raise ObservabilityError("the store file is not open")
+        held = os.fstat(self._fd)
+        try:
+            opened = self._target.stat()
+        except OSError:
+            opened = None
+        if opened is None or (opened.st_dev, opened.st_ino) != (held.st_dev, held.st_ino):
+            raise ObservabilityError("the store file was replaced while it was being opened")
+        self._check_sidecars()
+
+    def _check_sidecars(self) -> None:
+        for suffix in self._SIDECARS:
+            fd = _open_private_file(self._target.name + suffix, self._dir_fd, create=False)
+            if fd is not None:
+                os.close(fd)
+
+    def close(self) -> None:
+        if self._fd is not None:
+            os.close(self._fd)
+            self._fd = None
+        if self._dir_fd >= 0:
+            os.close(self._dir_fd)
+            self._dir_fd = -1
+
+
 class Store:
     """One connection to the store. Not thread-safe: give each thread or process its own."""
 
@@ -147,22 +302,45 @@ class Store:
     # --- lifecycle -------------------------------------------------------------------------
     @classmethod
     def open(cls, path: Path | str, *, now_ms: Callable[[], int] = wall_clock_ms) -> Store:
-        """Open (and create or migrate) the store. `":memory:"` gives a private in-memory store."""
-        memory = str(path) == ":memory:"
-        if not memory:
-            target = Path(path)
-            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            target.touch(mode=0o600, exist_ok=True)
-        connection = sqlite3.connect(str(path), isolation_level=None)
-        for pragma in (
-            "PRAGMA foreign_keys = ON",
-            "PRAGMA trusted_schema = OFF",
-            "PRAGMA busy_timeout = 5000",
-            *(() if memory else ("PRAGMA journal_mode = WAL", "PRAGMA synchronous = NORMAL")),
-        ):
-            connection.execute(pragma)
-        store = cls(connection, now_ms=now_ms)
-        store._migrate()
+        """Open (and create) the store. `":memory:"` gives a private in-memory store.
+
+        A file store is private and never reached through a link: missing directories are created
+        0700; the directory must be owned by this user and not writable by others; the file (and
+        its `-wal` and `-shm`) must be a regular file owned by this user, not a symbolic link, and
+        is narrowed to 0600. The schema on disk must be exactly `schema.sql` at `SCHEMA_VERSION`;
+        anything else (a forged, stale or foreign file) is refused."""
+        if str(path) == ":memory:":
+            return cls._connect(":memory:", now_ms=now_ms, wal=False)
+        target = Path(path)
+        _make_private_dirs(target.parent)
+        with _PrivateFile(target) as private:
+            store = cls._connect(str(target), now_ms=now_ms, wal=True)
+            try:
+                private.check_opened()
+            except BaseException:
+                store.close()
+                raise
+        return store
+
+    @classmethod
+    def _connect(cls, path: str, *, now_ms: Callable[[], int], wal: bool) -> Store:
+        connection = sqlite3.connect(path, isolation_level=None)
+        try:
+            for pragma in (
+                "PRAGMA foreign_keys = ON",
+                "PRAGMA trusted_schema = OFF",
+                "PRAGMA busy_timeout = 5000",
+                *(("PRAGMA journal_mode = WAL", "PRAGMA synchronous = NORMAL") if wal else ()),
+            ):
+                connection.execute(pragma)
+            store = cls(connection, now_ms=now_ms)
+            store._migrate()
+        except sqlite3.DatabaseError as error:
+            connection.close()
+            raise ObservabilityError(f"cannot open the store: {type(error).__name__}") from None
+        except BaseException:
+            connection.close()
+            raise
         return store
 
     def close(self) -> None:
@@ -175,15 +353,25 @@ class Store:
         self.close()
 
     def _migrate(self) -> None:
-        (version,) = self._db.execute("PRAGMA user_version").fetchone()
-        if version == SCHEMA_VERSION:
-            return
-        if version != 0:
-            raise ObservabilityError(
-                f"store schema version {version} is not {SCHEMA_VERSION}; migrate it first"
-            )
-        schema = files("sentinel_obs").joinpath("schema.sql").read_text(encoding="utf-8")
-        self._db.executescript(f"BEGIN IMMEDIATE;\n{schema}\nCOMMIT;")
+        """Create the schema in a fresh file, or check the one there. All under one write lock
+        (`BEGIN IMMEDIATE`), re-reading the version inside it, so two processes opening the same
+        new file cannot both create the schema."""
+        with self._atomic():
+            (version,) = self._db.execute("PRAGMA user_version").fetchone()
+            if version == 0:
+                (objects,) = self._db.execute("SELECT count(*) FROM sqlite_schema").fetchone()
+                if objects:
+                    raise ObservabilityError("the file is not an empty store and has no version")
+                for statement in _schema_statements():
+                    self._db.execute(statement)
+            elif version != SCHEMA_VERSION:
+                raise ObservabilityError(
+                    f"store schema version {version} is not {SCHEMA_VERSION}; refusing to open it"
+                )
+            if _schema_of(self._db) != _expected_schema():
+                raise ObservabilityError(
+                    "the store schema does not match schema.sql; refusing a forged or stale file"
+                )
 
     @contextmanager
     def _atomic(self) -> Iterator[None]:
@@ -192,7 +380,8 @@ class Store:
         try:
             yield
         except BaseException:
-            self._db.execute("ROLLBACK")
+            if self._db.in_transaction:  # SQLite may already have rolled back
+                self._db.execute("ROLLBACK")
             raise
         self._db.execute("COMMIT")
 

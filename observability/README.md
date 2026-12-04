@@ -47,7 +47,21 @@ with Store.open("observability/data/sentinel.sqlite3") as store:
     store.transition("incident.published", org=org, actor=svc, subject=incident,
                      state="published", version=2)
 ```
-The file and its directory are created private (0600 and 0700). `observability/data/` is not tracked.
+`observability/data/` is not tracked.
+
+## Opening a file
+`Store.open` refuses, rather than repairs, anything it cannot trust (POSIX only):
+- Missing directories are created 0700, each one. The store's directory must be owned by this
+  user and not writable by group or others.
+- The file is opened without following a symbolic link (`O_NOFOLLOW`), must be a regular file
+  owned by this user with no other hard link, and is narrowed to 0600 if it is wider. So are its
+  `-wal` and `-shm` files, before and after SQLite opens them. SQLite must have opened the same
+  file (device and inode) that was checked.
+- The schema is created, or checked, under one write lock (`BEGIN IMMEDIATE`) that re-reads
+  `PRAGMA user_version`, so two processes opening the same new file do not race.
+- `sqlite_schema` must equal `schema.sql` exactly (SQL compared with whitespace normalised;
+  `sqlite_stat*` tables from `ANALYZE` are ignored). A forged, stale or foreign file, or an
+  unknown version, is refused.
 
 ## Status
 Built: the schema (version 1) and the Python writer and reader, with tests. Not built: a Rust
