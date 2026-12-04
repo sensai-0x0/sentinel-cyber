@@ -2,8 +2,11 @@
 
 `OsOpener` opens once with O_RDONLY | O_NONBLOCK | O_CLOEXEC, following symlinks, then `fstat`s
 and reads that same descriptor, so a swapped symlink, a FIFO or /dev/zero can neither block
-startup nor slip past a check. `MemoryOpener` is the same contract over an in-memory file system,
-for tests and for services' own tests.
+startup nor slip past a check. The restricted-path check runs before the open (`inspect`), on
+the resolved path, and records that file's (st_dev, st_ino); the caller refuses a handle whose
+identity differs, so a link swapped between the check and the open is caught too.
+`MemoryOpener` is the same contract over an in-memory file system, for tests and for services'
+own tests.
 """
 
 from __future__ import annotations
@@ -40,11 +43,21 @@ class Owner(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class FileStat:
-    """What fstat says about an open handle: its kind, permission bits and owner."""
+    """What fstat says about an open handle: its kind, permission bits, owner and identity."""
 
     kind: FileKind
     mode: int
     owner: Owner
+    identity: tuple[int, int] | None = None  # (st_dev, st_ino)
+
+
+@dataclass(frozen=True, slots=True)
+class PathCheck:
+    """A path before it is opened: under restricted_ground_truth once resolved, and the
+    (st_dev, st_ino) of the file it resolved to (None when it resolved to nothing)."""
+
+    restricted: bool
+    identity: tuple[int, int] | None
 
 
 class OpenedFile(Protocol):
@@ -62,8 +75,8 @@ class FileOpener(Protocol):
         """Open once, following symlinks, without blocking. Raises OSError."""
         ...
 
-    def resolves_under_restricted(self, path: str) -> bool:
-        """Whether the path, symlinks resolved, lies under restricted_ground_truth."""
+    def inspect(self, path: str) -> PathCheck:
+        """Resolve symlinks: restricted or not, and the identity of the file reached."""
         ...
 
 
@@ -100,7 +113,7 @@ class _OsFile:
             owner = Owner.EFFECTIVE_UID
         else:
             owner = Owner.OTHER
-        return FileStat(_kind(st.st_mode), stat.S_IMODE(st.st_mode), owner)
+        return FileStat(_kind(st.st_mode), stat.S_IMODE(st.st_mode), owner, (st.st_dev, st.st_ino))
 
     def read(self, limit: int) -> bytes:
         chunks: list[bytes] = []
@@ -126,8 +139,14 @@ class OsOpener:
     def open(self, path: str) -> OpenedFile:
         return _OsFile(os.open(path, _OPEN_FLAGS))
 
-    def resolves_under_restricted(self, path: str) -> bool:
-        return lexically_restricted(path) or lexically_restricted(os.path.realpath(path))
+    def inspect(self, path: str) -> PathCheck:
+        resolved = os.path.realpath(path)
+        restricted = lexically_restricted(path) or lexically_restricted(resolved)
+        try:
+            st = os.stat(resolved)  # noqa: PTH116 - the identity the open must match
+        except OSError:
+            return PathCheck(restricted, None)
+        return PathCheck(restricted, (st.st_dev, st.st_ino))
 
 
 # --- an in-memory file system ----------------------------------------------------------------
@@ -144,13 +163,14 @@ class MemoryFile:
 
 
 class _MemoryHandle:
-    __slots__ = ("_file",)
+    __slots__ = ("_file", "_identity")
 
-    def __init__(self, file: MemoryFile) -> None:
+    def __init__(self, file: MemoryFile, identity: tuple[int, int]) -> None:
         self._file = file
+        self._identity = identity
 
     def stat(self) -> FileStat:
-        return FileStat(self._file.kind, self._file.mode, self._file.owner)
+        return FileStat(self._file.kind, self._file.mode, self._file.owner, self._identity)
 
     def read(self, limit: int) -> bytes:
         if self._file.kind is FileKind.CHAR_DEVICE:
@@ -166,6 +186,8 @@ class MemoryOpener:
 
     def __init__(self, files: Mapping[str, MemoryFile]) -> None:
         self._files: Mapping[str, MemoryFile] = MappingProxyType(dict(files))
+        # Each path is its own inode, as distinct files are on one device.
+        self._inodes = MappingProxyType({p: i + 1 for i, p in enumerate(sorted(self._files))})
 
     def _chain(self, path: str) -> list[tuple[str, MemoryFile | None]]:
         chain: list[tuple[str, MemoryFile | None]] = []
@@ -179,20 +201,23 @@ class MemoryOpener:
         raise OSError("too many levels of symbolic links")
 
     def open(self, path: str) -> OpenedFile:
-        _, entry = self._chain(path)[-1]
+        final, entry = self._chain(path)[-1]
         if entry is None or entry.kind is FileKind.SYMLINK:
             raise FileNotFoundError("no such file")
-        return _MemoryHandle(entry)
+        return _MemoryHandle(entry, (0, self._inodes[final]))
 
-    def resolves_under_restricted(self, path: str) -> bool:
+    def inspect(self, path: str) -> PathCheck:
         try:
             chain = self._chain(path)
         except OSError:
-            return False
-        return any(
+            return PathCheck(lexically_restricted(path), None)
+        restricted = any(
             lexically_restricted(p) or (e is not None and e.resolves_under_restricted)
             for p, e in chain
         )
+        final, entry = chain[-1]
+        exists = entry is not None and entry.kind is not FileKind.SYMLINK
+        return PathCheck(restricted, (0, self._inodes[final]) if exists else None)
 
     def __repr__(self) -> str:
         return f"MemoryOpener(<{len(self._files)} files>)"

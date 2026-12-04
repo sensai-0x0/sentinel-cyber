@@ -105,7 +105,8 @@ def test_build_settings_keeps_only_names_and_error_types() -> None:
     with pytest.raises(SettingsValueError) as caught:
         build_settings(Narrow, "sentinel-cti", _snapshot("dev", url), _opener())
     assert caught.value.problems == (("OPENCTI_URL", "string_pattern_mismatch"),)
-    assert caught.value.__suppress_context__
+    # Nothing links back to pydantic's error, whose errors() would return the input.
+    assert caught.value.__context__ is None
     assert caught.value.__cause__ is None
     rendered = [str(caught.value), repr(caught.value), str(caught.value.args)]
     assert all(MARKER not in text for text in rendered)

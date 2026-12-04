@@ -11,11 +11,19 @@ from pathlib import Path
 
 import pytest
 
-from sentinel_config import ENV_FLAG, Evaluation, FileKind, OsOpener, Snapshot, evaluate
+from sentinel_config import (
+    ENV_FLAG,
+    Evaluation,
+    FileKind,
+    OsOpener,
+    PathCheck,
+    Snapshot,
+    evaluate,
+)
 
 pytestmark = pytest.mark.usefixtures("timeout_guard")
 
-Run = Callable[[str, str], Evaluation]
+Run = Callable[..., Evaluation]
 
 
 @pytest.fixture
@@ -28,7 +36,7 @@ def password(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def run(password: Path) -> Run:
-    def _run(env: str, token_path: str) -> Evaluation:
+    def _run(env: str, token_path: str, opener: OsOpener | None = None) -> Evaluation:
         snapshot = Snapshot(
             (
                 (ENV_FLAG, env),
@@ -39,7 +47,7 @@ def run(password: Path) -> Run:
             ),
             raw_block=True,
         )
-        return evaluate("sentinel-cti", snapshot, OsOpener())
+        return evaluate("sentinel-cti", snapshot, opener or OsOpener())
 
     return _run
 
@@ -185,3 +193,59 @@ def test_ca_file_that_is_group_writable_is_refused(tmp_path: Path, password: Pat
     ]
     ca.chmod(0o644)
     assert _codes(evaluate("sentineld", snapshot, OsOpener())) == []
+
+
+class _SwapAfterCheck(OsOpener):
+    """Swaps `link` to `swap_to` after the path check and before the open: the race to close."""
+
+    def __init__(self, link: Path, swap_to: Path) -> None:
+        self._link = link
+        self._swap_to = swap_to
+
+    def inspect(self, path: str) -> PathCheck:
+        checked = super().inspect(path)
+        self._link.unlink()
+        self._link.symlink_to(self._swap_to)
+        return checked
+
+
+def test_symlink_swapped_into_restricted_between_check_and_open_is_refused(
+    tmp_path: Path, run: Run
+) -> None:
+    """The open handle must be the file the restricted check resolved (same st_dev, st_ino)."""
+    harmless = _secret(tmp_path, b"opaque\n", 0o400, "harmless")
+    restricted = tmp_path / "restricted_ground_truth"
+    restricted.mkdir()
+    labels = _secret(restricted, b"label-material\n", 0o400, "labels")
+    link = tmp_path / "link"
+    link.symlink_to(harmless)
+    result = run("prod", str(link), _SwapAfterCheck(link, labels))
+    assert _codes(result) == UNSAFE
+    assert "OPENCTI_TOKEN" not in result.values
+
+
+def test_symlink_swapped_to_another_regular_file_is_refused(tmp_path: Path, run: Run) -> None:
+    first = _secret(tmp_path, b"first\n", 0o400, "first")
+    second = _secret(tmp_path, b"second\n", 0o400, "second")
+    link = tmp_path / "link"
+    link.symlink_to(first)
+    assert _codes(run("dev", str(link), _SwapAfterCheck(link, second))) == UNSAFE
+
+
+def test_ca_file_swapped_between_check_and_open_is_refused(tmp_path: Path, password: Path) -> None:
+    good = _secret(tmp_path, b"-----BEGIN CERTIFICATE-----\n", 0o644, "good.pem")
+    other = _secret(tmp_path, b"-----BEGIN CERTIFICATE-----\n", 0o644, "other.pem")
+    link = tmp_path / "ca.pem"
+    link.symlink_to(good)
+    ca_flag = "_".join(("RABBITMQ", "CA", "CERT"))
+    snapshot = Snapshot(
+        (
+            (ENV_FLAG, "test"),
+            ("RABBITMQ_USERNAME", "sentineld"),
+            ("RABBITMQ_PASSWORD_FILE", str(password)),
+            (ca_flag, str(link)),
+        ),
+        raw_block=True,
+    )
+    result = evaluate("sentineld", snapshot, _SwapAfterCheck(link, other))
+    assert _codes(result) == [("error", "ca_file_unsafe", ca_flag, None)]

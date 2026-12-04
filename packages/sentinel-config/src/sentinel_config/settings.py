@@ -154,4 +154,7 @@ def build_settings[T: SentinelSettings](
         with _building(result.values):
             return settings_cls()
     except ValidationError as error:
-        raise SettingsValueError(_problems(error)) from None
+        problems = _problems(error)
+    # Raised outside the handler, so neither __context__ nor __cause__ reaches pydantic's
+    # error, whose errors() would still return the input.
+    raise SettingsValueError(problems)

@@ -21,16 +21,52 @@ def test_raw_block_decodes_non_utf8_with_surrogateescape() -> None:
     assert pair == ("N\udcff", "v\udcfe")
 
 
-def test_an_entry_without_equals_is_a_name_with_an_empty_value() -> None:
-    assert parse_environ_block(b"LONELY\x00") == (("LONELY", ""),)
+def test_entries_split_as_libc_python_and_rust_do() -> None:
+    """The `=` is searched from the second byte, and an entry without one is not a variable."""
+    assert parse_environ_block(b"LONELY\x00=C:=x\x00") == (("=C:", "x"),)
 
 
-def test_proc_block_read_sets_raw_block(tmp_path: Path) -> None:
+def _current_pairs(tmp_path: Path) -> tuple[tuple[str, str], ...]:
+    """This process's os.environ, through the library's own fallback."""
+    return snapshot_from_process(str(tmp_path / "absent")).pairs
+
+
+def _block(pairs: tuple[tuple[str, str], ...]) -> bytes:
+    return b"".join(f"{n}={v}".encode("utf-8", "surrogateescape") + b"\x00" for n, v in pairs)
+
+
+def test_proc_block_that_agrees_with_os_environ_sets_raw_block(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(ENV_FLAG, "dev")
+    pairs = _current_pairs(tmp_path)
     block = tmp_path / "environ"
-    block.write_bytes(f"{ENV_FLAG}=dev\x00{ENV_FLAG}=dev\x00".encode())
+    block.write_bytes(_block((*pairs, (ENV_FLAG, "dev"))))  # a duplicate the block still shows
     snapshot = snapshot_from_process(str(block))
     assert snapshot.raw_block is True
-    assert snapshot.pairs == ((ENV_FLAG, "dev"), (ENV_FLAG, "dev"))
+    assert snapshot.pairs == (*pairs, (ENV_FLAG, "dev"))
+
+
+@pytest.mark.parametrize("change", ["added", "changed", "removed"])
+def test_os_environ_changed_after_start_makes_the_snapshot_incomplete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """/proc/self/environ is the start-time block; in-process changes are invisible to it."""
+    monkeypatch.setenv("ZQ_STARTUP_VALUE", "before")
+    block = tmp_path / "environ"
+    block.write_bytes(_block(_current_pairs(tmp_path)))
+    match change:
+        case "added":
+            monkeypatch.setenv("ZQ_ADDED_LATER", "1")
+        case "changed":
+            monkeypatch.setenv("ZQ_STARTUP_VALUE", "after")
+        case _:
+            monkeypatch.delenv("ZQ_STARTUP_VALUE")
+    snapshot = snapshot_from_process(str(block))
+    assert snapshot.raw_block is False
+    assert snapshot.pairs == _current_pairs(tmp_path)
+    result = evaluate("harness", Snapshot(((ENV_FLAG, "test"),), raw_block=False), MemoryOpener({}))
+    assert [f.as_tuple() for f in result.findings] == [("error", "snapshot_incomplete", "*", None)]
 
 
 def test_unreadable_block_falls_back_with_raw_block_false(tmp_path: Path) -> None:

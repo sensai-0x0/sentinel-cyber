@@ -21,6 +21,7 @@ from sentinel_config.files import (
     OpenedFile,
     OsOpener,
     Owner,
+    PathCheck,
 )
 from sentinel_config.findings import EXIT_CONFIG, EXIT_OK, Code, Finding, Level
 from sentinel_config.settings import (
@@ -49,6 +50,7 @@ __all__ = [
     "OpenedFile",
     "OsOpener",
     "Owner",
+    "PathCheck",
     "SentinelSettings",
     "SettingsValueError",
     "Snapshot",

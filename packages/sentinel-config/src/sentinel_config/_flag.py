@@ -17,7 +17,7 @@ from pydantic import SecretStr
 
 from sentinel_config._inputs import Inputs
 from sentinel_config._names import FILE_SUFFIX
-from sentinel_config.files import FileOpener, lexically_restricted
+from sentinel_config.files import FileOpener, PathCheck, lexically_restricted
 from sentinel_config.findings import Code, Finding, Level
 from sentinel_config.parsing import has_bad_char, parse_log_filter, parse_url, parse_value
 from sentinel_config.registry import Check, Flag, FlagType, Registry, Value
@@ -89,8 +89,12 @@ def _source(raw: RawInput) -> str:
     return "env" if raw.plain is not None else "unset"
 
 
-def _restricted(ctx: Context, path: str) -> bool:
-    return lexically_restricted(path) or ctx.opener.resolves_under_restricted(path)
+def _checked(ctx: Context, path: str) -> PathCheck:
+    """§3: restricted_path before any open; the identity seen is what the open must match."""
+    checked = ctx.opener.inspect(path)
+    if lexically_restricted(path) or checked.restricted:
+        raise _Refused(Code.RESTRICTED_PATH)
+    return checked
 
 
 def _secret_text(flag: Flag, raw: RawInput, ctx: Context) -> str:
@@ -104,9 +108,8 @@ def _secret_text(flag: Flag, raw: RawInput, ctx: Context) -> str:
     path = raw.file_path or ""
     if has_bad_char(path):
         raise _Refused(Code.TYPE_ERROR)
-    if _restricted(ctx, path):
-        raise _Refused(Code.RESTRICTED_PATH)
-    text = read_secret_file(ctx.opener, path, strict=ctx.strict)
+    checked = _checked(ctx, path)
+    text = read_secret_file(ctx.opener, path, strict=ctx.strict, expected=checked.identity)
     if text is None:
         raise _Refused(Code.SECRET_FILE_UNSAFE)
     return text
@@ -129,9 +132,10 @@ def _type_checks(flag: Flag, raw: str, ctx: Context) -> set[Finding]:
     if flag.type is FlagType.URL:
         _url_check(flag, raw, ctx)
     elif flag.type is FlagType.PATH:
-        if _restricted(ctx, raw):
-            raise _Refused(Code.RESTRICTED_PATH)
-        if flag.check is Check.CA_FILE and not ca_file_safe(ctx.opener, raw):
+        checked = _checked(ctx, raw)
+        if flag.check is Check.CA_FILE and not ca_file_safe(
+            ctx.opener, raw, expected=checked.identity
+        ):
             raise _Refused(Code.CA_FILE_UNSAFE)
     elif flag.check is Check.LOG_FILTER and ctx.env == "prod":
         levels = {level for _, level in parse_log_filter(raw) or ()}

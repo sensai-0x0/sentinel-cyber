@@ -45,23 +45,51 @@ def _decode(raw: bytes) -> str:
 
 
 def parse_environ_block(block: bytes) -> tuple[tuple[str, str], ...]:
-    """NUL-separated NAME=VALUE entries; the first `=` splits; an entry without one has ""."""
+    """NUL-separated NAME=VALUE entries, split as libc, CPython and Rust's std do: at the first
+    `=` after the first byte (so `=C:=x` is the name `=C:`); an entry without one is skipped."""
     pairs: list[tuple[str, str]] = []
     for entry in block.split(b"\x00"):
-        if not entry:
+        split = entry.find(b"=", 1)
+        if split < 0:
             continue
-        name, _, value = entry.partition(b"=")
-        pairs.append((_decode(name), _decode(value)))
+        pairs.append((_decode(entry[:split]), _decode(entry[split + 1 :])))
     return tuple(pairs)
 
 
-def snapshot_from_process(proc_environ: str = PROC_ENVIRON) -> Snapshot:
-    """The process's environment. The raw block when readable; otherwise `os.environ`, which
-    cannot show a duplicate, recorded as `raw_block=False` (snapshot_incomplete)."""
+def _process_pairs() -> tuple[tuple[str, str], ...]:
+    return tuple((name, value) for name, value in os.environ.items())
+
+
+def _agrees(block: tuple[tuple[str, str], ...], current: tuple[tuple[str, str], ...]) -> bool:
+    """The start-time block still describes the process: the same names, and each current
+    value is one the block holds for that name (a duplicate keeps every value it had)."""
+    seen: dict[str, set[str]] = {}
+    for name, value in block:
+        seen.setdefault(name, set()).add(value)
+    now = dict(current)
+    return seen.keys() == now.keys() and all(v in seen[n] for n, v in now.items())
+
+
+def _read_block(proc_environ: str) -> bytes | None:
     try:
         with open(proc_environ, "rb") as block:  # noqa: PTH123 - a /proc pseudo-file
-            return Snapshot(parse_environ_block(block.read()), raw_block=True)
+            return block.read()
     except OSError:
-        pass
-    pairs = tuple((name, value) for name, value in os.environ.items())
-    return Snapshot(pairs, raw_block=False)
+        return None
+
+
+def snapshot_from_process(proc_environ: str = PROC_ENVIRON) -> Snapshot:
+    """The process's environment, with `raw_block` saying whether duplicates are visible.
+
+    `/proc/self/environ` is the block the process started with. When it is readable and still
+    agrees with `os.environ`, it is the snapshot (`raw_block=True`). When it cannot be read, or
+    the process has changed its environment since it started, the snapshot is `os.environ`,
+    which cannot show a duplicate, with `raw_block=False` (snapshot_incomplete).
+    """
+    current = _process_pairs()
+    data = _read_block(proc_environ)
+    if data is not None:
+        pairs = parse_environ_block(data)
+        if _agrees(pairs, current):
+            return Snapshot(pairs, raw_block=True)
+    return Snapshot(current, raw_block=False)

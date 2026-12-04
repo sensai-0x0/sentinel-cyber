@@ -1,7 +1,8 @@
 """Reading a `<NAME>_FILE` secret, and checking a CA file (ADR 0015 §3, §4, Amendment 1).
 
 1. open once, O_RDONLY | O_NONBLOCK | O_CLOEXEC, following symlinks (the opener);
-2. fstat that handle: a regular file; in test and prod no world bits, no group write, owned
+2. fstat that handle: the very file the restricted-path check resolved (same st_dev, st_ino),
+   a regular file; in test and prod no world bits, no group write, owned
    by root or the effective uid;
 3. read at most 65 537 bytes from that handle; more than 64 KiB is refused;
 4. valid UTF-8, no NUL or control character, not empty; one trailing newline is stripped.
@@ -48,8 +49,16 @@ def _content(data: bytes) -> str | None:
     return text
 
 
-def read_secret_file(opener: FileOpener, path: str, *, strict: bool) -> str | None:
-    """The secret, or None when the file is refused. `strict` adds the mode and owner checks."""
+def _same_file(st: FileStat, expected: tuple[int, int] | None) -> bool:
+    """The handle is the file the path check resolved; nothing resolved matches nothing."""
+    return expected is not None and st.identity == expected
+
+
+def read_secret_file(
+    opener: FileOpener, path: str, *, strict: bool, expected: tuple[int, int] | None
+) -> str | None:
+    """The secret, or None when the file is refused. `strict` adds the mode and owner checks;
+    `expected` is the identity the restricted-path check saw."""
     if not path.startswith("/"):
         return None
     try:
@@ -58,7 +67,9 @@ def read_secret_file(opener: FileOpener, path: str, *, strict: bool) -> str | No
         return None
     try:
         st = handle.stat()
-        if st.kind is not FileKind.REGULAR or (strict and not _strict_mode_ok(st)):
+        if not _same_file(st, expected) or st.kind is not FileKind.REGULAR:
+            return None
+        if strict and not _strict_mode_ok(st):
             return None
         data = handle.read(_READ_LIMIT)
     except OSError:
@@ -68,8 +79,9 @@ def read_secret_file(opener: FileOpener, path: str, *, strict: bool) -> str | No
     return _content(data)
 
 
-def ca_file_safe(opener: FileOpener, path: str) -> bool:
-    """§3: a CA path names a regular file that is not group- or world-writable."""
+def ca_file_safe(opener: FileOpener, path: str, *, expected: tuple[int, int] | None) -> bool:
+    """§3: a CA path names a regular file that is not group- or world-writable, and is the
+    file the restricted-path check resolved."""
     try:
         handle = opener.open(path)
     except OSError:
@@ -80,4 +92,8 @@ def ca_file_safe(opener: FileOpener, path: str) -> bool:
         return False
     finally:
         _close(handle)
-    return st.kind is FileKind.REGULAR and not st.mode & _GROUP_OR_WORLD_WRITE
+    return (
+        _same_file(st, expected)
+        and st.kind is FileKind.REGULAR
+        and not st.mode & _GROUP_OR_WORLD_WRITE
+    )
