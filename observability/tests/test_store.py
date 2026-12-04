@@ -484,6 +484,17 @@ def test_each_detail_key_takes_only_its_kind(
         store.record("service.seen", org=org, actor=svc, detail={key: value})  # type: ignore[dict-item]
 
 
+# Re-review round 3, Info-2: the writer refuses a backslash too, even if a value form let one in.
+def test_the_writer_refuses_a_backslash_in_detail(
+    store: Store, org: str, svc: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sentinel_obs.store._is_code", lambda value: True)  # a looser form
+    with pytest.raises(ObservabilityError, match="backslash") as error:
+        store.record("service.seen", org=org, actor=svc, detail={"outcome": 'a\\b"c'})
+    assert "a\\b" not in str(error.value)
+    assert store.events(org) == []
+
+
 def test_the_vocabulary_is_codes_of_four_kinds() -> None:
     assert set(DETAIL_KEYS.values()) == set(DetailKind)
     for key in DETAIL_KEYS:

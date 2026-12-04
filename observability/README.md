@@ -45,7 +45,7 @@ cannot get round them.
 
   | Field | Allowed |
   |---|---|
-  | `detail` | a flat JSON object in canonical form: minified (what SQLite `json()` returns) with its keys in strictly ascending order, so no key repeats. Keys come only from a closed vocabulary, `DETAIL_KEYS` (listed below), and each key takes `null` or one kind of value: an **id** (a lowercase UUID, or a Sentinel ID), a **count** (an integer, 64-bit, at most 20 characters), a **code** (dotted lowercase words `^[a-z_]+(\.[a-z_]+)*$`, 1 to 64 characters, with no 12 hex letters in a row) or a **flag** (`true`, `false`). No floats, nesting or free text. At most 4096 bytes. |
+  | `detail` | a flat JSON object in canonical form: minified (what SQLite `json()` returns) with its keys in strictly ascending order, so no key repeats. Keys come only from a closed vocabulary, `DETAIL_KEYS` (listed below), and each key takes `null` or one kind of value: an **id** (a lowercase UUID, or a Sentinel ID), a **count** (an integer, 64-bit, at most 20 characters), a **code** (dotted lowercase words `^[a-z_]+(\.[a-z_]+)*$`, 1 to 64 characters, with no 12 hex letters in a row) or a **flag** (`true`, `false`). No floats, nesting or free text, and no backslash, so no JSON escape (every key and value reads as exactly its text). At most 4096 bytes. |
   | `subject_id` | the form of its subject type: `epoch` its number `^[0-9]{1,20}$`; `message` its lowercase UUID; `service` its name `^[a-z][a-z0-9-]{0,63}$` (no dots, never 12 hex digits in a row, which is a hash), and it must be a registered service principal of the same org (trigger `event_insert`), so an address or hostname in that form (`ip-203-0-113-5`) cannot pass; `incident`, `checkpoint`, `publish`, `analysis`, `dataset` a Sentinel ID. So an address, a hash or a domain cannot pass as an id. |
   | Sentinel ID | `<prefix>--<uuid>`: prefix `^[a-z][a-z0-9-]{0,62}$` with no 12 hex digits in a row (a type name, not a hash), then a lowercase UUID. |
   | event `type` | `<domain>.<action>`, lowercase |
@@ -130,8 +130,15 @@ with Store.open("observability/data/sentinel.sqlite3") as store:
 - An existing file must pass `PRAGMA quick_check`, which re-checks every row against the CHECK,
   NOT NULL and type rules; a file that fails is refused. **Rules that only triggers enforce are
   not re-checked on open**: immutability, final transactions, rising versions, organisation
-  boundaries and the members of `detail`. A writer that drops a trigger, writes, and recreates it
-  can leave rows that break them.
+  boundaries, registered service subjects and the members of `detail`. A writer that drops a
+  trigger, writes, and recreates it can leave rows that break them.
+  - It fails closed: **one row that breaks a CHECK makes the whole store refuse to open**, for
+    reading and writing, until the file is moved aside. A writer that turns on
+    `ignore_check_constraints` can therefore make the store unavailable, never make it serve
+    the bad row.
+  - It does not check UNIQUE constraints or that each index matches its table
+    (`PRAGMA integrity_check` does, at a higher cost).
+  - It reads the whole file: its cost is O(file size) on every open.
 - `events()` re-checks every row with the writer's own code (event type, time range, and `detail`
   must be exactly the text `record` would have written), so a row that breaks a trigger-only rule
   is never returned. It skips such a row, or any it cannot read, instead of failing the whole read, logs the number skipped (never a value), and adds it to

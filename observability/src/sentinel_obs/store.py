@@ -293,6 +293,8 @@ def _detail_json(detail: Mapping[str, Scalar] | None) -> str:
     if len(flat) != len(items):
         raise ObservabilityError("detail has a repeated key")
     text = json.dumps(dict(sorted(flat.items())), separators=(",", ":"), allow_nan=False)
+    if "\\" in text:  # no JSON escapes, as the schema requires
+        raise ObservabilityError("detail must not contain a backslash (a JSON escape)")
     if len(text.encode()) > _DETAIL_MAX_BYTES:
         raise ObservabilityError("detail is too large")
     return text

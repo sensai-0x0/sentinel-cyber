@@ -114,9 +114,11 @@ CREATE TABLE event (
     subject_id   TEXT    CHECK (subject_id IS NULL OR instr(subject_id, char(0)) = 0),
     at           INTEGER NOT NULL CHECK (at BETWEEN 0 AND 9007199254740991),
     -- Known keys with ids, counts, codes or flags (a flat JSON object; members checked by
-    -- `event_insert`).
+    -- `event_insert`). No backslash, so no JSON escape: every key and value reads as
+    -- exactly its text (an escaped key would match the vocabulary only once decoded).
     detail       TEXT    NOT NULL DEFAULT '{}'
-                     CHECK (instr(detail, char(0)) = 0 AND json_valid(detail)
+                     CHECK (instr(detail, char(0)) = 0 AND instr(detail, '\') = 0
+                     AND json_valid(detail)
                      AND json_type(detail) = 'object' AND length(detail) <= 4096),
     CHECK ((subject_type IS NULL) = (subject_id IS NULL)),
     CHECK (subject_type IS NULL OR CASE subject_type

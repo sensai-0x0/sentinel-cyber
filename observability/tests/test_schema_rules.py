@@ -566,6 +566,32 @@ def test_the_schema_refuses_a_user_or_another_orgs_service_as_a_service_subject(
     seeded.raw.execute(in_corp, (_FRESH_UUID, seeded.org, seeded.svc, "sentinel-cti"))
 
 
+# Re-review round 3, Info-2: no JSON escapes at all, so a key or value never decodes to something
+# other than its text (an escaped key reads as a known key to json_each but not to every reader).
+@pytest.mark.parametrize(
+    "detail",
+    [
+        '{"outcome":"\\u0061"}',
+        '{"\\u006futcome":"ok"}',
+        '{"outcome":"a\\/b"}',
+        '{"outcome":"\\\\"}',
+        '{"outcome":"ok\\n"}',
+    ],
+)
+def test_the_schema_refuses_a_backslash_in_detail(seeded: Seeded, detail: str) -> None:
+    assert "\\" in detail
+    with pytest.raises(sqlite3.IntegrityError, match="detail"):
+        seeded.raw.execute(_RAW_EVENT, (_FRESH_UUID, None, None, detail))
+    # The column CHECK refuses it by itself (so quick_check finds one on open), with no trigger.
+    (trigger,) = _one(seeded.raw, "SELECT sql FROM sqlite_schema WHERE name = 'event_insert'")
+    seeded.raw.execute("DROP TRIGGER event_insert")
+    try:
+        with pytest.raises(sqlite3.IntegrityError, match="instr"):
+            seeded.raw.execute(_RAW_EVENT, (_FRESH_UUID, None, None, detail))
+    finally:
+        seeded.raw.execute(str(trigger))
+
+
 def _compact(detail: dict[str, object]) -> str:
     """The canonical form the Store writes (and the schema requires)."""
     return json.dumps(detail, separators=(",", ":"), sort_keys=True)
