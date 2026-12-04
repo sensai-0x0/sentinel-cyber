@@ -236,11 +236,13 @@ _DASHES: dict[int, int | None] = {
 # Percent-encoded `-` and `_` (after case folding).
 _PERCENT_DASHES = ("%2d", "%5f")
 # NFKC can make text far longer: U+FDFA is one code point and 18 after NFKC, so a 4 MiB record of
-# it folds to ~70 MiB (and peaked at 1.6 GB when folded per character). Natural text in any script
-# grows at most about 3 times through NFKC, case folding and NFKD (a Hangul syllable becomes three
-# jamo, a Vietnamese letter a base and two marks). A string that grows past 4 times its length plus
-# 64 code points (room for a ligature or a U+FDFA inside a sentence) is refused, and its record
-# with it (`record-normalisation-expansion`, N3).
+# it folds to ~70 MiB (and peaked at 1.6 GB when folded per character). Running prose in any
+# script grows at most about 3 times through NFKC, case folding and NFKD (a Hangul syllable becomes
+# three jamo, a Vietnamese letter a base and two marks), but a string made only of compatibility
+# characters grows more: squared katakana (U+3315) about 6 times. A string that grows past 4 times
+# its length plus 64 code points (room for a ligature or a U+FDFA inside a sentence) is refused,
+# and its record with it (`record-normalisation-expansion`, N3): that fails closed on such strings.
+# Path names are not bounded this way (`path_canon`), so a hostile file name cannot stop the run.
 MAX_FOLD_GROWTH = 4
 FOLD_GROWTH_SLACK = 64
 # A translate table remembers at most this many code points (there are 1.1 million).
@@ -669,6 +671,13 @@ def _declared(
 def canon(name: str) -> str:
     """The canonical form of a key: NFKC, case-folded, letters and digits only (see LABEL_*)."""
     return decompose(name).translate(_CANON)
+
+
+def path_canon(part: str) -> str:
+    """`canon` for one path part, without the per-record growth bound: the file system already
+    bounds a part (NAME_MAX, 255 bytes), so a hostile name cannot stop the run (review 6 F1)."""
+    decomposed = unicodedata.normalize("NFKD", unicodedata.normalize("NFKC", part).casefold())
+    return decomposed.translate(_CANON)
 
 
 def label_rule(key: str) -> str | None:
@@ -1578,7 +1587,7 @@ class Restricted:
                 continue
             for top, subdirs, _ in os.walk(root):
                 for name in subdirs:
-                    if "groundtruth" in canon(name):
+                    if "groundtruth" in path_canon(name):
                         cls._collect(Path(top) / name, files, dirs)
         return cls(frozenset(files), frozenset(dirs))
 
@@ -1610,7 +1619,7 @@ def identity(path: Path) -> Identity:
 def refuse_restricted(path: Path, restricted: Restricted | None = None) -> None:
     """Refuse a path that names ground truth (any spelling, after resolving links) or that is
     the same file or directory as restricted ground truth."""
-    named = any("groundtruth" in canon(part) for part in path.resolve().parts)
+    named = any("groundtruth" in path_canon(part) for part in path.resolve().parts)
     if named or (restricted is not None and restricted.holds(path)):
         raise UsageError(f"{display(path)}: ground truth is restricted; this tool never reads it")
 

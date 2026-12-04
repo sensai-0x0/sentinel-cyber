@@ -1424,6 +1424,23 @@ def test_symlinks_in_an_input_directory_are_skipped(tmp_path: Path) -> None:
     assert [p.name for p in out.rglob("*.ndjson")] == ["a.ndjson"]
 
 
+# --- review 6 F1: a path name that grows under NFKC never stops the run -------------------------
+def test_a_hostile_path_name_does_not_stop_the_run(tmp_path: Path) -> None:
+    # U+FDFA grows 18 times under NFKC, past the per-record growth bound; 40 of them are 120 bytes,
+    # within any file-name limit.
+    hostile = "\ufdfa" * 40
+    _write(tmp_path / "in" / "a.ndjson", [RAW])
+    _write(tmp_path / "in" / f"{hostile}.ndjson", [RAW])
+    _write(tmp_path / "in" / hostile / "b.ndjson", [RAW])
+    out, reports = tmp_path / "out", tmp_path / "reports"
+    argv = [str(tmp_path / "in"), "--out", str(out), "--report-dir", str(reports)]
+    assert pd.main(argv, now=NOW) == 0
+    report = _report_of(tmp_path)
+    assert "| Files | 3 |" in report
+    assert hostile not in report
+    assert len(list(out.rglob("*.ndjson"))) == 3
+
+
 # --- review 4 L3: contract files are refused under ground truth; exemptions are per source -----
 @pytest.mark.parametrize("how", ["symlink", "hardlink"])
 def test_a_contract_file_that_is_ground_truth_is_refused(
