@@ -44,7 +44,7 @@ import re
 import sys
 import unicodedata
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -203,9 +203,9 @@ CLOUDEVENTS_CONTEXT = frozenset(
     }
 )
 RAW_TYPE = re.compile(r"^com\.github\.sensai-0x0\.sentinel\.raw\.([a-z0-9-]+)\.v2$", re.ASCII)
-EXTENSION_NAME = re.compile(
-    r"^[a-z0-9]{1,20}$", re.ASCII
-)  # CloudEvents 1.0: lower-case alphanumerics
+# CloudEvents 1.0 extension names: lower-case alphanumerics.
+EXTENSION_NAME = re.compile(r"^[a-z0-9]{1,20}$", re.ASCII)
+SOURCE_TYPE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$", re.ASCII)  # the canonical SourceType
 # Every pattern is ASCII-only: `\d` would also match other scripts' digits, which the parsers
 # downstream reject (one hostile record must never abort the run).
 RFC3339 = re.compile(
@@ -275,7 +275,7 @@ class Report:
     findings: Counter[Finding] = field(default_factory=Counter)
     locations: dict[Finding, list[str]] = field(default_factory=lambda: defaultdict(list))
     redactions: Counter[tuple[str, str]] = field(default_factory=Counter)
-    schemas_missing: set[str] = field(default_factory=set)
+    schemas_missing: Counter[str] = field(default_factory=Counter)  # names: never printed
 
     def add(self, finding: Finding, where: str) -> None:
         self.findings[finding] += 1
@@ -288,17 +288,45 @@ class Report:
 
 
 # --- helpers -----------------------------------------------------------------------------------
-def safe_path(parts: Iterator[str | int] | list[str | int]) -> str:
-    """A JSON path for the report. Array indices collapse to `[]`; unsafe keys become `?`."""
-    out: list[str] = []
-    for part in parts:
-        if isinstance(part, int):
-            out.append("[]")
-        elif SAFE_SEGMENT.match(str(part)):
-            out.append(f".{part}" if out else str(part))
-        else:
-            out.append(".?" if out else "?")
-    return "".join(out).replace(".[]", "[]") or "(root)"
+class Paths:
+    """Renders a JSON path for the report.
+
+    Keys are input, so a segment is printed only if it is a name the base itself declares: a
+    property of the canonical schema, of a source input contract, a CloudEvents attribute or a
+    label key from this tool's own vocabulary (a dotted key, such as an OCSF `unmapped` key,
+    counts if every part does). Anything else, and anything that matches a label value, is `?`.
+    Array indices collapse to `[]`.
+    """
+
+    def __init__(self, known: frozenset[str], is_label_value: Callable[[str], bool]) -> None:
+        self._known = known
+        self._is_label_value = is_label_value
+
+    def printable(self, part: str) -> bool:
+        return (
+            bool(SAFE_SEGMENT.match(part))
+            and (part in self._known or all(p in self._known for p in part.split(".")))
+            and not self._is_label_value(part)
+        )
+
+    def __call__(self, parts: Iterable[str | int]) -> str:
+        out: list[str] = []
+        for part in parts:
+            if isinstance(part, int):
+                out.append("[]")
+            elif self.printable(str(part)):
+                out.append(f".{part}" if out else str(part))
+            else:
+                out.append(".?" if out else "?")
+        return "".join(out).replace(".[]", "[]") or "(root)"
+
+
+def known_keys(canonical: Json, source_dir: Path) -> frozenset[str]:
+    """Key names the report may print (see `Paths`)."""
+    keys = schema_keys(canonical) | set(CLOUDEVENTS_CONTEXT) | SENTINEL_EXTENSIONS | LABEL_KEYS
+    for path in sorted(source_dir.glob("*.schema.json")):
+        keys |= schema_keys(json.loads(path.read_text(encoding="utf-8")))
+    return frozenset(keys)
 
 
 def canon(name: str) -> str:
@@ -433,10 +461,16 @@ def fold_value(text: str) -> str:
 
 
 class Redactor:
-    def __init__(self, names: tuple[str, ...], telemetry: frozenset[str] = frozenset()) -> None:
+    def __init__(
+        self,
+        names: tuple[str, ...],
+        telemetry: frozenset[str] = frozenset(),
+        known: frozenset[str] = frozenset(),
+    ) -> None:
         folded = sorted({fold_value(name) for name in names})
         self._names = re.compile("|".join(map(re.escape, folded))) if folded else None
         self._telemetry = telemetry  # canonical keys a source contract declares (weak words)
+        self.paths = Paths(known, self.value)
 
     def value(self, text: str) -> bool:
         """Whether a string holds a scenario ID or a catalogue scenario name."""
@@ -464,7 +498,7 @@ class Redactor:
             for name, child in node.items():
                 here = [*path, name]
                 if self.is_label_key(name, in_source=in_source):
-                    hits.append(("label-key", safe_path(here)))
+                    hits.append(("label-key", self.paths(here)))
                     continue
                 value = child
                 if isinstance(child, list) and is_metadata_labels(path, name):
@@ -499,7 +533,7 @@ class Redactor:
                     hits.extend(inner)
                     return json.dumps(redacted, ensure_ascii=False, separators=(",", ":"))
         if self.value(text):
-            hits.append(("label-value", safe_path(path)))
+            hits.append(("label-value", self.paths(path)))
             return REDACTED
         return text
 
@@ -521,10 +555,11 @@ class Redactor:
         hits.extend(inner)
         return base64.b64encode(str(redacted).encode("utf-8")).decode("ascii")
 
-    @staticmethod
-    def _entries(items: list[Any], here: list[str | int], hits: list[tuple[str, str]]) -> list[Any]:
+    def _entries(
+        self, items: list[Any], here: list[str | int], hits: list[tuple[str, str]]
+    ) -> list[Any]:
         kept = [x for x in items if not label_entry(x)]
-        hits.extend(("label-entry", safe_path(here)) for _ in range(len(items) - len(kept)))
+        hits.extend(("label-entry", self.paths(here)) for _ in range(len(items) - len(kept)))
         return kept
 
     def record(
@@ -537,10 +572,10 @@ class Redactor:
             key = canon(name)
             is_extension_label = key.startswith("sentinel") and key not in SENTINEL_EXTENSIONS
             if kind == "raw" and (is_extension_label or key in ENVELOPE_LABEL_KEYS):
-                hits.append(("label-extension", safe_path([name])))
+                hits.append(("label-extension", self.paths([name])))
                 continue
             if self.is_label_key(name, in_source=False):
-                hits.append(("label-key", safe_path([name])))
+                hits.append(("label-key", self.paths([name])))
                 continue
             if kind == "raw" and key == "database64":
                 top[name] = self._base64(child, [name], hits)
@@ -551,8 +586,9 @@ class Redactor:
 
 # --- checks ------------------------------------------------------------------------------------
 class Checker:
-    def __init__(self, canonical: dict[str, Any], source_dir: Path) -> None:
+    def __init__(self, canonical: dict[str, Any], source_dir: Path, paths: Paths) -> None:
         defs = canonical["$defs"]
+        self.paths = paths
 
         def validator(ref: str) -> Draft202012Validator:
             schema = {"$schema": canonical["$schema"], "$ref": f"#/$defs/{ref}", "$defs": defs}
@@ -566,6 +602,9 @@ class Checker:
         self._sources: dict[str, Draft202012Validator | None] = {}
 
     def source(self, name: str) -> Draft202012Validator | None:
+        """The input contract for a source type, or None (also for a name that is not one)."""
+        if not SOURCE_TYPE.match(name):
+            return None
         if name not in self._sources:
             path = self._source_dir / f"{name}.schema.json"
             schema = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
@@ -591,17 +630,19 @@ def kind_of(record: dict[str, Any]) -> str:
 
 
 def check_other(
-    record: dict[str, Any], validator: Draft202012Validator, kind: str, report: Report, where: str
+    record: dict[str, Any],
+    validator: Draft202012Validator,
+    *,
+    kind: str,
+    paths: Paths,
+    report: Report,
+    where: str,
 ) -> bool:
     """Sentinel entities and STIX 2.1 indicators: validate against the canonical schema."""
     keep = True
     for error in validator.iter_errors(record):
-        report.add(
-            Finding(
-                f"{kind}-{error.validator}", "error", kind, "-", safe_path(error.absolute_path)
-            ),
-            where,
-        )
+        path = paths(error.absolute_path)
+        report.add(Finding(f"{kind}-{error.validator}", "error", kind, "-", path), where)
         keep = False
     return keep
 
@@ -626,8 +667,10 @@ def check_raw(
 ) -> bool:
     """Normalise `time` to UTC, then check the envelope and the source data. True = keep."""
     match = RAW_TYPE.match(str(record.get("type", "")))
-    source = record.get("sentinelsourcetype") or (match.group(1) if match else "?")
-    source = source if isinstance(source, str) and SAFE_SEGMENT.match(source) else "?"
+    name = record.get("sentinelsourcetype") or (match.group(1) if match else None)
+    validator = checker.source(name) if isinstance(name, str) else None
+    # The source type is input: it is printed only if it names an input contract.
+    source = name if validator is not None and isinstance(name, str) else "?"
 
     def note(code: str, severity: str, path: str) -> None:
         report.add(Finding(code, severity, "raw", source, path), where)
@@ -646,30 +689,29 @@ def check_raw(
             note(
                 "envelope-unknown-extension" if valid else "envelope-invalid-attribute-name",
                 "error",
-                safe_path([name]),
+                checker.paths([name]),
             )
             keep = False
     for error in checker.raw.iter_errors(record):
         # sentinelsourcetype is reported above with its own code.
         if error.validator == "required" and "sentinelsourcetype" in error.message:
             continue
-        note(f"envelope-{error.validator}", "error", safe_path(error.absolute_path))
+        note(f"envelope-{error.validator}", "error", checker.paths(error.absolute_path))
         keep = False
 
     data = record.get("data")
-    if isinstance(data, dict) and source != "?":
-        validator = checker.source(source)
+    if isinstance(data, dict) and isinstance(name, str):
         if validator is None:
-            report.schemas_missing.add(source)
+            report.schemas_missing[name] += 1
         else:
             for error in validator.iter_errors(data):
-                where_in = safe_path(["data", *error.absolute_path])
+                where_in = checker.paths(["data", *error.absolute_path])
                 note(f"data-{error.validator}", "error" if strict else "inconsistency", where_in)
                 keep = keep and not strict
         for parts, value in walk_strings(data, ["data"]):
             code = classify_native_time(value) if DATETIME_LIKE.match(value) else None
             if code:
-                note(code, "inconsistency", safe_path(parts))
+                note(code, "inconsistency", checker.paths(parts))
     return keep
 
 
@@ -705,7 +747,7 @@ def check_event(record: dict[str, Any], checker: Checker, report: Report, where:
             note("event-category-uid-arithmetic", "error", "category_uid")
             keep = False
     for error in checker.event.iter_errors(record):
-        note(f"event-{error.validator}", "error", safe_path(error.absolute_path))
+        note(f"event-{error.validator}", "error", checker.paths(error.absolute_path))
         keep = False
     return keep
 
@@ -893,9 +935,13 @@ def handle_record(
     elif kind == "event":
         keep = check_event(redacted, checker, report, where)
     elif kind == "entity":
-        keep = check_other(redacted, checker.entity, kind, report, where)
+        keep = check_other(
+            redacted, checker.entity, kind=kind, paths=checker.paths, report=report, where=where
+        )
     elif kind == "stix-indicator":
-        keep = check_other(redacted, checker.indicator, kind, report, where)
+        keep = check_other(
+            redacted, checker.indicator, kind=kind, paths=checker.paths, report=report, where=where
+        )
     else:
         report.add(Finding("record-unknown-kind", "error", "unknown", "?", "(root)"), where)
         keep = False
@@ -969,11 +1015,13 @@ def render(report: Report, *, now: datetime, out_dir: Path | None, strict: bool)
         lines.append("None. Every record matches the base.")
     lines.append("")
     if report.schemas_missing:
+        # The names are input (any string matching SourceType), so only counts are printed.
         lines += [
             "## Sources without an input contract",
-            "`data` was not checked for: "
-            + ", ".join(f"`{s}`" for s in sorted(report.schemas_missing))
-            + " (no `data-model/v1/sources/<source>.schema.json`).",
+            f"`data` was not checked for {len(report.schemas_missing)} source type(s) in "
+            f"{sum(report.schemas_missing.values())} record(s): no "
+            "`data-model/v1/sources/<source>.schema.json` matches their `sentinelsourcetype`.",
+            "Their names are input and are not printed.",
             "",
         ]
     lines += ["## Redactions", ""]
@@ -1018,11 +1066,16 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
         sys.stderr.write(f"error: {error}\n")
         return 2
     canonical = json.loads(CANONICAL.read_text(encoding="utf-8"))
+    redactor = Redactor(
+        catalogue_names(),
+        contract_keys(args.source_schemas),
+        known_keys(canonical, args.source_schemas),
+    )
     report = process(
         files,
         out_dir=args.out,
-        checker=Checker(canonical, args.source_schemas),
-        redactor=Redactor(catalogue_names(), contract_keys(args.source_schemas)),
+        checker=Checker(canonical, args.source_schemas, redactor.paths),
+        redactor=redactor,
         strict=args.strict,
         base=Path.cwd(),
     )

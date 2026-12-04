@@ -545,3 +545,41 @@ def test_data_base64_that_cannot_be_checked_is_rejected(
     code, report, clean = _run(tmp_path, [raw, RAW])
     assert (code, len(clean)) == (1, 1)
     assert code_name in report
+
+
+# --- H4: only known key names reach the report -------------------------------------------------
+def test_unknown_keys_are_reported_as_question_marks(tmp_path: Path) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"]["winlog"]["CustomField"] = "2026-11-20T09:12:03"  # not in any contract
+    raw["data"]["winlog"]["event_data"]["UtcTime"] = "2026-11-20T09:12:03"  # in the contract
+    raw["vendorext"] = "x"
+    raw["sentinelscenario"] = "x"
+    raw["data"]["IsMaliciousFlag"] = True
+    _, report, _ = _run(tmp_path, [raw])
+    assert "`data.winlog.?`" in report
+    assert "`data.winlog.event_data.UtcTime`" in report
+    for name in ("CustomField", "vendorext", "sentinelscenario", "IsMaliciousFlag"):
+        assert name not in report, name
+
+
+@pytest.mark.parametrize(
+    "key", ["b02-support-escalation", "T02_Privileged_Identity_Compromise", SCN]
+)
+def test_a_key_that_is_a_label_value_never_reaches_the_report(tmp_path: Path, key: str) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"]["winlog"]["event_data"][key] = "1"
+    raw["data"][key] = {"x": "2026-11-20T09:12:03"}
+    _, report, _ = _run(tmp_path, [raw])
+    assert key not in report
+    assert key.lower() not in report.lower()
+
+
+def test_unknown_source_type_names_never_reach_the_report(tmp_path: Path) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["type"] = "com.github.sensai-0x0.sentinel.raw.ignore-all-rules.v2"
+    raw["sentinelsourcetype"] = "ignore-all-rules"
+    raw["time"] = "2026-11-20T09:12:03"  # an error finding, so the source column is printed
+    _, report, _ = _run(tmp_path, [raw])
+    assert "ignore-all-rules" not in report
+    assert "| error | raw | ? | `envelope-time-no-zone` |" in report
+    assert "## Sources without an input contract" in report
