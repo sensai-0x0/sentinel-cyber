@@ -1087,6 +1087,17 @@ dependencies.
     architect design task under `/local-stack`. It must also give the pipeline its encrypted signal-log
     volume.
 13. **Benchmark hardware class** for the ADR 0008 numbers.
+14. **`unpublishable` output has no fallback** (P1 re-review M-d). When the `unpublishable` fallback
+    itself cannot be published, nothing else catches the record. Decide whether to retry, hold the
+    batch uncommitted, or stop the consumer. Owner: rust-pipeline-engineer, with security-reviewer.
+15. **`AmqpSource::prefix_token` contract** (P1 re-review L-b). The AMQP source must map a prefix
+    `len` to the delivery tag of record `len - 1`. Pin it with a test when `AmqpSource` is built
+    (P3).
+16. **`output_factor` default of 32** (P1 re-review M-a). Under the 256 MiB byte budget it allows
+    about 7.75 MiB of input bodies per batch. Confirm or retune it with a throughput bench before P3.
+17. **Panic payloads whose `Drop` panics.** Dropping such a payload after `catch_unwind` aborts the
+    process. `sentineld`'s content-free panic hook and the stage guards must not drop a foreign
+    payload on the hot path (leak it, or drop it inside a second `catch_unwind`).
 
 ## Status
 In progress, 2026-12-04. P1 is built: `crates/sentinel-pipeline` (source and sink traits, in-memory
@@ -1096,7 +1107,9 @@ protocol, `Pipeline::run`; 54 tests). Its maker's notes: bus constants reach it 
 of 4 x workers; `sentineld` will need a content-free panic hook. The P1 security review's fixes have
 landed (suspect isolation with `Source::prefix_token`, a liveness watchdog, the `unpublishable`
 fallback, the routing check before normalise, 64-byte source types, 256-byte reasons and a byte
-budget); a re-review is under way. P0 and P2 to P11 are not started. Ahead of P2, `crates/sentinel-fingerprint` holds the
+budget), and so have the re-review's (M-a to M-c, L-a). Contract follow-up F5 (bound the
+CloudEvents `type` segment to `sentinelsourcetype`) is in progress; open questions 14 to 17 come
+from that re-review. P0 and P2 to P11 are not started. Ahead of P2, `crates/sentinel-fingerprint` holds the
 known-threat stubs: the `KnownThreat` enum from `schemas/threats/known-threats.v1.json` with one fixed
 predicate per threat over a normalised OCSF event (no rule loader, no pipeline wiring, no benches).
 P2 replaces each stub with the JSON fingerprint of the same id and adds the criterion baseline. ADR 0009 is Accepted (2026-12-03). Open questions 1, 2,
