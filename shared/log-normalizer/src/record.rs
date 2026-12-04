@@ -156,7 +156,8 @@ pub struct LogRecord {
     pub attributes: BTreeMap<String, Value>,
 }
 
-/// Written if a record ever fails to serialise (it cannot: every value is a plain JSON scalar).
+/// Written only if even the JSON value of [`LogRecord::fallback_line`] fails to serialise, which
+/// `serde_json` cannot do. Not schema-valid: it has no time or resource to report.
 const FALLBACK_LINE: &str =
     r#"{"log_version":1,"severity_text":"ERROR","body":"log record could not be serialised"}"#;
 
@@ -165,6 +166,69 @@ impl LogRecord {
     /// can start a new line.
     #[must_use]
     pub fn to_json_line(&self) -> String {
-        serde_json::to_string(self).unwrap_or_else(|_| FALLBACK_LINE.to_owned())
+        serde_json::to_string(self).unwrap_or_else(|_| self.fallback_line())
+    }
+
+    /// Written if the record ever fails to serialise (it cannot: every value is a plain JSON
+    /// scalar). A schema-valid ERROR line from the fields that were checked when the record was
+    /// built (times, resource); the body, scope and attributes are not reused. A `Value` always
+    /// serialises; [`FALLBACK_LINE`] is there only for the type system.
+    fn fallback_line(&self) -> String {
+        let line = serde_json::json!({
+            "log_version": self.log_version,
+            "timestamp": self.timestamp,
+            "observed_timestamp": self.observed_timestamp,
+            "severity_number": Severity::Error.number(),
+            "severity_text": Severity::Error.text(),
+            "body": "log record could not be serialised",
+            "scope": "sentinel_log",
+            "resource": {
+                "service.name": self.resource.service_name,
+                "service.version": self.resource.service_version,
+            },
+            "attributes": {},
+        });
+        serde_json::to_string(&line).unwrap_or_else(|_| FALLBACK_LINE.to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Info (re-review): the line written if a record failed to serialise is itself a valid log
+    /// record, so a reader that checks the schema does not drop the one line saying so.
+    #[test]
+    fn the_serialisation_fallback_is_schema_valid() {
+        let schema: Value = serde_json::from_str(include_str!(
+            "../../../schemas/log/v1/log-record.schema.json"
+        ))
+        .unwrap();
+        let validator = jsonschema::options()
+            .should_validate_formats(true)
+            .build(&schema)
+            .unwrap();
+        let record = LogRecord {
+            log_version: crate::LOG_VERSION,
+            timestamp: "2026-12-04T00:00:00.000000Z".into(),
+            observed_timestamp: "2026-12-04T00:00:01.000000Z".into(),
+            severity_number: Severity::Info.number(),
+            severity_text: Severity::Info.text(),
+            body: "m".into(),
+            scope: "s".into(),
+            resource: Resource::new("sentinel-test", "0.0.0").unwrap(),
+            trace_id: None,
+            span_id: None,
+            attributes: BTreeMap::new(),
+        };
+        let line: Value = serde_json::from_str(&record.fallback_line()).unwrap();
+        let errors: Vec<String> = validator
+            .iter_errors(&line)
+            .map(|e| e.to_string())
+            .collect();
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(line["severity_text"], "ERROR");
+        assert_eq!(line["resource"]["service.name"], "sentinel-test");
+        assert_eq!(line["timestamp"], "2026-12-04T00:00:00.000000Z");
     }
 }
