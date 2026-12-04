@@ -84,8 +84,9 @@ logging.getLogger(__name__).warning("bundle rejected", extra={"reject_code": "in
   the wrong mapping, an argument whose `__str__` raises) keeps its format string; anything else
   that fails writes a schema-valid ERROR line built by the normaliser at start-up.
 - The handler keeps its input under the 64 KiB cap: text cut a little past the normaliser's limits,
-  32 extras (31 with an exception), keys that are not short ASCII `str` dropped and counted, lone
-  surrogates replaced, ASCII-only JSON, `level` first. Only escaped astral-heavy text can still
+  32 extras (31 with an exception), keys the normaliser would drop (anything but a `str` of
+  lowercase dotted words of at most 64 bytes) dropped and counted, lone surrogates replaced,
+  ASCII-only JSON, `level` first. Only escaped astral-heavy text can still
   exceed the cap; then long string values are sent as `<str withheld>`.
 - `SENTINEL_LOG` is a level name (`debug`, `info`, `warning`, `error`).
 - `configure(..., capture_warnings=True)` routes `warnings` through logging. It is off by default:

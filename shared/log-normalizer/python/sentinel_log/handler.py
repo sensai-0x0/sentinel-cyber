@@ -49,14 +49,18 @@ _STANDARD: Final = frozenset(vars(logging.LogRecord("", logging.INFO, "", 0, "",
 }
 _I64: Final = 2**63
 _SURROGATE: Final = re.compile("[\ud800-\udfff]")
+# The keys the normaliser accepts (its `valid_key`): lowercase dotted words. Any other key is only
+# counted, so no key costs more than its length once JSON-escaped (re-review L-5).
+_KEY: Final = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*")
 # Text is sent up to its limit plus the slack the normaliser's credential scan reads past the cut
 # (so it sees, and flags, the cut, and finds a credential the cut would halve).
 _MESSAGE_CHARS: Final = MAX_BODY_CHARS + SECRET_SCAN_SLACK
 _VALUE_CHARS: Final = MAX_VALUE_CHARS + SECRET_SCAN_SLACK
 # On the second attempt, string values longer than this once JSON-escaped are withheld. With the
-# other caps (1536-character message, 128-character scope, 32 ASCII keys of 64 bytes, 33-character
-# trace ids) the input then stays under MAX_INPUT_BYTES whatever the text, at 12 bytes per escaped
-# character at most: 18 432 + 1 536 + 32 * (68 + 1 024) + 2 * 400 < 65 536.
+# other caps (1536-character message, 128-character scope, 32 keys of at most 64 lowercase letters,
+# digits, `_` and `.`, 33-character trace ids) the input then stays under MAX_INPUT_BYTES whatever
+# the text, at 12 bytes per escaped character at most: 18 432 + 1 536 + 32 * (68 + 1 024) + 2 * 400
+# < 65 536.
 _WITHHELD_ABOVE: Final = 1024
 # The raw record behind the fallback line: no part of the failed record.
 _FAILED: Final = (
@@ -167,7 +171,11 @@ class _Raw:
                 if isinstance(value, str):
                     trace[key] = self.text(value, 33)  # 32 hex digits; longer stays invalid
                 continue
-            if not (isinstance(key, str) and key.isascii() and len(key) <= MAX_KEY_LEN):
+            if not (
+                isinstance(key, str)
+                and len(key) <= MAX_KEY_LEN
+                and _KEY.fullmatch(str.__str__(key))
+            ):
                 self.dropped += 1
                 continue
             if len(attributes) == room:
