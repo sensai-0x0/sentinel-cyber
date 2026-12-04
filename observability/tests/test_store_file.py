@@ -163,10 +163,13 @@ def test_a_foreign_database_is_refused(db_path: Path) -> None:
         Store.open(db_path)
 
 
-def test_a_version_1_store_is_refused_not_upgraded(db_path: Path, bare: Bare) -> None:
+@pytest.mark.parametrize("old", [1, 2])
+def test_an_unreleased_older_store_is_refused_not_upgraded(
+    db_path: Path, bare: Bare, old: int
+) -> None:
     _create(db_path)
-    bare(db_path).execute("PRAGMA user_version = 1")
-    with pytest.raises(ObservabilityError, match="version 1 has no migration"):
+    bare(db_path).execute(f"PRAGMA user_version = {old}")
+    with pytest.raises(ObservabilityError, match=f"version {old} has no migration"):
         Store.open(db_path)
 
 

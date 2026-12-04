@@ -343,24 +343,37 @@ _CANDIDATES = [
     "caf\N{LATIN SMALL LETTER E WITH ACUTE}",
     "tab\tbed",
     "line\n",
+    # re-review L-2: indicators and the edges of the per-type forms
+    "198.51.100.7",
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "e3b0c44298fc1c14",
+    "e3b0c44298fc1c1",
+    "c2.evil-corp.example",
+    "deadbeef",
+    "0",
+    "1" * 20,
+    "1" * 21,
+    "a" * 63 + "-",
 ]
 
 
 @pytest.mark.parametrize("candidate", _CANDIDATES)
 def test_the_store_and_the_schema_agree_on_subject_ids(seeded: Seeded, candidate: str) -> None:
-    try:
-        Subject(SubjectType.SERVICE, candidate)
-    except ObservabilityError:
-        store_ok = False
-    else:
-        store_ok = True
-    try:
-        seeded.raw.execute(_RAW_EVENT, (_FRESH_UUID, "service", candidate, "{}"))
-    except sqlite3.IntegrityError:
-        schema_ok = False
-    else:
-        schema_ok = True
-    assert store_ok == schema_ok
+    for number, subject_type in enumerate(SubjectType):
+        try:
+            Subject(subject_type, candidate)
+        except ObservabilityError:
+            store_ok = False
+        else:
+            store_ok = True
+        event_uuid = f"1c1c1c1c-1c1c-4c1c-8c1c-{number:012d}"  # fresh: a repeat would be ignored
+        try:
+            seeded.raw.execute(_RAW_EVENT, (event_uuid, subject_type.value, candidate, "{}"))
+        except sqlite3.IntegrityError:
+            schema_ok = False
+        else:
+            schema_ok = True
+        assert store_ok == schema_ok, subject_type
 
 
 @pytest.mark.parametrize("candidate", _CANDIDATES)
@@ -381,3 +394,76 @@ def test_the_store_and_the_schema_agree_on_detail_strings(
     else:
         schema_ok = True
     assert store_ok == schema_ok
+
+
+_KEYS = [
+    "records",
+    "incident_id",
+    "outcome",
+    "opencti_token",
+    "password",
+    "passwd",
+    "ground_truth",
+    "is_attack",
+    "api_key",
+    "keys",
+    "seed",
+    "label",
+    "indicator",
+    "ioc",
+    "malicious",
+    "verdict",
+    "secret_ref",
+]
+
+
+@pytest.mark.parametrize("key", _KEYS)
+def test_the_store_and_the_schema_agree_on_detail_keys(
+    db_path: Path, seeded: Seeded, key: str
+) -> None:
+    with Store.open(db_path) as store:
+        try:
+            store.record("service.seen", org=seeded.org, actor=seeded.svc, detail={key: 1})
+        except ObservabilityError:
+            store_ok = False
+        else:
+            store_ok = True
+    try:
+        seeded.raw.execute(_RAW_EVENT, (_FRESH_UUID, None, None, json.dumps({key: 1})))
+    except sqlite3.IntegrityError:
+        schema_ok = False
+    else:
+        schema_ok = True
+    assert store_ok == schema_ok
+
+
+@pytest.mark.parametrize(
+    ("subject_type", "subject_id"),
+    [
+        ("epoch", "198.51.100.7"),
+        ("service", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+        ("service", "c2.evil-corp.example"),
+        ("incident", "c2.evil-corp.example"),
+        ("message", "41"),
+    ],
+)
+def test_the_schema_refuses_an_indicator_as_a_subject_id(
+    seeded: Seeded, subject_type: str, subject_id: str
+) -> None:
+    with pytest.raises(sqlite3.IntegrityError):
+        seeded.raw.execute(_RAW_EVENT, (_FRESH_UUID, subject_type, subject_id, "{}"))
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [
+        '{"opencti_token":"34098fce-860f-48ae-8e50-ebd3cc5e41da"}',
+        '{"password":"hunter2"}',
+        '{"ground_truth":"malicious","is_attack":true}',
+    ],
+)
+def test_the_schema_refuses_detail_keys_that_name_secrets_or_labels(
+    seeded: Seeded, detail: str
+) -> None:
+    with pytest.raises(sqlite3.IntegrityError, match="detail"):
+        seeded.raw.execute(_RAW_EVENT, (_FRESH_UUID, None, None, detail))

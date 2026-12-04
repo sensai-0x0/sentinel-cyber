@@ -9,10 +9,10 @@ pipeline record. The hot path batches; this store records what each batch did.
 
 Nothing here holds event content. Event `detail` is a flat object whose values are integers,
 booleans, null, or strings that are a UUID, a Sentinel ID (`<prefix>--<uuid>`) or a short lowercase
-code; anything else is refused. A subject id is a Sentinel ID or a short lowercase name (a service
-name, an epoch number). Principal names and transaction keys are identities, not content: short
-tokens without spaces. The schema enforces the same forms for any writer. Error messages never echo
-a value.
+code, under keys that never name secrets or labels; anything else is refused. Each subject type
+has its own id form (`Subject`), so an indicator (an address, a hash, a domain) cannot pass as an
+id. Principal names and transaction keys are identities, not content: short tokens without spaces.
+The schema enforces the same forms for any writer. Error messages never echo a value.
 """
 
 from __future__ import annotations
@@ -34,10 +34,11 @@ from functools import cache
 from importlib.resources import files
 from pathlib import Path
 
-SCHEMA_VERSION = 2
-# Version 1 had no migration path: its rules held only for the Python writer, and its rows were
-# never released (no service wrote to it). A version 1 file is refused, not upgraded.
-_UNMIGRATED_VERSIONS = frozenset({1})
+SCHEMA_VERSION = 3
+# No migration to version 3: version 1 enforced its rules only in the Python writer, and version 2
+# allowed subject ids and detail keys that version 3 refuses, so their rows might not meet it.
+# Neither was released (no service wrote to them). Such a file is refused, not upgraded.
+_UNMIGRATED_VERSIONS = frozenset({1, 2})
 # The highest time (epoch ms) and state version: 2**53 - 1, exact in JSON and JavaScript, and
 # far from SQLite's 2**63 - 1. A state at MAX_INT can never move again: version numbers belong to
 # the writer that owns the subject, which counts up from 1.
@@ -54,9 +55,17 @@ _NAME = re.compile(r"[A-Za-z0-9_.:/@-]{1,128}")
 _UUID_PATTERN = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 # A Sentinel ID, `<prefix>--<uuid>` (`incident--...`, `marking-definition--...`).
 _SENTINEL_ID_PATTERN = rf"[a-z][a-z0-9-]{{0,62}}--{_UUID_PATTERN}"
-# A subject id: a Sentinel ID, or a short lowercase name (`sentinel-cti`, an epoch `41`, a UUID).
-_SUBJECT_ID = re.compile(rf"[a-z0-9][a-z0-9_.-]{{0,63}}|{_SENTINEL_ID_PATTERN}")
+_UUID = re.compile(_UUID_PATTERN)
+_SENTINEL_ID = re.compile(_SENTINEL_ID_PATTERN)
+_EPOCH_ID = re.compile(r"[0-9]{1,20}")
+_SERVICE_ID = re.compile(r"[a-z][a-z0-9-]{0,63}")
+# A service id of 16 or more hex digits and nothing else looks like a hash, not a name.
+_HEX_ONLY = re.compile(r"[0-9a-f]{16,}")
 _DETAIL_KEY = re.compile(r"[a-z][a-z0-9_]{0,63}")
+# Detail keys never name secrets, labels (ground truth) or indicators.
+_DENIED_KEY = re.compile(
+    r"token|secret|passw|key|seed|label|truth|indicator|ioc|malicious|attack|verdict"
+)
 # A detail string: a UUID, a Sentinel ID, or an enum-like code (`exception.timeout`).
 _DETAIL_STRING = re.compile(rf"{_UUID_PATTERN}|{_SENTINEL_ID_PATTERN}|[a-z][a-z0-9_.]{{0,63}}")
 _INT64_MIN, _INT64_MAX = -(2**63), 2**63 - 1
@@ -110,16 +119,32 @@ class SubjectType(StrEnum):
     SERVICE = "service"
 
 
+# The id form of each subject type; every other type (incident, checkpoint, publish, analysis,
+# dataset) takes a Sentinel ID. schema.sql checks the same forms.
+_SUBJECT_ID_FORMS: dict[SubjectType, re.Pattern[str]] = {
+    SubjectType.EPOCH: _EPOCH_ID,
+    SubjectType.MESSAGE: _UUID,
+    SubjectType.SERVICE: _SERVICE_ID,
+}
+
+
 @dataclass(frozen=True, slots=True)
 class Subject:
-    """A tracked element: its type and its own identifier, a Sentinel ID (`incident--<uuid>`) or
-    a short lowercase name (`sentinel-cti`, an epoch number `41`, a UUID)."""
+    """A tracked element: its type and its own identifier, in the form of its type: an epoch is
+    its number (digits), a message its UUID, a service its name (`[a-z][a-z0-9-]{0,63}`, not a
+    hash), and everything else a Sentinel ID (`incident--<uuid>`)."""
 
     type: SubjectType
     id: str
 
     def __post_init__(self) -> None:
-        _check(_SUBJECT_ID, self.id, "subject id")
+        try:
+            subject_type = SubjectType(self.type)
+        except ValueError:
+            raise ObservabilityError("subject type is not known") from None
+        _check(_SUBJECT_ID_FORMS.get(subject_type, _SENTINEL_ID), self.id, f"{subject_type} id")
+        if subject_type is SubjectType.SERVICE and _HEX_ONLY.fullmatch(self.id):
+            raise ObservabilityError("service id looks like a hash, not a name")
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,6 +207,8 @@ def _detail_json(detail: Mapping[str, Scalar] | None) -> str:
     items = list((detail or {}).items())  # read once: what is checked is what is stored
     for key, value in items:
         _check(_DETAIL_KEY, key, "detail key")
+        if _DENIED_KEY.search(key):
+            raise ObservabilityError("this detail key is not allowed: it names sensitive material")
         _check_detail_value(key, value)
     flat = dict(items)
     if len(flat) != len(items):

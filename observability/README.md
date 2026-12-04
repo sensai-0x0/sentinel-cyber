@@ -45,8 +45,8 @@ cannot get round them.
 
   | Field | Allowed |
   |---|---|
-  | `detail` | a flat JSON object. Keys `^[a-z][a-z0-9_]{0,63}$`. Values: an integer (64-bit), `true`, `false`, `null`, or a string that is a lowercase UUID, a Sentinel ID (`<prefix>--<uuid>`, prefix `^[a-z][a-z0-9-]{0,62}$`) or a code `^[a-z][a-z0-9_.]{0,63}$`. No floats, nesting or free text. At most 4096 bytes. |
-  | `subject_id` | a Sentinel ID, or a short lowercase name `^[a-z0-9][a-z0-9_.-]{0,63}$` (a service name such as `sentinel-cti`, an epoch number, a UUID) |
+  | `detail` | a flat JSON object. Keys `^[a-z][a-z0-9_]{0,63}$` that contain none of `token`, `secret`, `passw`, `key`, `seed`, `label`, `truth`, `indicator`, `ioc`, `malicious`, `attack`, `verdict` (no secrets, ground truth or indicators). Values: an integer (64-bit), `true`, `false`, `null`, or a string that is a lowercase UUID, a Sentinel ID (`<prefix>--<uuid>`, prefix `^[a-z][a-z0-9-]{0,62}$`) or a code `^[a-z][a-z0-9_.]{0,63}$`. No floats, nesting or free text. At most 4096 bytes. |
+  | `subject_id` | the form of its subject type: `epoch` its number `^[0-9]{1,20}$`; `message` its lowercase UUID; `service` its name `^[a-z][a-z0-9-]{0,63}$` (no dots, and not 16 or more hex digits alone, which is a hash); `incident`, `checkpoint`, `publish`, `analysis`, `dataset` a Sentinel ID. So an address, a hash or a domain cannot pass as an id. |
   | event `type` | `<domain>.<action>`, lowercase |
   | `state`, `reason_code` | lowercase codes |
   | principal `name` | an identity, not content: `^[A-Za-z0-9_.:/@-]{1,128}$` (an org, user or service name). The transaction `key` has the same form and is only hashed into the transaction UUID. |
@@ -117,8 +117,8 @@ with Store.open("observability/data/sentinel.sqlite3") as store:
   `Store.unreadable_events`.
 
 ## Status
-Built: the schema (version 2) and the Python writer and reader, with tests. Not built: a Rust
+Built: the schema (version 3) and the Python writer and reader, with tests. Not built: a Rust
 writer for `sentineld`, wiring into the services, retention, and dashboards. Changing the schema
 needs a new `PRAGMA user_version` and a migration; the store refuses to open a version it does
-not know. Version 1 was never released and has no migration: a version 1 file is refused, to be
-moved aside.
+not know. Versions 1 and 2 were never released and have no migration (their rows might not meet
+version 3): such a file is refused, to be moved aside.

@@ -373,40 +373,94 @@ def test_detail_round_trips_ids_counts_and_codes(store: Store, org: str, svc: st
     assert row.detail == detail
 
 
+# Re-review L-2: each subject type has its own id form, so an indicator (an IP address, a hash, a
+# domain) cannot pass as an id, and detail keys cannot name secrets or labels.
+_ID = "0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c"
+_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+
 @pytest.mark.parametrize(
-    "subject_id",
+    ("subject_type", "subject_id"),
     [
-        "alice@corp.example",
-        "/var/log/syslog",
-        "https://evil.example/a",
-        "Sentineld",
-        "-leading-hyphen",
-        "a" * 65,
-        f"{'x' * 64}--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c",  # a Sentinel ID prefix is <= 63
+        (SubjectType.EPOCH, "198.51.100.7"),  # an IP address
+        (SubjectType.EPOCH, "epoch-41"),
+        (SubjectType.EPOCH, "1" * 21),
+        (SubjectType.SERVICE, _SHA256),  # a file hash
+        (SubjectType.SERVICE, _SHA256[:16]),
+        (SubjectType.SERVICE, "c2.evil-corp.example"),  # a domain
+        (SubjectType.SERVICE, "41"),
+        (SubjectType.SERVICE, "Sentineld"),
+        (SubjectType.SERVICE, "-leading-hyphen"),
+        (SubjectType.SERVICE, "a" * 65),
+        (SubjectType.SERVICE, "alice@corp.example"),
+        (SubjectType.MESSAGE, f"incident--{_ID}"),
+        (SubjectType.MESSAGE, "41"),
+        (SubjectType.INCIDENT, "c2.evil-corp.example"),
+        (SubjectType.INCIDENT, "sentineld"),
+        (SubjectType.INCIDENT, _ID),
+        (SubjectType.INCIDENT, f"{'x' * 64}--{_ID}"),  # a Sentinel ID prefix is <= 63
+        (SubjectType.CHECKPOINT, "41"),
+        (SubjectType.DATASET, "/var/log/syslog"),
+        (SubjectType.PUBLISH, "https://evil.example/a"),
+        (SubjectType.ANALYSIS, _SHA256),
     ],
 )
-def test_a_subject_id_is_an_id_or_a_name(subject_id: str) -> None:
+def test_each_subject_type_has_its_own_id_form(subject_type: SubjectType, subject_id: str) -> None:
     with pytest.raises(ObservabilityError) as error:
-        Subject(SubjectType.SERVICE, subject_id)
+        Subject(subject_type, subject_id)
     assert subject_id not in str(error.value)
 
 
 @pytest.mark.parametrize(
-    "subject_id",
+    ("subject_type", "subject_id"),
     [
-        "41",  # an epoch number
-        "sentinel-cti",  # a service name
-        "0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c",
-        "incident--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c",
-        f"{'x' * 63}--0b6f1c1e-4f0a-5d7e-9c3a-2d1e0f9a8b7c",  # the longest Sentinel ID prefix
+        (SubjectType.EPOCH, "41"),
+        (SubjectType.EPOCH, "0"),
+        (SubjectType.MESSAGE, _ID),
+        (SubjectType.SERVICE, "sentinel-cti"),
+        (SubjectType.SERVICE, "sentineld"),
+        (SubjectType.SERVICE, "deadbeef"),  # short hex-only names are still names
+        (SubjectType.INCIDENT, f"incident--{_ID}"),
+        (SubjectType.INCIDENT, f"{'x' * 63}--{_ID}"),  # the longest Sentinel ID prefix
+        (SubjectType.CHECKPOINT, f"checkpoint--{_ID}"),
+        (SubjectType.PUBLISH, f"publish--{_ID}"),
+        (SubjectType.ANALYSIS, f"ana--{_ID}"),
+        (SubjectType.DATASET, f"dataset--{_ID}"),
     ],
 )
 def test_subject_ids_the_store_accepts_the_schema_accepts(
-    store: Store, org: str, svc: str, subject_id: str
+    store: Store, org: str, svc: str, subject_type: SubjectType, subject_id: str
 ) -> None:
-    subject = Subject(SubjectType.SERVICE, subject_id)
-    store.transition("service.seen", org=org, actor=svc, subject=subject, state="up", version=1)
+    subject = Subject(subject_type, subject_id)
+    store.transition("element.seen", org=org, actor=svc, subject=subject, state="up", version=1)
     assert store.state_of(org, subject) is not None
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [
+        {"opencti_token": "34098fce-860f-48ae-8e50-ebd3cc5e41da"},
+        {"password": "hunter2"},
+        {"ground_truth": "malicious"},
+        {"is_attack": True},
+        {"api_key": 1},
+        {"seed": 42},
+        {"label": "benign"},
+        {"indicator_id": f"indicator--{_ID}"},
+        {"ioc_count": 3},
+        {"verdict": "benign"},
+        {"client_secret": None},
+        {"malicious": False},
+    ],
+)
+def test_detail_keys_never_name_secrets_or_labels(
+    store: Store, org: str, svc: str, detail: dict[str, int | bool | str | None]
+) -> None:
+    with pytest.raises(ObservabilityError, match="detail key") as error:
+        store.record("service.seen", org=org, actor=svc, detail=detail)
+    for key, value in detail.items():
+        assert key not in str(error.value)
+        assert str(value) not in str(error.value) or value is None
 
 
 @pytest.mark.parametrize(
