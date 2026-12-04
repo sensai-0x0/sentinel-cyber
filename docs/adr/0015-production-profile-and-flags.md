@@ -2,6 +2,7 @@
 
 - Status: Accepted, 2026-12-04. Approved by contract-guardian and security-reviewer after four review
   rounds, with the user's decisions recorded below. Numbered 0013 while in review; renumbered at merge.
+  Amended once (Amendment 1, 2026-12-04) after the plan 0008 C1/C2 review.
 - Date: 2026-12-04
 - Context docs: ADR 0002, 0005, 0007, 0008, 0009 and 0010; plan 0007 §6.2 (`sentineld` config);
   `.agents/rules/wire-contract.md`; `plans/0008-production-profile-and-flags.md` (the work).
@@ -140,7 +141,8 @@ forbidden there.
   4. require valid UTF-8, no NUL or control characters, and non-empty content; strip one trailing
      newline.
 
-  Any failure is `secret_file_unsafe`.
+  Any failure is `secret_file_unsafe`. (Amendment 1: the mode and owner checks of step 2 apply in
+  `test` as well as `prod`.)
 - **Redaction.** Values live in redacting types (Rust `Secret`, Python `SecretStr`). They never appear
   in an error, a log line, the summary or the hash. The summary records only `env`, `file` or
   `unset`.
@@ -190,6 +192,8 @@ forbidden there.
 - Defaults are non-secret literals only.
 - The schema has no field that could disable S0, lower a severity, change the OpenCTI admission
   threshold or override a guardrail.
+- Amendment 1 adds the fields both libraries implement beyond this table, a fourth `requires`
+  form, the schema's stricter name rule, and drops `dir_0700`.
 
 **6.3 Evaluation**, identical in both libraries:
 1. **Snapshot.**
@@ -198,6 +202,7 @@ forbidden there.
    - If Python cannot read the block, that is `snapshot_incomplete` (§2). On macOS, Rust still sees
      duplicates but Python degrades. That is acceptable in `dev` only, and it is recorded both as the
      warning and in the startup summary (`snapshot: {"raw_block": false}`).
+   - A variable name that is not valid UTF-8 is pinned by Amendment 1.
    - **Completeness is an input, not host detection.** A snapshot carries `raw_block: true|false`.
      The libraries set it from what they could read; vectors set it explicitly. So one vector gives
      one result on every platform. CI runs on Linux, where both libraries read the raw block.
@@ -440,3 +445,78 @@ Dependencies cannot be linted; §5 covers them.
   - duplicate detection is best effort on macOS.
 - **Changing it.** A new `SENTINEL_ENV` value, a new code, or relaxing a `test`/`prod` rule needs a
   new ADR. Adding a flag is a registry change that security-reviewer reviews.
+
+## Amendment 1 (2026-12-04, plan 0008 C1/C2 review)
+security-reviewer and contract-guardian reviewed the registry, the vectors and the gate (plan 0008
+C1, C2) and asked for these changes. All are tightenings, made before any library reads the
+registry and before any deployment config exists (`deploy/` is absent), so every in-repository
+config already satisfies them. The accepted text above stands; where it differs, this amendment
+wins.
+
+**A1.1 A fourth `requires` form: `{flag, source: "file"}`** (§6.2, §7).
+- Met only when that secret flag was given through `<NAME>_FILE` and read without error. Unset, or a
+  plain value, leaves it unmet, reported as `requires_unmet` on the requiring flag with the named
+  flag as the related name. No new code.
+- `SENTINEL_STAGE_S2` requires `{flag: SENTINEL_LLM_API_KEY, source: file}` in `test` and `prod`. This
+  is how §7's "the provider credential via `_FILE`" is enforced in `test`, where plain secrets are
+  otherwise allowed (§2). A vector pins `test`, S2 `shadow` and a plain key.
+- The gate refuses the form on a flag that is not a secret.
+
+**A1.2 Secret files in `test`** (§4). The mode and owner checks (no world bits, no group write,
+owned by root or the effective uid) apply in `test` as well as `prod`: `test` follows `prod`, and §10
+already requires `0440` in `test` overlays. `dev` still checks only kind, size and content.
+
+**A1.3 Fields both libraries implement** (§6.2). The registry schema has these fields, and C3 and C4
+implement every one:
+| Field | Meaning |
+|---|---|
+| `check: log_filter` (`string`) | The §6.6 grammar. Outside it: `type_error`; in `prod`, `trace` is `log_level_refused` and `debug` the warning `log_level_debug`. |
+| `check: egress_proxy` (`url`) | The host must be on the registry's `egress_proxy_hosts` (`egress-proxy`, ADR 0005), else `url_unsafe`. |
+| `check: hostname` (`list`) | Every item is a lower-case DNS host name without a wildcard, else `type_error`. |
+| `check: sha256_hex` (`string`) | 64 lower-case hex digits, else `type_error`. |
+| `check: ca_file` (`path`) | As §3, in every environment. |
+| `insecure_schemes` (`url`) | Plain schemes (`http`, `amqp`) accepted only in `dev` with `SENTINEL_DEV_INSECURE_TLS` set to `true`; otherwise `url_unsafe`. A scheme in neither list is `type_error`. |
+| `minimum`, `maximum` (`int`, `duration_ms`) | The registry bounds of §6.3; outside them is `type_error`. |
+| `services` | The environments each service may run in. Outside them: `forbidden_in_env` on `SENTINEL_ENV` (the simulator and the harness refuse `prod`). |
+| `exemptions` | Named, time-boxed exceptions with a removal release. Scope `env_access` (`legacy-log-init`, §6.5). Scope `settings_prefix` (A1.5). |
+| `requires` item `{flag, source: "file"}` | A1.1. |
+
+`dir_0700` leaves the v1 `check` enum. Its failure has no code in the closed set, and no entry
+uses it. Re-adding it with a code is additive.
+
+**A1.4 Name rule** (§6.2). The name rule is the schema's:
+- `^(SENTINEL|OPENCTI|RABBITMQ|OPENSEARCH|CONNECTOR)_[A-Z0-9_]*[A-Z0-9]$`, at most 64 characters,
+  with the `CONNECTOR_*` and further `OPENCTI_*` rule of §6.2 unchanged;
+- no name ends in `_FILE`, which would collide with a secret's file form;
+- no name holds `S0`, `SEVERITY`, `ADMISSION`, `GUARDRAIL(S)` or `BYPASS` as an `_`-separated
+  word;
+- a `third_party` entry is never a secret, because a third party cannot read `_FILE`.
+
+**A1.5 Pydantic settings in the gate** (§6.5 items 2 and 3, §9).
+- Every field of a pydantic settings class outside `packages/sentinel-config` names its variable
+  through a literal `validation_alias`: a string, `AliasChoices` of strings, or a module-level name
+  bound once to a string.
+  - "Settings class" means a `BaseSettings` subclass, a local subclass of one, or a class
+    configured with `SettingsConfigDict`.
+  - Otherwise the gate fails the file. That includes:
+    - a field read through an `env_prefix`, own or inherited from a local base;
+    - a field with no prefix at all;
+    - `SettingsConfigDict(**K)`;
+    - a computed alias.
+- Two files still read through `env_prefix`. They are listed as `settings_prefix` exemptions, and
+  the gate derives their reads (prefix plus field name):
+  - `threat-intel/connector/src/sentinel_cti/settings.py`, removed by plan C7;
+  - `simulator/emitter/config.py`, removed by plan C8.
+- An exemption whose file no longer needs it fails as stale.
+
+**A1.6 Non-UTF-8 names** (§6.3 step 1). A variable name that is not valid UTF-8 cannot be a
+registered, prefixed or ambient name. The snapshot gets one `[error, type_error, *, null]`, however
+many such names it holds. Vectors carry such names as `name_base64`. A non-UTF-8 value stays a
+`type_error` on its flag.
+
+**A1.7 `registry_extra` is test-only** (§9).
+- Vectors may overlay extra registry entries, to pin deprecation and bounds before a real entry
+  needs them.
+- `crates/sentinel-config` and `packages/sentinel-config` expose that overlay only to tests: a Rust
+  `cfg(test)` or test-only feature, and a private Python API. A service always evaluates the
+  embedded registry.
