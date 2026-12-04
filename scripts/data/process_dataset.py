@@ -379,6 +379,7 @@ class Report:
     # Beyond MAX_FINDINGS distinct rows, occurrences are counted here (one overflow row each).
     findings_overflow: int = 0
     catalogue_names: int | None = None  # scenario names checked, or None: catalogue not read
+    skipped: int = 0  # files in an input directory that are symlinks or resolve outside it
     redactions_overflow: int = 0
 
     def add(self, finding: Finding, where: str) -> None:
@@ -1270,14 +1271,24 @@ def expand(
     base: Path,
     is_label_value: Callable[[str], bool],
     restricted: Restricted | None = None,
-) -> list[Input]:
+) -> tuple[list[Input], int]:
+    """The input files, and how many files under a directory argument were skipped: a symlink,
+    or a path that resolves outside that directory, could point anywhere (L2). Symlinked
+    directories are not descended into. A file argument is read as given (after
+    `refuse_restricted`)."""
     found: list[tuple[Path, Path | None]] = []
+    skipped = 0
     for item in inputs:
         refuse_restricted(item, restricted)
         if item.is_dir():
-            files = sorted(p for p in item.rglob("*") if p.suffix in DATA_SUFFIXES and p.is_file())
-            for path in files:
-                refuse_restricted(path, restricted)
+            top = item.resolve()
+            files: list[Path] = []
+            for path in sorted(p for p in item.rglob("*") if p.suffix in DATA_SUFFIXES):
+                if path.is_symlink() or not path.resolve().is_relative_to(top):
+                    skipped += 1
+                elif path.is_file():
+                    refuse_restricted(path, restricted)
+                    files.append(path)
             found.extend((path, item) for path in files)
         elif item.is_file():
             found.append((item, None))
@@ -1287,7 +1298,7 @@ def expand(
     for index, (path, root) in enumerate(found, start=1):
         label = label_for(path, root, base)
         result.append(Input(index, path, label, safe_name(label, is_label_value)))
-    return result
+    return result, skipped
 
 
 def plan_outputs(inputs: list[Input], dirs: list[Path], out: Path) -> dict[int, Path]:
@@ -1563,6 +1574,7 @@ def render(report: Report, *, now: datetime, out_dir: Path | None, strict: bool)
         "| | |",
         "|---|---|",
         f"| Files | {len(report.files)} |",
+        f"| Files skipped (symlinks, or outside their input directory) | {report.skipped} |",
         f"| Records read | {report.read} |",
         f"| Records written | {report.written if out_dir else 'none (check only)'} |",
         f"| Records rejected | {report.rejected} |",
@@ -1724,7 +1736,7 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
         known_keys(canonical, args.source_schemas),
     )
     try:
-        inputs = expand(
+        inputs, skipped = expand(
             args.inputs, base=Path.cwd(), is_label_value=redactor.value, restricted=restricted
         )
         targets = None
@@ -1743,6 +1755,7 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
         strict=args.strict,
     )
     report.catalogue_names = None if names is None else len(names)
+    report.skipped = skipped
     try:
         args.report_dir.mkdir(parents=True, exist_ok=True)
         report_path = write_report(

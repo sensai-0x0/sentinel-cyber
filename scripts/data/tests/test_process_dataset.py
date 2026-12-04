@@ -1395,3 +1395,20 @@ def test_the_report_never_replaces_or_follows_an_existing_name(
         assert taken.read_text(encoding="utf-8") == "untouched"
     written = (reports / f"{REPORT_NAME}-2.md").read_text(encoding="utf-8")
     assert written.startswith("# Schema inconsistency report")
+
+
+# --- review 4 L2: a symlink in an input directory is skipped, and counted -----------------------
+def test_symlinks_in_an_input_directory_are_skipped(tmp_path: Path) -> None:
+    outside = _write(tmp_path / "outside" / "elsewhere-zz.ndjson", [RAW])
+    _write(tmp_path / "in" / "a.ndjson", [RAW])
+    (tmp_path / "in" / "link.ndjson").symlink_to(outside)
+    (tmp_path / "in" / "linkdir").symlink_to(outside.parent, target_is_directory=True)
+    out, reports = tmp_path / "out", tmp_path / "reports"
+    argv = [str(tmp_path / "in"), "--out", str(out), "--report-dir", str(reports)]
+    assert pd.main(argv, now=NOW) == 0
+    report = _report_of(tmp_path)
+    assert "| Files | 1 |" in report
+    assert "| Files skipped (symlinks, or outside their input directory) | 1 |" in report
+    assert "elsewhere-zz" not in report and "link.ndjson" not in report
+    assert "linkdir" not in report
+    assert [p.name for p in out.rglob("*.ndjson")] == ["a.ndjson"]
