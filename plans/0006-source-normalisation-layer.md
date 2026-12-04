@@ -93,12 +93,12 @@ its expected OCSF exactly. Every normalised event validates against `schemas/udm
 ## Amendment (2026-12-04): step C decisions
 This settles the open design questions for step C and replaces rows C and D of the work breakdown
 above with steps C1 to C19 (and C2b) below. Rows A, A2, B and D0 stand. Two decisions are ADRs:
-[ADR 0010](../docs/adr/0010-normalising-what-the-source-does-not-say.md) and
-[ADR 0011](../docs/adr/0011-observable-types-for-domain-url-and-cloud-resource.md), both Proposed.
+[ADR 0011](../docs/adr/0011-normalising-what-the-source-does-not-say.md) and
+[ADR 0012](../docs/adr/0012-observable-types-for-domain-url-and-cloud-resource.md), both Proposed.
 
 **Revised after review (2026-12-04).** `contract-guardian` approved the amendment with fixes. It
 found no problem with the OCSF facts or the version decisions. The fixes, by finding: H1 (decision
-4, step C2b), M1 (decision 3, ADR 0010 §2 and §4, steps C3 and C4), M2 (decision 4, step C2), M3
+4, step C2b), M1 (decision 3, ADR 0011 §2 and §4, steps C3 and C4), M2 (decision 4, step C2), M3
 (decision 9, steps C3 and C6), M4 ("Rollout"), and the low findings L1 to L6 where they apply.
 
 **How the OCSF facts were checked.** Every OCSF fact below was read from the pinned definition
@@ -145,7 +145,7 @@ With both rules in place, a Rust normaliser cannot produce an out-of-enum value 
 Closed types would add protection only for Rust *producers* other than the normaliser. None emits
 activity events today.
 
-### Decision 2: Windows 7045 has no actor. Omit it (ADR 0010)
+### Decision 2: Windows 7045 has no actor. Omit it (ADR 0011)
 OCSF 1.10.0 requires `actor` on Windows Service Activity: the class extends `system`
 (`extensions/windows/events/windows_service_activity.json`), and `events/system/system.json` marks
 `actor` and `device` `required`. 7045's `event_data` names no actor. The 7045 vector carries
@@ -158,10 +158,10 @@ The normaliser emits **no `actor`**. Nothing is invented:
 
 The canonical schema already does not require `actor` on `ocsf.WindowsServiceActivity`, and
 neither mirror does. Invariant 3 holds through the unmapped rule (decision 9): every `winlog.*`
-field the mapping does not read, including any `winlog.user`, goes to `unmapped`. ADR 0010 records
+field the mapping does not read, including any `winlog.user`, goes to `unmapped`. ADR 0011 records
 this as a named place where the profile is looser than OCSF.
 
-### Decision 3: required `src_endpoint` with no usable IP. Emit `{}`; it is still an event (ADR 0010)
+### Decision 3: required `src_endpoint` with no usable IP. Emit `{}`; it is still an event (ADR 0011)
 This applies to 6003, 6005 and 6006 when the source address field is absent, `null`, empty or
 invalid:
 - `src_endpoint` is `{}`;
@@ -171,7 +171,7 @@ invalid:
 
 The schema requires `src_endpoint` on these classes, and `ocsf.NetworkEndpoint` has no required
 property, so `{}` is valid in the schema and in both mirrors. It is not valid OCSF:
-`objects/network_endpoint.json` has an `at_least_one` constraint. ADR 0010 names this looser spot.
+`objects/network_endpoint.json` has an `at_least_one` constraint. ADR 0011 names this looser spot.
 It also rejects the alternatives: dead-lettering (invariant 1), a placeholder address (false
 entity merges), and an optional `src_endpoint` (a type change, so a new `udm_version`).
 
@@ -179,7 +179,7 @@ The vectors this decides:
 - the `edge-invalid-ip` cases of `workflow-audit`, `pgaudit`, `m365-audit` and `azure-activity`;
 - any case where `ClientIP` or `callerIpAddress` is absent or `null`.
 
-**Other endpoints** (ADR 0010 §2 and §4, revised after review):
+**Other endpoints** (ADR 0011 §2 and §4, revised after review):
 - An endpoint carries only what the source vouches for, which may be only `port`, `os` or
   `location`. An endpoint with nothing in it is omitted unless the schema requires it. So `{}`
   appears only as `src_endpoint` on 6003, 6005 and 6006.
@@ -193,7 +193,7 @@ The vectors this decides:
 - **Endpoints with only `port`** (Sysmon 3 and Windows 5140 today, with an invalid address), and
   Entra ID `src_endpoint` with only `os` or `location`, are named looser spots too.
 
-### Decision 4: observable types for `domain`, `url`, `cloud_resource`. Needed now (ADR 0011)
+### Decision 4: observable types for `domain`, `url`, `cloud_resource`. Needed now (ADR 0012)
 They are needed for step C. ADR 0006 makes observables mandatory for every entity an event
 involves, and the exact expected OCSF includes `observables`. Deciding later would mean rewriting
 every expected file.
@@ -218,10 +218,10 @@ This is a contract change, made in one commit through `/contract-change` (step C
   `scripts/synthetic/class_examples.py`, which read the file. `reference_scenario.py` `OBSERVABLE`
   (lines 95-102) is a fourth copy of the table today, and it goes.
 
-Further rules from ADR 0011:
+Further rules from ADR 0012:
 - **The value** of an observable is `normalise_key(type, key)`.
 - **The name** is the mapping entity entry's `observable` field, verbatim. The mappings are
-  authoritative. The grammar (ADR 0011 §3) is a dotted OCSF attribute path from the event root, with
+  authoritative. The grammar (ADR 0012 §3) is a dotted OCSF attribute path from the event root, with
   an array index only where the mapping fixes one element: `http_request.url.url_string`,
   `resources[0].uid`, `file.uri`, but `answers.rdata` and `process.file.hashes`. Three examples
   differ today, and step C2 changes them and their generator:
@@ -236,7 +236,7 @@ Further rules from ADR 0011:
   So the entity type is derived from (observable `name`, `type_id`) through the table, and an
   observable resolves to an entity with that type, the same `observable_type_id`, and `key` =
   `value`. The code stays `event_entity_unresolved`, narrowed: same rule, same object, same
-  fail-open handling (ADR 0011 §4). It is a tightening under the wire-contract rule, so
+  fail-open handling (ADR 0012 §4). It is a tightening under the wire-contract rule, so
   `udm_version` stays "2". Step C2b makes it.
 - **The table is descriptive** for `Entity.observable_type_id`: nothing checks an entity's
   `observable_type_id` against its row on its own. Enforcing that, or changing a row, falls under
@@ -319,7 +319,7 @@ second time, independently, by a Python reference**. Its author is not the Rust 
 - **Lookup tables are loaded from the mapping YAML**, not copied. A table edit therefore reaches
   the reference, and the Rust code must follow.
 - **The observable types are read from `schemas/udm/v2/entity-observable-types.json`**, not copied
-  (ADR 0011 §5).
+  (ADR 0012 §5).
 - **`lower` is ASCII-only** everywhere the mappings use it (decision 7). Unmapped keys follow the
   escaping rule (decision 9).
 - **Field wiring and prose transforms are written by hand** from the YAML and the README. The
@@ -423,17 +423,17 @@ Rust steps. A Rust source step starts only after its source's reference step has
 | Step | Owner | Files | Proving test | Gate | Needs |
 |---|---|---|---|---|---|
 | **C1** Regenerate vectors with the develop envelope; lineage check (decision 5). **Done** (branch `chore/plan-0006-C1`, commit `c078e6f`) | lead (no agent owns `scripts/data_model/` or `data-model/v1/`) | `scripts/data_model/gen_vectors.py`, `scripts/data_model/check_vectors.py`, `data-model/v1/vectors/*/*.input.json` | `check_vectors.py` passes with the new lineage check. A second `gen_vectors.py` run changes nothing. Every `dead_letter` expectation is unchanged. | `verify.sh data` | |
-| **C2** Observable types contract change (decision 4, ADR 0011 §1, §3, §5). Additive | `rust-pipeline-engineer` (schema, Rust, generators, examples) and `opencti-integrator` (Python), one branch, one commit via `/contract-change` | `schemas/udm/v2/entity-observable-types.json` (new: per entity type its `type_id` and caption, and `names` where a `type_id` is shared), `schemas/udm/v2/udm.schema.json` (`Entity.observable_type_id` description), `crates/sentinel-core/src/udm/entity.rs` (table and derivation from (`name`, `type_id`)), `packages/sentinel-udm/src/sentinel_udm/` (the same), `scripts/data_model/check_mappings.py`, `scripts/synthetic/reference_scenario.py` (`OBSERVABLE`, lines 95-102, and `OBS_KIND`, line 1252, read the file), `scripts/synthetic/class_examples.py` (reads the file; the mapping names), `schemas/udm/v2/examples/event-http.json`, `event-api-activity.json`, `event-file-hosting.json` (decision 4) and `event-dns.json` (`src_endpoint.hostname`, ADR 0010 §2); the architect updates `docs/developer/data-model.md` §4.8 | Each mirror's test compares its table with the file. A test that edits one side fails. Derivation unit tests on both sides: `query.hostname` gives `domain`, `device.hostname` gives `host`, `resources[0].uid` gives `cloud_resource`, an unlisted name on type 1 gives none. `check_mappings.py` rejects `pending`, and an entity entry whose (`observable`, `type_id`) does not derive its `entity`. Regenerating changes only the four examples; the reference scenario is byte for byte the same. | `verify.sh all` | |
-| **C2b** Resolution on the derived entity type (review finding H1; ADR 0011 §4). A tightening; `udm_version` stays "2" | `rust-pipeline-engineer` (`sentinel-core`, `sentinel-eval`) and `opencti-integrator` (`sentinel_udm`), one branch, one commit via `/contract-change`; the architect updates the docs in the same branch | `crates/sentinel-core/src/udm/integrity.rs` (`event_entities`), `crates/sentinel-eval/src/validate.rs` (`event_references`), `crates/sentinel-eval/tests/score.rs` (the helper that resolves entities), `packages/sentinel-udm/src/sentinel_udm/integrity.py` (`_event_entities`), the tests on both sides, `schemas/udm/v2/udm.schema.json` (`$comment` changelog, below); architect: `plans/0002-canonical-model-v2-normaliser-and-split.md` (integrity table, `event_entity_unresolved` row), `docs/developer/data-model.md` (§4.8 and §8 row 9) | A mutation test on each side: a bundle whose DNS event has a `query.hostname` observable and carries only the `host` entity with that key fails with `event_entity_unresolved`; adding the `domain` entity makes it pass. The same for `resources[0].uid` with only a `service` entity. An observable with an unlisted name on type 1 fails. `sentinel-eval validate` reports the same DNS case. `test_entity_must_match_observable_type` passes unchanged. Every committed bundle and scenario still passes. | `verify.sh all` | C2 |
-| **C3** Mapping and README amendments (decisions 3, 5, 7, 8, 9; ADR 0010 §2, §4) | lead | `data-model/v1/mappings/windows-security.yaml` (`auth_protocol`, with the source text kept in `unmapped` when it differs from the caption; the 7045 note), `sysmon.yaml` (entity `type_id` 1; `src_endpoint.hostname` from `winlog.computer_name` on 22), `web-proxy.yaml` (entity `type_id` 1 and 6; an endpoint with nothing in it is omitted), `m365-audit.yaml` (`type_id` 6), `azure-activity.yaml` (`type_id` 10), `scripts/data_model/gen_vectors.py` and the new vectors `windows-security/edge-auth-ntlm-lowercase`, `windows-security/edge-auth-kelvin-lookalike` and `web-proxy/edge-no-endpoint`, `data-model/v1/README.md` (close the open questions; list the ADR 0010 looser spots; the `raw_data`, unmapped-key escaping, dispatch and expected-OCSF rules; the observable `name` grammar) | `check_mappings.py` passes on the new type IDs and the list transform. `check_vectors.py` passes on the three new vectors. | `verify.sh data` | C2 |
-| **C4** Vector gate in `cargo test`: the M1 precondition (decision 1) | `rust-pipeline-engineer` | `crates/sentinel-normalise/tests/vectors.rs` (new) | See "The step D gate" below. A mutation test feeds one output with `rcode_id: 12` and one with an `EpochMillis` string to the validation helper, and both must fail. A mutation test feeds `actor: {}`, a 1001 event without `device`, and `dst_endpoint: {}` to the ADR 0010 assertion helper, and each must fail. | `verify.sh rust` | C1 |
+| **C2** Observable types contract change (decision 4, ADR 0012 §1, §3, §5). Additive | `rust-pipeline-engineer` (schema, Rust, generators, examples) and `opencti-integrator` (Python), one branch, one commit via `/contract-change` | `schemas/udm/v2/entity-observable-types.json` (new: per entity type its `type_id` and caption, and `names` where a `type_id` is shared), `schemas/udm/v2/udm.schema.json` (`Entity.observable_type_id` description), `crates/sentinel-core/src/udm/entity.rs` (table and derivation from (`name`, `type_id`)), `packages/sentinel-udm/src/sentinel_udm/` (the same), `scripts/data_model/check_mappings.py`, `scripts/synthetic/reference_scenario.py` (`OBSERVABLE`, lines 95-102, and `OBS_KIND`, line 1252, read the file), `scripts/synthetic/class_examples.py` (reads the file; the mapping names), `schemas/udm/v2/examples/event-http.json`, `event-api-activity.json`, `event-file-hosting.json` (decision 4) and `event-dns.json` (in full, per A8: `src_endpoint.hostname` (ADR 0011 §2), activity 6 Traffic, `rdata` as `sysmon_query_results` gives it, the `answers.rdata` observable, and `winlog.provider_name` consumed); the architect updates `docs/developer/data-model.md` §4.8 | Each mirror's test compares its table with the file. A test that edits one side fails. Derivation unit tests on both sides: `query.hostname` gives `domain`, `device.hostname` gives `host`, `resources[0].uid` gives `cloud_resource`, an unlisted name on type 1 gives none. `check_mappings.py` rejects `pending`, and an entity entry whose (`observable`, `type_id`) does not derive its `entity`. Regenerating changes only the four examples; the reference scenario is byte for byte the same. | `verify.sh all` | |
+| **C2b** Resolution on the derived entity type (review finding H1; ADR 0012 §4). A tightening; `udm_version` stays "2" | `rust-pipeline-engineer` (`sentinel-core`, `sentinel-eval`) and `opencti-integrator` (`sentinel_udm`), one branch, one commit via `/contract-change`; the architect updates the docs in the same branch | `crates/sentinel-core/src/udm/integrity.rs` (`event_entities`), `crates/sentinel-eval/src/validate.rs` (`event_references`), `crates/sentinel-eval/tests/score.rs` (the helper that resolves entities), `packages/sentinel-udm/src/sentinel_udm/integrity.py` (`_event_entities`), the tests on both sides, `schemas/udm/v2/udm.schema.json` (`$comment` changelog, below); architect: `plans/0002-canonical-model-v2-normaliser-and-split.md` (integrity table, `event_entity_unresolved` row), `docs/developer/data-model.md` (§4.8 and §8 row 9) | A mutation test on each side: a bundle whose DNS event has a `query.hostname` observable and carries only the `host` entity with that key fails with `event_entity_unresolved`; adding the `domain` entity makes it pass. The same for `resources[0].uid` with only a `service` entity. An observable with an unlisted name on type 1 fails. `sentinel-eval validate` reports the same DNS case. `test_entity_must_match_observable_type` passes unchanged. Every committed bundle and scenario still passes. | `verify.sh all` | C2 |
+| **C3** Mapping and README amendments (decisions 3, 5, 7, 8, 9; ADR 0011 §2, §4) | lead | `data-model/v1/mappings/windows-security.yaml` (`auth_protocol`, with the source text kept in `unmapped` when it differs from the caption; the 7045 note), `sysmon.yaml` (entity `type_id` 1; `src_endpoint.hostname` from `winlog.computer_name` on 22), `web-proxy.yaml` (entity `type_id` 1 and 6; an endpoint with nothing in it is omitted), `m365-audit.yaml` (`type_id` 6), `azure-activity.yaml` (`type_id` 10), `scripts/data_model/gen_vectors.py` and the new vectors `windows-security/edge-auth-ntlm-lowercase`, `windows-security/edge-auth-kelvin-lookalike` and `web-proxy/edge-no-endpoint`, `data-model/v1/README.md` (close the open questions; list the ADR 0011 looser spots; the `raw_data`, unmapped-key escaping, dispatch and expected-OCSF rules; the observable `name` grammar) | `check_mappings.py` passes on the new type IDs and the list transform. `check_vectors.py` passes on the three new vectors. | `verify.sh data` | C2 |
+| **C4** Vector gate in `cargo test`: the M1 precondition (decision 1) | `rust-pipeline-engineer` | `crates/sentinel-normalise/tests/vectors.rs` (new) | See "The step D gate" below. A mutation test feeds one output with `rcode_id: 12` and one with an `EpochMillis` string to the validation helper, and both must fail. A mutation test feeds `actor: {}`, a 1001 event without `device`, and `dst_endpoint: {}` to the ADR 0011 assertion helper, and each must fail. | `verify.sh rust` | C1 |
 | **C5** Python reference framework, `windows-security` and `sysmon`; expected OCSF for both sources | lead, delegated to a general-purpose agent that never reads the Rust branch (A1, decided) | `scripts/data_model/derive_expected.py`, `scripts/data_model/reference/{common,windows_security,sysmon}.py`, the two sources' `*.expect.json`, `scripts/verify.sh` (`data-model expected`) | The reference reproduces `ws-to-dc-credential-theft/events.ndjson` exactly. `--check` is clean. Every expected event passes `check_ocsf_profile.check_event` and the `ocsf.Event` schema. The reference reads `entity-observable-types.json`, folds case ASCII-only, and escapes unmapped keys (decisions 7, 8, 9). | `verify.sh data` | C1, C3 |
-| **C6** Shared normaliser core | `rust-pipeline-engineer` | `crates/sentinel-normalise/src/{lib,raw,error,winlog}.rs` and a new `src/json_source.rs`; `crates/sentinel-normalise/tests/golden.rs` (the proptest `extra_event_data_fields_land_in_unmapped` looks keys up escaped); `crates/sentinel-fingerprint/tests/catalogue.rs` (new `supports` key); `crates/sentinel-pipeline` call sites if the API moves | Golden output unchanged, byte for byte. New unit tests cover: dispatch to (source, kind key) with `Unsupported` for an unknown kind; the unmapped walker (an object is entered only when read; arrays whole; each segment escaped, `~` → `~0` then `.` → `~1`; a top-level `winlog.event_data.X` and the nested one both kept); `observable()` using `normalise_key` and never type 0; `UnsupportedKind` reasons never contain the kind. A proptest covers deep nesting and hostile keys, and that no two distinct source paths give one unmapped key. | `verify.sh rust` | C4 |
+| **C6** Shared normaliser core | `rust-pipeline-engineer` | `crates/sentinel-normalise/src/{lib,raw,error,winlog}.rs` and a new `src/json_source.rs`; `crates/sentinel-normalise/tests/golden.rs` (the proptest `extra_event_data_fields_land_in_unmapped` looks keys up escaped, and its key alphabet gains `~` so `~0` is exercised as well as `~1`); `crates/sentinel-fingerprint/tests/catalogue.rs` (new `supports` key); `crates/sentinel-pipeline` call sites if the API moves | Golden output unchanged, byte for byte. New unit tests cover: dispatch to (source, kind key) with `Unsupported` for an unknown kind; the unmapped walker (an object is entered only when read; arrays whole; each segment escaped, `~` → `~0` then `.` → `~1`; a top-level `winlog.event_data.X` and the nested one both kept); `observable()` using `normalise_key` and never type 0; `UnsupportedKind` reasons never contain the kind. A proptest covers deep nesting and hostile keys, and that no two distinct source paths give one unmapped key. | `verify.sh rust` | C4 |
 | **C7** `windows-security`: 4625, 4634; deltas (`IpPort` optional, `auth_protocol` case, the unmapped rule) | `rust-pipeline-engineer` | `crates/sentinel-normalise/src/windows_security.rs`, `tests/vectors.rs` (`PENDING` loses the source) | Every `windows-security` vector matches its expected file. The lookup closure test passes. `ntlm` gives 1, with `ntlm` kept in `unmapped`; the U+212A look-alike gives 99. 5140 without `IpPort` is still Malformed. The golden test is unchanged. | `verify.sh all` | C5, C6 |
 | **C8** `sysmon`: 5, 11, 22; deltas (`ProcessGuid` and parent fields optional, `User` optional on 3, `provider_name` → OS, string ports, `null` `ParentCommandLine`) | `rust-pipeline-engineer` | `crates/sentinel-normalise/src/sysmon.rs`, `tests/vectors.rs` | Every `sysmon` vector matches. Every 22 event carries `src_endpoint.hostname`. `QueryResults` parsing is unit-tested on hostile input. The golden test is unchanged. | `verify.sh all` | C2b (22 emits `domain`), C5, C6 |
 | **C9** Reference: `entra-signin`, `workflow-audit`, `azure-activity` | as C5 | `scripts/data_model/reference/…`, those sources' `*.expect.json` | `--check` is clean; the drift check and schema pass | `verify.sh data` | C5 |
 | **C10** `entra-signin` (3002) | `rust-pipeline-engineer` | `crates/sentinel-normalise/src/entra_signin.rs` | Every `entra-signin` vector matches; lookup closure test | `verify.sh all` | C6, C9 |
-| **C11** `azure-activity` (the first 6003; `src_endpoint: {}`; `cloud_resource` observable) | `rust-pipeline-engineer` | `src/azure_activity.rs`; `scripts/synthetic/class_examples.py` and a new example `schemas/udm/v2/examples/event-api-activity-no-source.json` (`src_endpoint: {}`) | Every vector matches. `edge-invalid-ip` and a null `callerIpAddress` give `{}`, with the value in `unmapped` when present. The ADR 0010 assertions hold. The new example round-trips unchanged in both mirrors' example tests (`opencti-integrator` confirms the Python side) and validates against the schema. | `verify.sh all` | C2b, C6, C9 |
+| **C11** `azure-activity` (the first 6003; `src_endpoint: {}`; `cloud_resource` observable) | `rust-pipeline-engineer` | `src/azure_activity.rs`; `scripts/synthetic/class_examples.py` and a new example `schemas/udm/v2/examples/event-api-activity-no-source.json` (`src_endpoint: {}`), listed in `crates/sentinel-core/tests/udm_contract.rs` `EXAMPLES`, which fails on an unlisted file | Every vector matches. `edge-invalid-ip` and a null `callerIpAddress` give `{}`, with the value in `unmapped` when present. The ADR 0011 assertions hold. The new example round-trips unchanged in both mirrors' example tests (`opencti-integrator` confirms the Python side) and validates against the schema. | `verify.sh all` | C2b, C6, C9 |
 | **C12** `workflow-audit` (6003) | `rust-pipeline-engineer` | `src/workflow_audit.rs` | Every vector matches; lookup closure test | `verify.sh all` | C6, C9 |
 | **C13** Reference: `m365-audit`, `web-proxy` | as C5 | `scripts/data_model/reference/…`, `*.expect.json` | As C9 | `verify.sh data` | C5 |
 | **C14** `m365-audit` (6006 and 6003; `url` observable; `ip_strip_port`) | `rust-pipeline-engineer` | `src/m365_audit.rs` | Every vector matches, including `edge-ip-with-port` and `edge-unknown-operation` | `verify.sh all` | C2b, C6, C13 |
@@ -489,9 +489,9 @@ precondition asks for. It runs under `verify.sh rust`. For every vector it:
    - `type_uid` follows its rule;
    - no observable has an empty value or `type_id` 0;
    - `metadata.log_name` is the subject's index, and `metadata.original_event_uid` is the input `id`;
-   - the ADR 0010 §4 assertions hold. In short: `{}` appears only as `src_endpoint` on 6003, 6005
+   - the ADR 0011 §4 assertions hold. In short: `{}` appears only as `src_endpoint` on 6003, 6005
      and 6006, and only when the source address is absent, `null`, empty or invalid; an endpoint
-     with no identifying attribute, or a 4002 with neither endpoint, appears only where ADR 0010
+     with no identifying attribute, or a 4002 with neither endpoint, appears only where ADR 0011
      §4 names it; `actor: {}` never appears; every 1001 and 1007 event has a non-empty `actor`,
      and every 1001 a `device`; every 4003 has `src_endpoint.hostname`; a 201004 has no `actor`
      only when the record names none. The test keeps a small table of each source's address
@@ -517,7 +517,7 @@ precondition asks for. It runs under `verify.sh rust`. For every vector it:
 | `contract-guardian` | C3 | The `auth_protocol` mapping change, the entity type IDs, the Sysmon 22 and web-proxy endpoint rules, the README rules |
 | `contract-guardian` | C4 | The gate satisfies M1 |
 | `contract-guardian` | C5, C9, C13, C16 | The hand check of one expected event per kind |
-| `contract-guardian` | C11 | The first 6003, and the ADR 0010 looser spots |
+| `contract-guardian` | C11 | The first 6003, and the ADR 0011 looser spots |
 | `contract-guardian` | C19 | Final: every class against the schema and OCSF |
 | `security-reviewer` | C6 | Dispatch, the unmapped walker on deep and hostile input (escaped keys, no collision), no kind echoed in reasons |
 | `security-reviewer` | C15 | URL parsing |
@@ -539,7 +539,7 @@ Verdicts go in the merge commits, as the original Review row says.
   security user (for 7045, the account that installed the service). This session could not check
   the Winlogbeat field names against a pinned source. Until it is decided, any such field goes to
   `unmapped` (decision 9). Mapping it is a source-contract and mapping change; it narrows the
-  ADR 0010 looser spot.
+  ADR 0011 looser spot.
 - **A3. Should Sysmon 3 `Protocol` stay `otherwise: Malformed`?** An unknown protocol dead-letters
   the record. That conflicts with the README rule that a known kind is never dead-lettered for an
   odd value, and `golden.rs` pins it (`icmp`). The alternative: keep `protocol_name`, leave
@@ -548,12 +548,12 @@ Verdicts go in the merge commits, as the original Review row says.
 - **A4. Can a pgaudit `remote_host` that is a host name, or `[local]`, set `src_endpoint.hostname`?**
   Today it goes to `unmapped`, and `src_endpoint` is `{}`. This is not decided.
 - **A5. Should a `domain` entity and a `host` entity with the same key be linked in correlation?**
-  This is for plan 0007's entity stage (ADR 0011 Consequences).
+  This is for plan 0007's entity stage (ADR 0012 Consequences).
 - **A6. When should the closed Rust `*_id` types be revisited?** When a Rust producer other than the
   normaliser emits activity events, or when `sentinel-core` consumers need typed matching.
 - **A7. Should the observable `name` grammar for arrays be made regular?** Today
   `process.file.hashes` stops at the array, `answers.rdata` goes into its elements, and only
-  `resources[0].uid` has an index (ADR 0011 §3). Resolution never reads the two names without an
+  `resources[0].uid` has an index (ADR 0012 §3). Resolution never reads the two names without an
   index, because their `type_id`s (8, 2) belong to one entity type each. Changing them is a mapping
   change, and `process.file.hashes` is in the reference scenario's committed output.
 - **A8. Should `event-dns.json` follow `sysmon.yaml` in full?** Beyond `src_endpoint.hostname`
@@ -563,7 +563,13 @@ Verdicts go in the merge commits, as the original Review row says.
   mapping consumes. The examples are schema examples, not vectors, so the gate does not catch this.
   The recommendation is to fix all of it in the C2 examples work.
   **Decided (2026-12-04, lead):** fix all of it in C2; the mapping is authoritative.
-- **A9. Do OCSF 1.10.0 child-class `constraints` replace the parent's or add to them?** ADR 0010
+- **A10. Should `WorkstationName` `-` be absent?** 4624 and 4625 copy `WorkstationName` into
+  `src_endpoint.hostname` unconditionally (`windows_security.rs:182`, `windows-security.yaml:52`).
+  Windows writes `-` there for "none", as it does for `IpAddress` and `IpPort`, which `ip_or_dash`
+  and `port_or_dash` already treat as absent. A `-` hostname is the source's placeholder presented as
+  data, and it satisfies `at_least_one`, so ADR 0011 §4 cannot catch it. The recommendation is a
+  `copy_or_dash` transform in C3 and C7, with a vector; no committed vector has a `-` workstation.
+- **A9. Do OCSF 1.10.0 child-class `constraints` replace the parent's or add to them?** ADR 0011
   assumes they add, so 4002 is held to `network`'s `at_least_one` as well as its own. The pinned
   files do not say. If they replace, the 4002 looser spot goes.
   **Decided (2026-12-04, lead):** keep the stricter reading (they add) until a pinned source says
@@ -571,7 +577,7 @@ Verdicts go in the merge commits, as the original Review row says.
 - **Lead decisions on the review revision (2026-12-04).** C2b's match keeps `observable_type_id`
   alongside the derived entity type and key, so the change stays a pure tightening. The endpoint
   looser spots found in the revision (`port`, `os` and `location` outside `at_least_one`) stand in
-  ADR 0010 §4. C8 depends on C2b, because Sysmon 22 emits a type 1 `domain` observable.
+  ADR 0011 §4. C8 depends on C2b, because Sysmon 22 emits a type 1 `domain` observable.
 
 ## Status
 - **Built:** step A (schema, Rust core, examples), A2 (Python mirror), B part 1 (source contracts,
@@ -590,7 +596,7 @@ Verdicts go in the merge commits, as the original Review row says.
   - B part 2 is now steps C5, C9, C13 and C16 (the independent Python reference).
   - D is now steps C4 (`cargo test`) and C5 (`verify.sh data`).
   - The M1 precondition is met by C4 merging before any new class is emitted.
-  - ADR 0010 and ADR 0011 are Proposed. `contract-guardian` reviewed them with plan 0006's
+  - ADR 0011 and ADR 0012 are Proposed. `contract-guardian` reviewed them with plan 0006's
     amendment ("approve with fixes"). The fixes are in: resolution on the derived entity type
     (C2b), the full list of looser spots, the observable `name` grammar, injective unmapped keys,
     and the rollout order.

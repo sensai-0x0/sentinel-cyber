@@ -33,8 +33,8 @@ Template:
 
 ---
 
-### 0008 · 2026-12-04 05:59Z · Step C stops guessing what the source meant
-`develop` @ `4d2beec` (uncommitted design) → [hourly record](progress/2026-12-04.md#s-0008-step-c-stops-guessing-what-the-source-meant)
+### 0011 · 2026-12-04 05:59Z · Step C stops guessing what the source meant (numbered 0008 on its branch; renumbered at merge)
+`docs/plan-0006-step-c` @ `8c603d4` → [hourly record](progress/2026-12-04.md#s-0011-step-c-stops-guessing-what-the-source-meant)
 
 > OCSF has no observable type for a domain, only for a host name, so `dc01.corp.example` is a
 > host when it logs on and a domain when someone asks DNS about it. Identity is contextual, even

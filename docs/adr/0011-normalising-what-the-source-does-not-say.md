@@ -1,4 +1,4 @@
-# ADR 0010: Normalising what the source does not say
+# ADR 0011: Normalising what the source does not say
 
 - Status: Proposed
 - Date: 2026-12-04 (revised the same day after `contract-guardian`'s review: §2 and §4)

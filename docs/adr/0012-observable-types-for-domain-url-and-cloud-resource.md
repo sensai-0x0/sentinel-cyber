@@ -1,4 +1,4 @@
-# ADR 0011: Observable types for domain, URL and cloud-resource entities
+# ADR 0012: Observable types for domain, URL and cloud-resource entities
 
 - Status: Proposed
 - Date: 2026-12-04 (revised the same day after `contract-guardian`'s review: §3 to §5)
@@ -125,8 +125,9 @@ file (§5):
 
 An observable with no derived entity type resolves to nothing. Keeping `observable_type_id` in the
 match makes this a strict tightening: every observable that resolves under the new rule also
-resolved under the old one. The existing mutation test `test_entity_must_match_observable_type`
-(`packages/sentinel-udm/tests/test_integrity.py`) keeps passing unchanged.
+resolved under the old one. The existing mutation tests, `test_entity_must_match_observable_type`
+(`packages/sentinel-udm/tests/test_integrity.py`) and its Rust twin in
+`crates/sentinel-core/src/udm/integrity.rs` (`observable_type_id = 20`), keep passing unchanged.
 
 **The violation code stays `event_entity_unresolved`, narrowed.** It is not a new code, because:
 - the rule and its meaning are the same: an event observable must resolve to a carried entity.
