@@ -55,7 +55,7 @@
       "value": "updates.vendor.example"
     },
     {
-      "name": "http_request.url",
+      "name": "http_request.url.url_string",
       "type_id": 6,
       "type": "URL String",
       "value": "https://updates.vendor.example/agent/check?channel=stable"

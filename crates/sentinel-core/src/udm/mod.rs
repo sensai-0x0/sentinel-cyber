@@ -48,7 +48,9 @@ pub use cloudevents::{
     CE_TYPE_PREFIX, DataContentType, IncidentMessage, IncidentMessageType, RawEventType,
     RawEventTypeError, RawRecord, RawRecordTypeMismatch,
 };
-pub use entity::{Criticality, Entity, EntityType};
+pub use entity::{
+    Criticality, Entity, EntityType, OBSERVABLE_TYPES, ObservableTypeRow, entity_type_of_observable,
+};
 pub use events::{
     ApiActivity, Authentication, BaseEvent, DatastoreActivity, DnsActivity, FileActivity,
     FileHostingActivity, HttpActivity, NetworkActivity, OcsfEvent, ProcessActivity, SmbActivity,

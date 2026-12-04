@@ -60,8 +60,8 @@ kinds:
       - {entity: user, observable: actor.user, type_id: 4, key: lower(user), when: user present}
       - {entity: ip, observable: src_endpoint.ip, type_id: 2, key: client_ip, when: valid IP}
       - {entity: ip, observable: dst_endpoint.ip, type_id: 2, key: dest_ip, when: valid IP}
-      - {entity: domain, observable: http_request.url.hostname, type_id: pending, key: lower(host), when: host present}
-      - {entity: url, observable: http_request.url.url_string, type_id: pending, key: url}
+      - {entity: domain, observable: http_request.url.hostname, type_id: 1, key: lower(host), when: host present}
+      - {entity: url, observable: http_request.url.url_string, type_id: 6, key: url}
     unmapped: default
 
 lookups:
