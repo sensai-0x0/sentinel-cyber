@@ -1342,6 +1342,8 @@ analysis = [
                 },
             }
         ],
+        # ADR 0010: chain reasoning across hosts over the recent past is the middle loop.
+        "detection_loop": "middle",
     }
 ]
 bundle = {

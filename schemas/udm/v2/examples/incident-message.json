@@ -2032,7 +2032,8 @@
               }
             }
           }
-        ]
+        ],
+        "detection_loop": "middle"
       }
     ],
     "producer": {

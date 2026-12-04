@@ -6,9 +6,10 @@ use serde::Serializer;
 use serde::de::{self, Deserializer};
 use serde_json::{Map, Value};
 
+use super::detection_loop::deserialize_note_loop;
 use super::{
-    AnalysisId, BoundedString, BoundedVec, Confidence, EvidenceRef, IncidentId, ModelId, SafeToken,
-    SeverityId, TechniqueId, Timestamp, UdmVersion,
+    AnalysisId, BoundedString, BoundedVec, Confidence, DetectionLoop, EvidenceRef, IncidentId,
+    ModelId, SafeToken, SeverityId, TechniqueId, Timestamp, UdmVersion,
 };
 
 /// Whether an analyst is deterministic code or an LLM agent.
@@ -87,6 +88,14 @@ pub struct AnalysisNote {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     /// At most 20.
     pub hunt_queries: Option<BoundedVec<HuntQuery, 0, 20>>,
+    /// The loop that produced the note (ADR 0010): inner or middle only. Parsing refuses `outer`,
+    /// because the outer loop never annotates an incident.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_note_loop"
+    )]
+    pub detection_loop: Option<DetectionLoop>,
 }
 
 /// A hunt query body: query text (1 to 8000 characters) or a structured query (at most 64

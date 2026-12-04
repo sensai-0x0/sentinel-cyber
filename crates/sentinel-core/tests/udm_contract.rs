@@ -16,8 +16,9 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use sentinel_core::udm::{
-    AnalysisNote, DetectionFinding, Entity, IncidentBundle, IncidentFinding, IncidentMessage,
-    Indicator, ObjectKind, OcsfEvent, RawEventType, RawRecord, Scenario, check_wire,
+    AnalysisNote, DetectionFinding, DetectionLoop, Entity, IncidentBundle, IncidentFinding,
+    IncidentMessage, Indicator, ObjectKind, OcsfEvent, RawEventType, RawRecord, Scenario,
+    check_wire,
 };
 use sentinel_core::{OCSF_VERSION, UDM_VERSION};
 
@@ -357,6 +358,7 @@ fn rust_rejects_what_the_schema_rejects_for_typed_fields() {
             json!("ind--ea041832-7ba2-5fe8-bba7-e21c33a5c993"),
         ),
         ("/analysis/0/claims/0/confidence", json!(1.5)),
+        ("/analysis/0/detection_loop", json!("outer")),
         ("/tlp", json!("TLP:WHITE")),
         // B2: technique.uid is a base ID, sub_technique.uid has `.###`, mitigation is M####.
         (
@@ -555,6 +557,61 @@ fn atlas_ids_are_accepted_where_the_schema_accepts_them() {
     s["atlas_version"] = json!("2026.11");
     s["expected_incidents"][0]["techniques"][0] = json!("AML.T0051.001");
     round_trip::<Scenario>("Scenario", &s, "scenario with ATLAS");
+}
+
+/// ADR 0010: the loops, in the schema and in Rust, are the same three values in the same order.
+#[test]
+fn detection_loops_match_schema() {
+    let s = schema();
+    let in_schema: Vec<&str> = s["$defs"]["DetectionLoop"]["enum"]
+        .as_array()
+        .expect("DetectionLoop is an enum in the schema")
+        .iter()
+        .map(|v| v.as_str().expect("loop values are strings"))
+        .collect();
+    let in_rust: Vec<&str> = DetectionLoop::ALL.iter().map(|l| l.as_str()).collect();
+    assert_eq!(in_rust, in_schema);
+    for detection_loop in DetectionLoop::ALL {
+        let wire = serde_json::to_value(detection_loop).expect("serialises");
+        assert_eq!(wire, json!(detection_loop.as_str()));
+        assert_eq!(detection_loop.to_string(), detection_loop.as_str());
+        let back: DetectionLoop = serde_json::from_value(wire).expect("deserialises");
+        assert_eq!(back, detection_loop);
+    }
+}
+
+/// ADR 0010: an analysis note comes from stage S2, which serves the inner and middle loops only.
+/// The outer loop proposes rules, models and intel; it never annotates an incident.
+#[test]
+fn analysis_notes_come_from_the_inner_or_middle_loop() {
+    let note = validator("AnalysisNote");
+    let (example_note, _) = example("analysis-note.json");
+    for (value, allowed) in [
+        ("inner", true),
+        ("middle", true),
+        ("outer", false),
+        ("Inner", false),
+        ("fast", false),
+    ] {
+        let mut v = example_note.clone();
+        set(&mut v, "/detection_loop", json!(value));
+        assert_eq!(note.is_valid(&v), allowed, "schema verdict on {value}");
+        assert_eq!(
+            serde_json::from_value::<AnalysisNote>(v).is_ok(),
+            allowed,
+            "Rust verdict on {value}"
+        );
+    }
+    let mut v = example_note;
+    remove(&mut v, "/detection_loop");
+    assert!(note.is_valid(&v), "the field is optional in the schema");
+    assert!(
+        serde_json::from_value::<AnalysisNote>(v).is_ok(),
+        "the field is optional in Rust"
+    );
+    assert!(DetectionLoop::Inner.may_annotate_incidents());
+    assert!(DetectionLoop::Middle.may_annotate_incidents());
+    assert!(!DetectionLoop::Outer.may_annotate_incidents());
 }
 
 #[test]
