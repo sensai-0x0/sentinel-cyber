@@ -42,6 +42,7 @@ precision/recall diff → `detection-engineer` iterates until the gates pass.
 | `eval-detections` | Runs the harness on the branch and on `main`, prints the per-severity / per-technique diff table, flags gate failures |
 | `eval-agents` | Evaluates the LLM analysts and guardrails: citation validity, injection ASR, contract adherence, stability, cost (plan 0003); stops if the runner is not built |
 | `contract-change` | Walks the wire-contract checklist: Rust type, schema, Python mirror, fixture, version bump decision |
+| `dataset-congruency` | For a new dataset only: redacts labels and targets, checks every record against the CloudEvents + OCSF base and its source's `data-model/v1` contract, resolves each inconsistency (fix the producer or extend the model, never loosen the base), writes `reports/data/schema-inconsistency-*.md` |
 | `attack-lookup` | Maps a described behaviour to ATT&CK (sub-)techniques from a pinned, local ATT&CK STIX bundle (offline, reproducible) |
 | `atlas-lookup` | MITRE ATLAS techniques, mitigations and case studies from the pinned, sha256-verified 2026.11 release (ADR 0007) |
 | `stix-dry-run` | Renders the STIX bundle the publisher would send for a given UDM Incident, without calling OpenCTI |
