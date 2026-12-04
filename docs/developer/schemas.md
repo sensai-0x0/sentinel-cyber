@@ -8,7 +8,7 @@ examples. The meaning of each type is in [`data-model.md`](data-model.md). Read 
 | File | Standard | What it defines | Source of truth for |
 |---|---|---|---|
 | `schemas/udm/v2/udm.schema.json` | JSON Schema 2020-12 | Every canonical-model type, one `$defs` entry each | The canonical model (AGENTS.md invariant 8) |
-| `schemas/bus-topology.v2.json` | Plain JSON (not a JSON Schema) | The RabbitMQ topology: vhost, exchanges, queues, routing keys, headers, users | The bus. Mirrored by `crates/sentinel-bus` and `sentinel_udm.bus` |
+| `schemas/bus-topology.v2.json` | Plain JSON (not a JSON Schema) | The RabbitMQ topology: vhost, exchanges, queues, routing keys, headers, dead-letter headers, users | The bus. Mirrored by `crates/sentinel-bus` and `sentinel_udm.bus` |
 | `data-model/v1/sources/<source>.schema.json` | JSON Schema 2020-12 | The input contract for one source: what the CloudEvent `data` must hold | That source's input only |
 | `data-model/v1/mappings/<source>.yaml` | `sentinel-mapping/v1` (YAML, defined in `data-model/v1/README.md`) | How each record kind of a source becomes OCSF | That source's mapping only |
 | `schemas/udm/v2/examples/*.json` | Canonical model | One valid example per type | Nothing. Generated; see section 5 |
@@ -68,8 +68,11 @@ constants equal it.
 | `content_type` | `application/cloudevents+json; charset=utf-8` |
 | `headers` | `x-udm-version` (the `udm_version`), `traceparent`, `tracestate` |
 | `queue_defaults` | Quorum queues, delivery limit 5, manual ack after the output is confirmed |
+| `dead_letter_headers` | The headers on a dead letter the pipeline publishes itself, and when to trust them (below) |
+| `stages` | The three stages (below) |
+| `users` | Each service user's publish and consume permissions (below) |
 
-Stages:
+Stages (every dead-letter exchange is `fanout`):
 
 | Stage | Exchange (topic) | Routing key | Payload | Publisher | Queue (bindings) → consumer | Dead letter |
 |---|---|---|---|---|---|---|
@@ -78,7 +81,33 @@ Stages:
 | analysed | `sentinel.analysed` | `incident.<severity>` | `IncidentMessage`, type `incident.analysed.v2` | analysis | `sentinel.analysed.opencti` (`incident.high`, `incident.critical`) → connector | `sentinel.analysed.dlx` → `sentinel.analysed.dead` |
 
 `users` gives each service's least privilege: the simulator publishes to `sentinel.raw` only, and
-so on. Quorum-queue arguments cannot change in place: a change here needs a migration plan.
+so on. The pipeline also publishes to `sentinel.raw.dlx`, and it is the only user that publishes to
+any dead-letter exchange. Quorum-queue arguments cannot change in place: a change here needs a
+migration plan.
+
+`dead_letter_headers` (ADR 0009 §6, plan 0007 P6a) names the headers on a dead letter that the
+pipeline publishes itself to `sentinel.raw.dlx`, with the original body.
+
+| Header | Value |
+|---|---|
+| `x-sentinel-dead-letter-kind` | `unsupported`, `unsupported_version`, `malformed`, `oversized`, `poison`, `internal_error` or `unpublishable` |
+| `x-sentinel-dead-letter-reason` | `<kind>: <text>`, where `<text>` is the reason (`DeadLetterReason`'s `Display`). For `unpublishable`, `<text>` is the original kind, for example `unpublishable: malformed`. At most 256 bytes of UTF-8. |
+| `x-sentinel-dead-letter-stage` | The pipeline stage that rejected the record: `classify`, `normalise` or `worker` |
+
+The values name kinds, header names, sizes, field paths and validated keys (such as a source-type
+key), and numbers such as an event id. They never echo a body, a header value or a panic payload.
+`crates/sentinel-bus/tests/dead_letter_contract.rs` checks that they equal what `sentinel-pipeline`
+produces.
+
+**When to trust them.** When the broker dead-letters a message itself (delivery limit, reject,
+expiry), it keeps every original header and property, including any `x-sentinel-*` header a
+producer set. It only adds `x-death` and `x-first-death-*`/`x-last-death-*`. So these headers are
+authoritative only when the message has **no `x-death` header and** its AMQP `user_id` property is
+`pipeline`. RabbitMQ validates `user_id` against the connection's user. On any other message they
+are untrusted. Both mirrors implement the rule as `dead_letter_headers_authoritative`.
+The rule holds only while no user on the `sentinel` vhost carries the `impersonator` tag (RabbitMQ
+skips the `user_id` check for it) and the pipeline's broker user is named exactly `pipeline`. Another
+name fails safe, since nothing is then trusted, but it voids the rule.
 
 State today: the topology is declared and tested. No service publishes or consumes yet.
 

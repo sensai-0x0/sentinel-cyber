@@ -12,6 +12,9 @@ repository = "https://github.com/sensai-0x0/sentinel-cyber"
 [workspace.dependencies]
 sentinel-core = { path = "crates/sentinel-core" }
 sentinel-normalise = { path = "crates/sentinel-normalise" }
+# The pipeline runtime. sentinel-bus depends on it (its dead-letter values are a bus contract; P6b's
+# AmqpSink implements its Sink); it never depends on sentinel-bus.
+sentinel-pipeline = { path = "crates/sentinel-pipeline" }
 sentinel-log = { path = "shared/log-normalizer" }
 # Shared by several members; one version each (rules/rust.md).
 serde = { version = "1.0.229", features = ["derive"] }

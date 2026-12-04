@@ -33,6 +33,14 @@ Template:
 
 ---
 
+### 0010 · 2026-12-04 06:07Z · The pipeline learns to write its own obituaries (numbered 0008 on its branch; renumbered at merge)
+`feat/pipeline-p6a` @ `8c603d4` → [hourly record](progress/2026-12-04.md#s-0010-the-pipeline-learns-to-write-its-own-obituaries)
+
+> The broker's own dead-letter note says only `x-death`, which is accurate in the way a coroner
+> writing "stopped" is accurate.
+
+**Intent.** Plan 0007 P6a: the topology contract lets the `pipeline` user publish to
+`sentinel.raw.dlx` and names the dead-letter headers, in the schema and both mirrors at once.
 ### 0009 · 2026-12-04 06:17Z · The gates leave the laptop
 `ci/verify-workflow` @ `8c603d4` → [hourly record](progress/2026-12-04.md#s-0009-the-gates-leave-the-laptop)
 
