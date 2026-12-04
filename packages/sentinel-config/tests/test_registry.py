@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Callable
 from importlib import resources
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -83,3 +86,77 @@ def test_overlay_does_not_leak_into_the_embedded_registry() -> None:
         "harness", Snapshot((), raw_block=True), MemoryOpener({}), registry_extra=[entry]
     )
     assert entry["name"] not in registry.embedded().by_name
+
+
+# --- the roles refuse to load as the Rust crate does (RegistryError::Roles) ---------------------
+# Built from parts: these names are reserved or would count as reads (see _names.py).
+SYNTHETIC = "_".join(("OPENCTI", "ALLOW", "SYNTHETIC"))
+OPENCTI_URL = "_".join(("OPENCTI", "URL"))
+HOSTS = "_".join(("SENTINEL", "TEST", "OPENCTI", "HOSTS"))
+
+
+def _document() -> dict[str, Any]:
+    data: dict[str, Any] = json.loads(registry.embedded_bytes())
+    return data
+
+
+def _entry(document: dict[str, Any], name: str) -> dict[str, Any]:
+    entry: dict[str, Any] = next(f for f in document["flags"] if f["name"] == name)
+    return entry
+
+
+def _load(document: dict[str, Any]) -> None:
+    registry.check_roles(registry.parse_registry(document))
+
+
+def test_the_unedited_document_loads() -> None:
+    _load(_document())
+
+
+def _requires_a_plain_string(document: dict[str, Any]) -> None:
+    _entry(document, SYNTHETIC)["env"]["test"]["requires"] = ["RABBITMQ_HOST"]
+
+
+def _requires_nothing(document: dict[str, Any]) -> None:
+    del _entry(document, SYNTHETIC)["env"]["test"]["requires"]
+
+
+def _hosts_lose_their_check(document: dict[str, Any]) -> None:
+    del _entry(document, HOSTS)["check"]
+
+
+def _synthetic_is_a_string(document: dict[str, Any]) -> None:
+    entry = _entry(document, SYNTHETIC)
+    entry["type"] = "string"
+    for env in ("dev", "test"):
+        entry["env"][env]["default"] = "false"
+
+
+def _synthetic_is_secret(document: dict[str, Any]) -> None:
+    _entry(document, SYNTHETIC)["secret"] = True
+
+
+def _url_is_a_string(document: dict[str, Any]) -> None:
+    entry = _entry(document, OPENCTI_URL)
+    entry["type"] = "string"
+    del entry["schemes"], entry["insecure_schemes"]
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        _requires_a_plain_string,
+        _requires_nothing,
+        _hosts_lose_their_check,
+        _synthetic_is_a_string,
+        _synthetic_is_secret,
+        _url_is_a_string,
+    ],
+)
+def test_a_registry_that_breaks_a_role_refuses_to_load(
+    edit: Callable[[dict[str, Any]], None],
+) -> None:
+    document = _document()
+    edit(document)
+    with pytest.raises(ValueError, match="registry"):
+        _load(document)

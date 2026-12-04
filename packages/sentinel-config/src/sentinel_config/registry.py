@@ -283,6 +283,22 @@ def parse_registry(document: Mapping[str, Any]) -> Registry:
     )
 
 
+def _check_synthetic_hosts(registry: Registry) -> None:
+    """§3, the third key: synthetic publishing in test requires a list of host names.
+
+    The same refusal as crates/sentinel-config (RegistryError::Roles), so both libraries load,
+    or refuse, the same registry.
+    """
+    requires = registry.by_name[SYNTHETIC_FLAG].rule("test").requires
+    targets = (registry.by_name.get(r.flag) for r in requires)
+    if not any(
+        t is not None and t.type is FlagType.LIST and t.check is Check.HOSTNAME for t in targets
+    ):
+        raise ValueError(
+            f"registry: {SYNTHETIC_FLAG} in test must require a list flag with the hostname check"
+        )
+
+
 def check_roles(registry: Registry) -> None:
     """The names the ADR gives a fixed meaning are registered with the type it gives them."""
     expected: Sequence[tuple[str, FlagType]] = (
@@ -297,6 +313,7 @@ def check_roles(registry: Registry) -> None:
         flag = registry.by_name.get(name)
         if flag is None or flag.type is not flag_type or flag.secret:
             raise ValueError(f"registry: {name} must be a registered non-secret {flag_type}")
+    _check_synthetic_hosts(registry)
     if registry.by_name[ENV_FLAG].values != ENVIRONMENTS:
         raise ValueError(f"registry: {ENV_FLAG} must have the values {', '.join(ENVIRONMENTS)}")
     for stage in STAGES:
