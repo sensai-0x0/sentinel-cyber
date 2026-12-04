@@ -330,3 +330,80 @@ def test_unknown_extension_is_an_error_like_the_raw_record_schema(tmp_path: Path
     code, report, clean = _run(tmp_path, [raw])
     assert (code, clean) == (1, [])
     assert "| error | raw | sysmon | `envelope-unknown-extension` |" in report
+
+
+# --- H1: label keys in any spelling ------------------------------------------------------------
+def _fullwidth(text: str) -> str:
+    return "".join(chr(0xFF41 + ord(c) - ord("a")) if c.isalpha() else c for c in text)
+
+
+LABEL_KEY_SPELLINGS = [
+    "scenarioId",
+    "ScenarioName",
+    "isMalicious",
+    "expectedSeverity",
+    "EXPECTED_OUTCOME",
+    "scenario id",
+    "scenario.id",
+    "scen\u200bario_id",  # zero-width space
+    "scenario\u202e_id",  # bidi override
+    "Sc\u00e9nario_Id",  # accented
+    _fullwidth("scenario_id"),
+    "sentinelscenario",
+    "x-scenario-id",
+    "Ground-Truth-Ref",
+    "groundTruth",
+    "plantedIndicator",
+    "verdict_label",
+    "threatVerdict",
+    "attack.labels.scenario_id",
+]
+
+
+@pytest.mark.parametrize("key", LABEL_KEY_SPELLINGS)
+def test_label_keys_match_in_any_spelling(tmp_path: Path, key: str) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"][key] = "x1"
+    raw["data"]["winlog"]["event_data"][key] = "x1"
+    event = copy.deepcopy(EVENT)
+    event[key] = "x1"
+    event["unmapped"][key] = "x1"
+    code, report, clean = _run(tmp_path, [raw, event])
+    assert code == 0, report
+    assert len(clean) == 2
+    assert key not in json.dumps(clean, ensure_ascii=False)
+
+
+def test_telemetry_keys_that_only_look_similar_are_kept(tmp_path: Path) -> None:
+    raw = copy.deepcopy(RAW)
+    kept = {"unexpectedCount": 1, "maliciousScore": 0, "riskLevelDuringSignIn": "none"}
+    raw["data"].update(kept)
+    code, _, clean = _run(tmp_path, [raw])
+    assert code == 0
+    for key, value in kept.items():
+        assert clean[0]["data"][key] == value
+
+
+@pytest.mark.parametrize("word", ["malicious", "Scenario", "verdict"])
+def test_bare_words_are_labels_unless_the_source_contract_declares_them(
+    tmp_path: Path, word: str
+) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"][word] = True
+    _, _, clean = _run(tmp_path / "default", [raw])
+    assert word not in clean[0]["data"]  # no contract declares it: removed (fail closed)
+
+    sources = tmp_path / "sources"
+    sources.mkdir()
+    (sources / "sysmon.schema.json").write_text(
+        json.dumps({"type": "object", "properties": {word: {"type": "boolean"}}}),
+        encoding="utf-8",
+    )
+    event = copy.deepcopy(EVENT)
+    event[word] = True
+    raw["sentinel" + word.lower()] = True
+    _, _, clean = _run(tmp_path / "declared", [raw, event], "--source-schemas", str(sources))
+    assert len(clean) == 2
+    assert clean[0]["data"][word] is True  # the contract says it is telemetry: kept in `data`
+    assert "sentinel" + word.lower() not in clean[0]  # namespaced: always a label
+    assert word not in clean[1]  # outside source data it is a label

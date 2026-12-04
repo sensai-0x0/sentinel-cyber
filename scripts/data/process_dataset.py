@@ -5,6 +5,11 @@ A dataset is passed along (to the pipeline, a replay, another team) only after t
 
 1. **Redact.** Label material is removed: scenario IDs and names, labels, expected outcomes,
    ground-truth documents and references, planted-indicator markers. Telemetry is kept as it is.
+   Keys match in any spelling (case, separators, Unicode width, zero-width and bidi characters;
+   see `canon`). The bare words `scenario`, `malicious` and `verdict` are also ordinary telemetry
+   in some sources (a proxy's or an intel feed's own verdict); they are treated as labels and
+   removed, failing closed, except inside source-native content (`data`, `raw_data`, `unmapped`)
+   when a source input contract declares the property as telemetry.
 2. **Normalise time.** Every Sentinel-owned timestamp becomes RFC 3339 UTC with a `Z` (the
    CloudEvents `time`, the OCSF `time_dt`). An offset is converted. A timestamp without a zone
    is never guessed: the record is rejected. Source-native timestamps inside `data` are left as
@@ -35,6 +40,7 @@ import argparse
 import json
 import re
 import sys
+import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -63,7 +69,43 @@ MAX_LOCATIONS = 5
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 # --- label material ---------------------------------------------------------------------------
-# Keys are compared lower-case with `-` read as `_`. They are removed wherever they appear.
+# Keys are compared in canonical form (`canon`): NFKC, case-folded, accents, zero-width, bidi and
+# other format characters dropped, then everything but letters and digits dropped. So
+# `scenarioId`, `Scenario ID`, `scenario.id` and `scen<ZWSP>ario_id` are all `scenarioid`. A
+# dotted key (`attack.labels.scenario_id`, a flattened OCSF `unmapped` key) is also checked part
+# by part. Rules, on the canonical form of the whole key and of each part:
+#   - strong: starts with scenario<more>, groundtruth, expected or planted; contains verdict or
+#     groundtruth; or is one of LABEL_WORDS. Removed everywhere.
+#   - weak: exactly `scenario`, `malicious` or `verdict`. These words are also ordinary telemetry
+#     in some sources (a proxy's or an intel feed's own `malicious` flag or `verdict`, a workflow
+#     tool's `scenario`). Decision (L4): they are labels everywhere, failing closed, EXCEPT inside
+#     source-native content (`data`, `data_base64`, OCSF `raw_data` and `unmapped`) when a source
+#     input contract (`data-model/v1/sources`) declares that property: the contract is the
+#     reviewed statement that the source emits it as telemetry. No contract declares one today.
+#   - a namespaced key (`sentinel`, `simulator`, `sim` or `x` followed by a weak or strong key,
+#     e.g. `sentinelscenario`, `x-scenario-id`) is always strong.
+# Known limit: homoglyphs from other scripts (a Cyrillic es for a Latin c) are not folded.
+LABEL_PREFIXES = ("groundtruth", "expected", "planted")
+LABEL_INFIXES = ("verdict", "groundtruth")
+LABEL_WORDS = frozenset(
+    {
+        "gtlabel",
+        "benignref",
+        "benignrefs",
+        "ismalicious",
+        "isbenign",
+        "attacklabel",
+        "maliciousindicator",
+        "injectedby",
+        "redteam",
+    }
+)
+WEAK_LABEL_WORDS = frozenset({"scenario", "malicious", "verdict"})
+LABEL_NAMESPACES = ("sentinel", "simulator", "sim", "x")
+# Code points that render as nothing yet count as letters (Hangul fillers).
+_INVISIBLE_LETTERS = dict.fromkeys((0x115F, 0x1160, 0x3164, 0xFFA0))
+KEY_PARTS = re.compile(r"[./:\\]")
+# The label keys Sentinel knows by name: fixed vocabulary, used when reporting a redaction.
 LABEL_KEYS = frozenset(
     {
         "scenario",
@@ -102,8 +144,13 @@ LABEL_KEYS = frozenset(
 # and could carry a label, so it is removed.
 SENTINEL_EXTENSIONS = frozenset({"sentinelorigin", "sentinelsourcetype"})
 # Envelope-level `label`/`labels` are labels; inside `data` they are ordinary telemetry (Azure tags,
-# Kubernetes labels) and stay.
+# Kubernetes labels) and stay. Canonical forms.
 ENVELOPE_LABEL_KEYS = frozenset({"label", "labels"})
+# Where source-native content lives, by record kind (top-level keys, canonical forms).
+SOURCE_CONTENT = {
+    "raw": frozenset({"data", "database64"}),
+    "event": frozenset({"rawdata", "unmapped"}),
+}
 # OCSF `metadata.labels` entries that mark a label rather than describe the event.
 LABEL_ENTRY = re.compile(
     r"^\s*(scenario|ground[_-]?truth|gt|label|expected|planted|malicious|benign|verdict)\s*[:=]",
@@ -113,8 +160,8 @@ SCENARIO_ID = re.compile(
     r"scn--[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.ASCII
 )
 REDACTED = "[redacted]"
-# A Scenario document (ground truth) is dropped whole.
-GROUND_TRUTH_SHAPE = frozenset({"expected_incidents", "benign_refs"})
+# A Scenario document (ground truth) is dropped whole. Canonical forms.
+GROUND_TRUTH_SHAPE = frozenset({"expectedincidents", "benignrefs"})
 
 # --- the base ----------------------------------------------------------------------------------
 CLOUDEVENTS_CONTEXT = frozenset(
@@ -232,8 +279,62 @@ def safe_path(parts: Iterator[str | int] | list[str | int]) -> str:
     return "".join(out).replace(".[]", "[]") or "(root)"
 
 
-def key_of(name: str) -> str:
-    return name.lower().replace("-", "_")
+def canon(name: str) -> str:
+    """The canonical form of a key: NFKC, case-folded, letters and digits only (see LABEL_*)."""
+    folded = unicodedata.normalize("NFKD", unicodedata.normalize("NFKC", name).casefold())
+    return "".join(c for c in folded.translate(_INVISIBLE_LETTERS) if c.isalnum())
+
+
+def label_rule(key: str) -> str | None:
+    """ "strong", "weak" or None for one canonical key (see LABEL_*)."""
+    if key in WEAK_LABEL_WORDS:
+        return "weak"
+    if (
+        key in LABEL_WORDS
+        or (key.startswith("scenario") and key != "scenario")
+        or key.startswith(LABEL_PREFIXES)
+        or any(infix in key for infix in LABEL_INFIXES)
+    ):
+        return "strong"
+    for namespace in LABEL_NAMESPACES:
+        if key.startswith(namespace) and label_rule(key[len(namespace) :]):
+            return "strong"
+    return None
+
+
+def label_key(name: str) -> str | None:
+    """ "strong", "weak" or None for a key: the whole key and each dotted part."""
+    found: str | None = None
+    for part in {name, *KEY_PARTS.split(unicodedata.normalize("NFKC", name))}:
+        rule = label_rule(canon(part))
+        if rule == "strong":
+            return rule
+        found = found or rule
+    return found
+
+
+def schema_keys(node: Json) -> set[str]:
+    """Every property name a JSON Schema declares (`properties` and `required`), recursively."""
+    keys: set[str] = set()
+    if isinstance(node, dict):
+        for name, child in node.items():
+            if name == "properties" and isinstance(child, dict):
+                keys.update(child)
+            elif name == "required" and isinstance(child, list):
+                keys.update(x for x in child if isinstance(x, str))
+            keys |= schema_keys(child)
+    elif isinstance(node, list):
+        for child in node:
+            keys |= schema_keys(child)
+    return keys
+
+
+def contract_keys(source_dir: Path) -> frozenset[str]:
+    """Canonical forms of the properties the source input contracts declare."""
+    keys: set[str] = set()
+    for path in sorted(source_dir.glob("*.schema.json")):
+        keys |= schema_keys(json.loads(path.read_text(encoding="utf-8")))
+    return frozenset(canon(key) for key in keys)
 
 
 def catalogue_names(path: Path = SCENARIO_CATALOGUE) -> tuple[str, ...]:
@@ -281,27 +382,44 @@ def classify_native_time(text: str) -> str | None:
 
 # --- redaction ---------------------------------------------------------------------------------
 class Redactor:
-    def __init__(self, names: tuple[str, ...]) -> None:
+    def __init__(self, names: tuple[str, ...], telemetry: frozenset[str] = frozenset()) -> None:
         self._names = re.compile("|".join(map(re.escape, names))) if names else None
+        self._telemetry = telemetry  # canonical keys a source contract declares (weak words)
 
     def value(self, text: str) -> bool:
         return bool(SCENARIO_ID.search(text) or (self._names and self._names.search(text)))
 
-    def walk(self, node: Json, path: list[str | int], hits: list[tuple[str, str]]) -> Json:
+    def is_label_key(self, name: str, *, in_source: bool) -> bool:
+        rule = label_key(name)
+        if rule == "weak" and in_source:
+            return canon(name) not in self._telemetry
+        return rule is not None
+
+    def walk(
+        self,
+        node: Json,
+        path: list[str | int],
+        hits: list[tuple[str, str]],
+        *,
+        in_source: bool = False,
+    ) -> Json:
         if isinstance(node, dict):
             kept: dict[str, Any] = {}
             for name, child in node.items():
                 here = [*path, name]
-                if key_of(name) in LABEL_KEYS:
+                if self.is_label_key(name, in_source=in_source):
                     hits.append(("label-key", safe_path(here)))
                     continue
                 value = child
                 if name == "labels" and path[-1:] == ["metadata"] and isinstance(child, list):
                     value = self._entries(child, here, hits)
-                kept[name] = self.walk(value, here, hits)
+                kept[name] = self.walk(value, here, hits, in_source=in_source)
             return kept
         if isinstance(node, list):
-            return [self.walk(child, [*path, i], hits) for i, child in enumerate(node)]
+            return [
+                self.walk(child, [*path, i], hits, in_source=in_source)
+                for i, child in enumerate(node)
+            ]
         if isinstance(node, str) and self.value(node):
             hits.append(("label-value", safe_path(path)))
             return REDACTED
@@ -313,19 +431,23 @@ class Redactor:
         hits.extend(("label-entry", safe_path(here)) for _ in range(len(items) - len(kept)))
         return kept
 
-    def record(self, record: dict[str, Any]) -> tuple[dict[str, Any], list[tuple[str, str]]]:
+    def record(
+        self, record: dict[str, Any], kind: str
+    ) -> tuple[dict[str, Any], list[tuple[str, str]]]:
         hits: list[tuple[str, str]] = []
         top: dict[str, Any] = {}
+        source_content = SOURCE_CONTENT.get(kind, frozenset())
         for name, child in record.items():
-            lowered = name.lower()
-            is_extension_label = (
-                lowered.startswith("sentinel") and lowered not in SENTINEL_EXTENSIONS
-            )
-            if "specversion" in record and (is_extension_label or lowered in ENVELOPE_LABEL_KEYS):
+            key = canon(name)
+            is_extension_label = key.startswith("sentinel") and key not in SENTINEL_EXTENSIONS
+            if kind == "raw" and (is_extension_label or key in ENVELOPE_LABEL_KEYS):
                 hits.append(("label-extension", safe_path([name])))
                 continue
-            top[name] = child
-        return self.walk(top, [], hits), hits
+            if self.is_label_key(name, in_source=False):
+                hits.append(("label-key", safe_path([name])))
+                continue
+            top[name] = self.walk(child, [name], hits, in_source=key in source_content)
+        return top, hits
 
 
 # --- checks ------------------------------------------------------------------------------------
@@ -355,7 +477,8 @@ class Checker:
 
 
 def kind_of(record: dict[str, Any]) -> str:
-    if GROUND_TRUTH_SHAPE & record.keys() or str(record.get("id", "")).startswith("scn--"):
+    shaped = GROUND_TRUTH_SHAPE & {canon(key) for key in record}
+    if shaped or str(record.get("id", "")).startswith("scn--"):
         return "ground-truth"
     if "specversion" in record:
         return "raw"
@@ -665,7 +788,7 @@ def handle_record(
     strict: bool,
 ) -> str | None:
     """Redact and check one record. The line to write, or None if it is rejected."""
-    redacted, hits = redactor.record(record)
+    redacted, hits = redactor.record(record, kind)
     if kind == "raw":
         keep = check_raw(redacted, checker, report, where, strict=strict)
     elif kind == "event":
@@ -800,7 +923,7 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
         files,
         out_dir=args.out,
         checker=Checker(canonical, args.source_schemas),
-        redactor=Redactor(catalogue_names()),
+        redactor=Redactor(catalogue_names(), contract_keys(args.source_schemas)),
         strict=args.strict,
         base=Path.cwd(),
     )
