@@ -81,6 +81,13 @@ pub trait Source: Send {
         token: CommitToken,
     ) -> impl Future<Output = Result<(), SourceError>> + Send;
 
+    /// The token that commits the first `len` records of `batch` (`1 ≤ len ≤
+    /// batch.records.len()`) and every batch before it; with `len` = all of them, that is
+    /// `batch.commit`. The pipeline uses it to commit everything before a suspect record, then
+    /// the suspect alone (plan 0007 §5.3), so each record needs its own position: an AMQP
+    /// delivery tag, an `OpenSearch` sort cursor, a memory offset.
+    fn prefix_token(&self, batch: &SourceBatch, len: usize) -> CommitToken;
+
     /// Stop reading (AMQP `basic.cancel`). `next_batch` is not called again, but `commit` still
     /// is, for records already handed out.
     fn shutdown(&mut self) -> impl Future<Output = Result<(), SourceError>> + Send;

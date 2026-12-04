@@ -10,6 +10,8 @@
 //!   block reaches the source, which stops reading (back-pressure).
 //! - A semaphore of 4W permits is taken when a batch is dispatched and released only when the
 //!   merge hands it on in order, so a slow batch cannot make the merge buffer grow.
+//! - A second semaphore, over body bytes (in KiB), is taken at dispatch and released when the
+//!   batch's epoch commits, so the bytes in flight stay within `inflight.max_bytes`.
 //! - The source task owns the source. It serves the commit controller's commit requests while
 //!   it reads or waits, so a full pipeline never deadlocks against a pending commit.
 //! - Epochs commit strictly in order: dead letters published and confirmed, messages published
@@ -18,10 +20,17 @@
 //!   while an earlier step fails.
 //! - Shutdown: stop reading, drain in-flight batches through the workers, commit the last
 //!   epoch. Past `shutdown.deadline_ms`, stop without committing what is left: it is redelivered.
+//! - A suspect record (its last delivery) is isolated (plan 0007 §5.3): the source task splits
+//!   its batch around it, waits until everything dispatched before it is committed, dispatches
+//!   it alone in its own epoch, and dispatches nothing after it until it is committed.
+//! - A watchdog ends the run with [`RunEnd::Stalled`] when a record runs longer than
+//!   `watchdog.record_budget_ms`, or a batch goes missing from the merge that long.
 
+use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -32,14 +41,15 @@ use tracing::{debug, info, warn};
 use crate::backoff::Backoff;
 use crate::classify::ClassifyPolicy;
 use crate::config::{ConfigError, PipelineConfig};
-use crate::dead_letter::{DeadLetter, DeadLetterKind};
+use crate::dead_letter::{DeadLetter, DeadLetterKind, DeadLetterReason, Stage};
 use crate::health::Health;
 use crate::merge::{InOrder, MergeError};
 use crate::metrics::{Channel, Metrics};
 use crate::record::{CommitToken, InputRecord};
 use crate::sink::{Sink, SinkError};
 use crate::source::{Source, SourceBatch, SourceError};
-use crate::worker::{EventFn, RecordOutcome, process_record};
+use crate::watchdog::{Stall, Watch, watch};
+use crate::worker::{EventFn, decide};
 
 /// Ask a running pipeline to shut down.
 #[derive(Debug)]
@@ -92,6 +102,10 @@ pub enum RunEnd {
     DeadlineExceeded { uncommitted_records: u64 },
     /// A pipeline bug stopped the run; nothing after the fault was committed.
     Fault(PipelineFault),
+    /// The watchdog found a record (or a batch) over `watchdog.record_budget_ms`. The run
+    /// drained what it could commit, then stopped; the rest is redelivered. A hung worker thread
+    /// is left to the process exit.
+    Stalled(Stall),
 }
 
 /// A bug in the pipeline itself, never a data problem.
@@ -108,6 +122,11 @@ pub enum PipelineFault {
     MergeGap { next: u64 },
     #[error("the source task stopped before a commit")]
     SourceGone,
+    /// The sink refused an item permanently and it has no smaller fallback: a message, or a
+    /// dead letter already reduced to the `unpublishable` kind. Nothing from its epoch on is
+    /// committed, so the source redelivers it (and the broker dead-letters it at its limit).
+    #[error("the sink can never publish an item, and it has no fallback")]
+    Unpublishable,
 }
 
 /// What a run gives back: the source and sink (to inspect, or to close) and how it ended.
@@ -143,11 +162,124 @@ enum Phase {
     Abort,
 }
 
+/// Part of a source batch, dispatched as one unit. A suspect record is a segment of its own
+/// (plan 0007 §5.3).
+struct Segment {
+    records: Vec<InputRecord>,
+    /// The records' body bytes.
+    bytes: u64,
+    token: CommitToken,
+    /// A suspect, alone: everything dispatched before it is committed before it is dispatched,
+    /// and nothing after it is dispatched until it is committed.
+    isolated: bool,
+    /// Close the epoch right after this segment: it is a suspect, or the one just before it.
+    close_after: bool,
+}
+
+/// Split `batch` around its suspect records. Without one (the common case) the batch is a
+/// single segment, with no copy.
+fn segments<S: Source>(
+    source: &S,
+    policy: &ClassifyPolicy,
+    batch: SourceBatch,
+    out: &mut VecDeque<Segment>,
+) {
+    let n = batch.records.len();
+    let mut cuts: Vec<(usize, bool)> = Vec::new();
+    let mut start = 0;
+    for (i, record) in batch.records.iter().enumerate() {
+        if policy.is_suspect(&record.meta) {
+            if i > start {
+                cuts.push((i, false));
+            }
+            cuts.push((i + 1, true));
+            start = i + 1;
+        }
+    }
+    if cuts.is_empty() {
+        out.push_back(Segment {
+            bytes: body_bytes(&batch.records),
+            records: batch.records,
+            token: batch.commit,
+            isolated: false,
+            close_after: false,
+        });
+        return;
+    }
+    if start < n {
+        cuts.push((n, false));
+    }
+    let tokens: Vec<CommitToken> = cuts
+        .iter()
+        .map(|(end, _)| {
+            if *end == n {
+                batch.commit.clone()
+            } else {
+                source.prefix_token(&batch, *end)
+            }
+        })
+        .collect();
+    let mut records = batch.records.into_iter();
+    let mut taken = 0;
+    for (k, ((end, isolated), token)) in cuts.iter().zip(tokens).enumerate() {
+        let before_suspect = cuts.get(k + 1).is_some_and(|(_, next)| *next);
+        let records: Vec<InputRecord> = records.by_ref().take(end - taken).collect();
+        out.push_back(Segment {
+            bytes: body_bytes(&records),
+            records,
+            token,
+            isolated: *isolated,
+            close_after: *isolated || before_suspect,
+        });
+        taken = *end;
+    }
+}
+
+/// The body bytes of `records`.
+fn body_bytes(records: &[InputRecord]) -> u64 {
+    records.iter().map(|r| r.body.len() as u64).sum()
+}
+
+/// A share of the in-flight byte budget, in KiB permits. Dropping it gives the bytes back.
+struct Bytes {
+    bytes: u64,
+    _permit: OwnedSemaphorePermit,
+}
+
+/// The byte budget as a semaphore of KiB permits (so a `u32` acquire covers a large batch).
+struct ByteBudget {
+    semaphore: Arc<Semaphore>,
+    permits: u32,
+}
+
+impl ByteBudget {
+    fn new(max_bytes: u64) -> Self {
+        let permits = u32::try_from(max_bytes / 1024)
+            .unwrap_or(u32::MAX)
+            .clamp(1, u32::try_from(Semaphore::MAX_PERMITS).unwrap_or(u32::MAX));
+        Self {
+            semaphore: Arc::new(Semaphore::new(permits as usize)),
+            permits,
+        }
+    }
+
+    /// Permits for `bytes`, rounded up, and never more than the whole budget, so one batch
+    /// larger than the budget still goes through, alone.
+    fn permits_for(&self, bytes: u64) -> u32 {
+        u32::try_from(bytes.div_ceil(1024))
+            .unwrap_or(u32::MAX)
+            .min(self.permits)
+    }
+}
+
 struct Dispatched {
     seq: u64,
     records: Vec<InputRecord>,
     token: CommitToken,
     permit: OwnedSemaphorePermit,
+    bytes: Bytes,
+    isolated: bool,
+    close_after: bool,
 }
 
 struct Processed<O> {
@@ -157,10 +289,16 @@ struct Processed<O> {
     dead_letters: Vec<DeadLetter>,
     token: CommitToken,
     permit: Option<OwnedSemaphorePermit>,
+    bytes: Bytes,
+    isolated: bool,
+    close_after: bool,
 }
 
 struct CommitRequest {
     token: CommitToken,
+    /// The sequence number of the epoch's last batch: once this commit succeeds, every batch
+    /// up to it is committed.
+    through: u64,
     reply: oneshot::Sender<Result<(), SourceError>>,
 }
 
@@ -177,7 +315,7 @@ impl<F: EventFn> Pipeline<F> {
         policy: ClassifyPolicy,
         event_fn: F,
     ) -> Result<Self, ConfigError> {
-        config.validate()?;
+        config.validate_with(policy.max_record_bytes)?;
         Ok(Self {
             config,
             policy,
@@ -211,43 +349,37 @@ impl<F: EventFn> Pipeline<F> {
         let (commit_tx, commit_rx) = mpsc::channel::<CommitRequest>(1);
         let (phase_tx, phase_rx) = watch::channel(Phase::Running);
         let window = Arc::new(Semaphore::new(4 * workers));
+        let budget = ByteBudget::new(self.config.inflight.max_bytes);
+        let progress = Arc::new(Watch::new(workers));
 
-        let dispatch_rx = Arc::new(Mutex::new(dispatch_rx));
-        let mut handles = Vec::with_capacity(workers);
-        for index in 0..workers {
-            let worker = Worker {
-                event_fn: Arc::clone(&self.event_fn),
-                policy: self.policy,
-                rx: Arc::clone(&dispatch_rx),
-                tx: processed_tx.clone(),
-                metrics: Arc::clone(&self.metrics),
-            };
-            let spawned = std::thread::Builder::new()
-                .name(format!("sentinel-worker-{index}"))
-                .spawn(move || worker.run());
-            match spawned {
-                Ok(handle) => handles.push(handle),
-                Err(_) => {
-                    return RunReport {
-                        source,
-                        sink,
-                        end: RunEnd::Fault(PipelineFault::Spawn { index }),
-                    };
-                }
+        let handles = match self.spawn_workers(workers, dispatch_rx, processed_tx, &progress) {
+            Ok(handles) => handles,
+            Err(fault) => {
+                return RunReport {
+                    source,
+                    sink,
+                    end: RunEnd::Fault(fault),
+                };
             }
-        }
-        drop(processed_tx);
-        drop(dispatch_rx);
+        };
 
         let source_task = SourceTask {
             config: &self.config,
+            policy: &self.policy,
             metrics: &self.metrics,
             health: &self.health,
             window,
+            budget,
             phase: phase_rx.clone(),
         }
         .run(source, dispatch_tx, commit_rx);
-        let merge_task = merge(processed_rx, ordered_tx, phase_rx.clone(), &self.metrics);
+        let merge_task = merge(
+            processed_rx,
+            ordered_tx,
+            phase_rx.clone(),
+            &self.metrics,
+            &progress,
+        );
         let commit_task = CommitController {
             config: &self.config,
             metrics: &self.metrics,
@@ -256,21 +388,8 @@ impl<F: EventFn> Pipeline<F> {
         }
         .run(sink, ordered_rx, commit_tx);
 
-        let deadline = Duration::from_millis(self.config.shutdown.deadline_ms);
-        let health = &self.health;
-        let supervisor = async {
-            shutdown.fired().await;
-            info!("shutdown requested: draining");
-            health.set_shutting_down();
-            phase_tx.send_replace(Phase::Draining);
-            sleep(deadline).await;
-            warn!(
-                deadline_ms = self.config.shutdown.deadline_ms,
-                "shutdown deadline passed: stopping without committing the open epoch"
-            );
-            phase_tx.send_replace(Phase::Abort);
-            std::future::pending::<Infallible>().await
-        };
+        let stalled: OnceLock<Stall> = OnceLock::new();
+        let supervisor = self.supervise(shutdown, &progress, &phase_tx, &stalled);
         let main = async { tokio::join!(source_task, merge_task, commit_task) };
         let (source, merged, (sink, committed)) = tokio::select! {
             out = main => out,
@@ -290,6 +409,8 @@ impl<F: EventFn> Pipeline<F> {
             RunEnd::Fault(fault)
         } else if panicked > 0 {
             RunEnd::Fault(PipelineFault::WorkerPanicked { count: panicked })
+        } else if let Some(stall) = stalled.get() {
+            RunEnd::Stalled(*stall)
         } else if phase == Phase::Abort && uncommitted > 0 {
             RunEnd::DeadlineExceeded {
                 uncommitted_records: uncommitted,
@@ -307,6 +428,70 @@ impl<F: EventFn> Pipeline<F> {
         );
         RunReport { source, sink, end }
     }
+
+    /// Start the worker threads. They share the dispatch receiver; each holds a sender to the
+    /// merge, so the merge's input closes when the last worker stops.
+    fn spawn_workers(
+        &self,
+        workers: usize,
+        dispatch_rx: mpsc::Receiver<Dispatched>,
+        processed_tx: mpsc::Sender<Processed<F::Output>>,
+        progress: &Arc<Watch>,
+    ) -> Result<Vec<JoinHandle<()>>, PipelineFault> {
+        let dispatch_rx = Arc::new(Mutex::new(dispatch_rx));
+        let mut handles = Vec::with_capacity(workers);
+        for index in 0..workers {
+            let worker = Worker {
+                index,
+                event_fn: Arc::clone(&self.event_fn),
+                policy: self.policy,
+                rx: Arc::clone(&dispatch_rx),
+                tx: processed_tx.clone(),
+                metrics: Arc::clone(&self.metrics),
+                watch: Arc::clone(progress),
+            };
+            std::thread::Builder::new()
+                .name(format!("sentinel-worker-{index}"))
+                .spawn(move || worker.run())
+                .map(|handle| handles.push(handle))
+                .map_err(|_| PipelineFault::Spawn { index })?;
+        }
+        // Only the workers may hold a sender, or the merge would never see its input end.
+        drop(processed_tx);
+        Ok(handles)
+    }
+
+    /// Wait for a shutdown request or a stall (recorded in `stalled`), then drain; past the
+    /// shutdown deadline, abort. Never returns: the run ends when its tasks do.
+    async fn supervise(
+        &self,
+        shutdown: ShutdownSignal,
+        progress: &Watch,
+        phase_tx: &watch::Sender<Phase>,
+        stalled: &OnceLock<Stall>,
+    ) -> Infallible {
+        let budget = Duration::from_millis(self.config.watchdog.record_budget_ms);
+        tokio::select! {
+            () = shutdown.fired() => info!("shutdown requested: draining"),
+            stall = watch(progress, budget) => {
+                warn!(
+                    stall = %stall,
+                    budget_ms = self.config.watchdog.record_budget_ms,
+                    "watchdog: work over budget; draining, then stopping"
+                );
+                let _ = stalled.set(stall);
+            }
+        }
+        self.health.set_shutting_down();
+        phase_tx.send_replace(Phase::Draining);
+        sleep(Duration::from_millis(self.config.shutdown.deadline_ms)).await;
+        warn!(
+            deadline_ms = self.config.shutdown.deadline_ms,
+            "shutdown deadline passed: stopping without committing the open epoch"
+        );
+        phase_tx.send_replace(Phase::Abort);
+        std::future::pending::<Infallible>().await
+    }
 }
 
 /// Join the worker threads off the runtime; the number that panicked.
@@ -323,11 +508,13 @@ async fn join_workers(handles: Vec<JoinHandle<()>>) -> usize {
 }
 
 struct Worker<F: EventFn> {
+    index: usize,
     event_fn: Arc<F>,
     policy: ClassifyPolicy,
     rx: Arc<Mutex<mpsc::Receiver<Dispatched>>>,
     tx: mpsc::Sender<Processed<F::Output>>,
     metrics: Arc<Metrics>,
+    watch: Arc<Watch>,
 }
 
 impl<F: EventFn> Worker<F> {
@@ -341,48 +528,105 @@ impl<F: EventFn> Worker<F> {
                 .unwrap_or_else(PoisonError::into_inner)
                 .blocking_recv();
             let Some(batch) = next else { return };
+            self.watch.batch_taken(self.index, batch.seq);
             let processed = self.process(batch);
-            let processed = match self.tx.try_send(processed) {
-                Ok(()) => continue,
-                Err(mpsc::error::TrySendError::Closed(_)) => return,
-                Err(mpsc::error::TrySendError::Full(p)) => p,
-            };
-            let start = std::time::Instant::now();
-            let sent = self.tx.blocking_send(processed);
-            self.metrics
-                .record_blocked(Channel::Processed, start.elapsed());
-            if sent.is_err() {
+            self.watch.records_done(self.index);
+            let sent = self.hand_on(processed);
+            self.watch.batch_handed_on(self.index);
+            if !sent {
                 return;
             }
         }
     }
 
+    /// Send a processed batch to the merge; `false` once the merge is gone.
+    fn hand_on(&self, processed: Processed<F::Output>) -> bool {
+        let processed = match self.tx.try_send(processed) {
+            Ok(()) => return true,
+            Err(mpsc::error::TrySendError::Closed(_)) => return false,
+            Err(mpsc::error::TrySendError::Full(p)) => p,
+        };
+        let start = std::time::Instant::now();
+        let sent = self.tx.blocking_send(processed);
+        self.metrics
+            .record_blocked(Channel::Processed, start.elapsed());
+        sent.is_ok()
+    }
+
+    /// Every record of the batch becomes exactly one outcome, whatever panics. Each record runs
+    /// under its own `catch_unwind` ([`decide`]); the per-batch work around it (logging, for
+    /// one) runs under a second guard that leaves the records with this function, so a panic
+    /// there still yields the batch, every record dead-lettered as `internal_error`, and the
+    /// merge never waits for a lost sequence number.
     fn process(&self, batch: Dispatched) -> Processed<F::Output> {
-        let records = batch.records.len() as u64;
+        let Dispatched {
+            seq,
+            records,
+            token,
+            permit,
+            bytes,
+            isolated,
+            close_after,
+        } = batch;
+        let count = records.len() as u64;
+        let decided = catch_unwind(AssertUnwindSafe(|| self.decide_all(&records)));
         let mut outputs = Vec::new();
         let mut dead_letters = Vec::new();
         let mut no_hits = 0u64;
-        for record in batch.records {
-            match process_record(self.event_fn.as_ref(), &self.policy, record) {
-                RecordOutcome::Output(o) => outputs.push(o),
-                RecordOutcome::NoHit => no_hits += 1,
-                RecordOutcome::DeadLetter(d) => {
-                    debug!(kind = %d.kind(), stage = %d.stage(), reason = %d.reason, "record dead-lettered");
-                    dead_letters.push(d);
+        match decided {
+            Ok(decisions) => {
+                for (record, decision) in records.into_iter().zip(decisions) {
+                    match decision {
+                        Ok(Some(o)) => outputs.push(o),
+                        Ok(None) => no_hits += 1,
+                        Err(reason) => dead_letters.push(DeadLetter { record, reason }),
+                    }
                 }
+            }
+            // No logging here: the log path may be what panicked. The metrics still count it.
+            Err(_payload) => {
+                dead_letters = records
+                    .into_iter()
+                    .map(|record| DeadLetter {
+                        record,
+                        reason: DeadLetterReason::Panic {
+                            stage: Stage::Worker,
+                        },
+                    })
+                    .collect();
             }
         }
         let kinds: Vec<DeadLetterKind> = dead_letters.iter().map(DeadLetter::kind).collect();
         self.metrics
             .record_outcomes(outputs.len() as u64, no_hits, &kinds);
         Processed {
-            seq: batch.seq,
-            records,
+            seq,
+            records: count,
             outputs,
             dead_letters,
-            token: batch.token,
-            permit: Some(batch.permit),
+            token,
+            permit: Some(permit),
+            bytes,
+            isolated,
+            close_after,
         }
+    }
+
+    /// The outcome of each record, in order.
+    fn decide_all(
+        &self,
+        records: &[InputRecord],
+    ) -> Vec<Result<Option<F::Output>, DeadLetterReason>> {
+        let mut decisions = Vec::with_capacity(records.len());
+        for record in records {
+            self.watch.record_started(self.index);
+            let decision = decide(self.event_fn.as_ref(), &self.policy, record);
+            if let Err(reason) = &decision {
+                debug!(kind = %reason.kind(), stage = %reason.stage(), reason = %reason, "record dead-lettered");
+            }
+            decisions.push(decision);
+        }
+        decisions
     }
 }
 
@@ -392,9 +636,12 @@ async fn merge<O>(
     tx: mpsc::Sender<Processed<O>>,
     mut phase: watch::Receiver<Phase>,
     metrics: &Metrics,
+    progress: &Watch,
 ) -> Result<(), PipelineFault> {
     let mut in_order = InOrder::new();
     loop {
+        // Waiting here with batches held means the head is late: the watchdog times it.
+        progress.merge_state(in_order.next_seq(), in_order.pending() > 0);
         let next = tokio::select! {
             biased;
             () = aborted(&mut phase) => return Ok(()),
@@ -402,6 +649,8 @@ async fn merge<O>(
         };
         let Some(batch) = next else { break };
         in_order.push(batch.seq, batch)?;
+        // Handing batches on (maybe blocked by a slow sink) is not waiting for the head.
+        progress.merge_state(in_order.next_seq(), false);
         while let Some(mut batch) = in_order.pop() {
             // Release the in-flight window only once the batch is handed on in order.
             batch.permit = None;
@@ -427,9 +676,11 @@ async fn merge<O>(
 
 struct SourceTask<'a> {
     config: &'a PipelineConfig,
+    policy: &'a ClassifyPolicy,
     metrics: &'a Metrics,
     health: &'a Health,
     window: Arc<Semaphore>,
+    budget: ByteBudget,
     phase: watch::Receiver<Phase>,
 }
 
@@ -437,8 +688,68 @@ struct SourceTask<'a> {
 enum Need {
     Batch,
     RetryAt(Instant),
+    /// Everything dispatched must be committed first (a suspect is next, or was last).
+    Quiet,
     Permit,
+    /// KiB permits of the byte budget.
+    Bytes(u32),
     Slot,
+}
+
+/// What the source task has read and not yet dispatched, and where dispatch stands.
+#[derive(Default)]
+struct Outbox {
+    /// The next batch sequence number.
+    seq: u64,
+    pending: VecDeque<Segment>,
+    permit: Option<OwnedSemaphorePermit>,
+    bytes: Option<OwnedSemaphorePermit>,
+    /// Isolation (plan 0007 §5.3): the last batch the source committed, and whether the last
+    /// one dispatched was a suspect.
+    committed_through: Option<u64>,
+    isolating: bool,
+}
+
+impl Outbox {
+    /// What dispatching the next segment waits for; `None` when nothing is pending.
+    fn need(&self, budget: &ByteBudget) -> Option<Need> {
+        let next = self.pending.front()?;
+        let quiet = self
+            .committed_through
+            .map_or(self.seq == 0, |c| c + 1 >= self.seq);
+        Some(if (next.isolated || self.isolating) && !quiet {
+            Need::Quiet
+        } else if self.permit.is_none() {
+            Need::Permit
+        } else if self.bytes.is_none() {
+            Need::Bytes(budget.permits_for(next.bytes))
+        } else {
+            Need::Slot
+        })
+    }
+
+    /// Send the next segment into `slot`; the records and body bytes sent.
+    fn dispatch(&mut self, slot: mpsc::Permit<'_, Dispatched>) -> Option<(u64, u64)> {
+        let permit = self.permit.take()?;
+        let bytes = self.bytes.take()?;
+        let segment = self.pending.pop_front()?;
+        let records = segment.records.len() as u64;
+        self.isolating = segment.isolated;
+        slot.send(Dispatched {
+            seq: self.seq,
+            records: segment.records,
+            token: segment.token,
+            permit,
+            bytes: Bytes {
+                bytes: segment.bytes,
+                _permit: bytes,
+            },
+            isolated: segment.isolated,
+            close_after: segment.close_after,
+        });
+        self.seq += 1;
+        Some((records, segment.bytes))
+    }
 }
 
 enum Step<'a> {
@@ -447,6 +758,7 @@ enum Step<'a> {
     Batch(Result<Option<SourceBatch>, SourceError>),
     Retry,
     Permit(OwnedSemaphorePermit),
+    Bytes(OwnedSemaphorePermit),
     Slot(mpsc::Permit<'a, Dispatched>),
     Closed,
 }
@@ -476,7 +788,8 @@ impl SourceTask<'_> {
         Duration::from_millis(self.config.commit.source_commit_timeout_ms)
     }
 
-    async fn serve<S: Source>(&self, source: &mut S, request: CommitRequest) {
+    /// Commit for the controller; `true` if the source committed.
+    async fn serve<S: Source>(&self, source: &mut S, request: CommitRequest) -> bool {
         let after = self.commit_timeout();
         let result = match timeout(after, source.commit(request.token)).await {
             Ok(result) => result,
@@ -486,8 +799,10 @@ impl SourceTask<'_> {
             }),
         };
         self.health.set_source(source.health());
+        let committed = result.is_ok();
         // The controller may have given up (abort); then nobody needs the answer.
         let _ = request.reply.send(result);
+        committed
     }
 
     /// Read and dispatch batches until the source ends, shutdown is requested, or the run aborts.
@@ -499,25 +814,22 @@ impl SourceTask<'_> {
     ) {
         let limits = self.config.batch.limits();
         let window = Arc::clone(&self.window);
+        let bytes = Arc::clone(&self.budget.semaphore);
         let mut backoff = Backoff::new(self.config.retry);
-        let mut seq = 0u64;
-        let mut pending: Option<SourceBatch> = None;
-        let mut permit: Option<OwnedSemaphorePermit> = None;
+        let mut out = Outbox::default();
         let mut retry_at: Option<Instant> = None;
         let mut blocked_since: Option<Instant> = None;
         loop {
             let phase = *self.phase.borrow_and_update();
-            // Draining still dispatches a batch already read; aborting drops it (redelivered).
-            if phase == Phase::Abort || (phase == Phase::Draining && pending.is_none()) {
+            // Draining still dispatches what was already read; aborting drops it (redelivered).
+            if phase == Phase::Abort || (phase == Phase::Draining && out.pending.is_empty()) {
                 return;
             }
-            let need = match (&pending, &permit, retry_at) {
-                (None, _, Some(at)) => Need::RetryAt(at),
-                (None, _, None) => Need::Batch,
-                (Some(_), None, _) => Need::Permit,
-                (Some(_), Some(_), _) => Need::Slot,
-            };
-            if matches!(need, Need::Permit | Need::Slot) && blocked_since.is_none() {
+            let need = out
+                .need(&self.budget)
+                .unwrap_or_else(|| retry_at.map_or(Need::Batch, Need::RetryAt));
+            if matches!(need, Need::Permit | Need::Bytes(_) | Need::Slot) && blocked_since.is_none()
+            {
                 blocked_since = Some(Instant::now());
                 self.health.set_blocked(blocked_since);
             }
@@ -535,8 +847,14 @@ impl SourceTask<'_> {
                             sleep_until(at).await;
                             Step::Retry
                         }
+                        // Woken by a commit request (the branch above) or a phase change.
+                        Need::Quiet => std::future::pending().await,
                         Need::Permit => match Arc::clone(&window).acquire_owned().await {
                             Ok(p) => Step::Permit(p),
+                            Err(_) => Step::Closed,
+                        },
+                        Need::Bytes(n) => match Arc::clone(&bytes).acquire_many_owned(n).await {
+                            Ok(p) => Step::Bytes(p),
                             Err(_) => Step::Closed,
                         },
                         Need::Slot => match dispatch_tx.reserve().await {
@@ -547,14 +865,19 @@ impl SourceTask<'_> {
                 } => step,
             };
             match step {
-                Step::Commit(Some(request)) => self.serve(source, request).await,
+                Step::Commit(Some(request)) => {
+                    let through = request.through;
+                    if self.serve(source, request).await {
+                        out.committed_through = Some(through);
+                    }
+                }
                 Step::Commit(None) | Step::Closed => return,
                 Step::PhaseChanged => {}
                 Step::Retry => retry_at = None,
                 Step::Batch(Ok(Some(batch))) => {
                     backoff.reset();
                     self.health.set_source(source.health());
-                    pending = Some(batch);
+                    segments(source, self.policy, batch, &mut out.pending);
                 }
                 Step::Batch(Ok(None)) => {
                     self.health.set_source(source.health());
@@ -567,18 +890,12 @@ impl SourceTask<'_> {
                     warn!(error = %e, retry_in_ms = delay.as_millis(), "source read failed");
                     retry_at = Some(Instant::now() + delay);
                 }
-                Step::Permit(p) => permit = Some(p),
+                Step::Permit(p) => out.permit = Some(p),
+                Step::Bytes(p) => out.bytes = Some(p),
                 Step::Slot(slot) => {
-                    if let (Some(batch), Some(p)) = (pending.take(), permit.take()) {
-                        let records = batch.records.len() as u64;
-                        slot.send(Dispatched {
-                            seq,
-                            records: batch.records,
-                            token: batch.commit,
-                            permit: p,
-                        });
-                        seq += 1;
+                    if let Some((records, bytes)) = out.dispatch(slot) {
                         self.metrics.record_dispatch(records);
+                        self.metrics.record_bytes_dispatched(bytes);
                     }
                     if let Some(since) = blocked_since.take() {
                         self.metrics
@@ -596,8 +913,12 @@ struct Epoch<O> {
     records: u64,
     outputs: Vec<O>,
     dead_letters: Vec<DeadLetter>,
-    last_token: Option<CommitToken>,
+    /// The last batch's token and sequence number.
+    last: Option<(CommitToken, u64)>,
     closes_at: Option<Instant>,
+    /// The epoch's share of the byte budget, given back when the epoch is dropped: after its
+    /// commit, or with the run.
+    bytes: Vec<Bytes>,
 }
 
 impl<O> Epoch<O> {
@@ -606,8 +927,9 @@ impl<O> Epoch<O> {
             records: 0,
             outputs: Vec::new(),
             dead_letters: Vec::new(),
-            last_token: None,
+            last: None,
             closes_at: None,
+            bytes: Vec::new(),
         }
     }
 
@@ -618,8 +940,15 @@ impl<O> Epoch<O> {
         self.records += batch.records;
         self.outputs.extend(batch.outputs);
         self.dead_letters.extend(batch.dead_letters);
-        self.last_token = Some(batch.token);
+        self.last = Some((batch.token, batch.seq));
+        self.bytes.push(batch.bytes);
     }
+}
+
+/// What woke the commit controller.
+enum Wake<O> {
+    Timer,
+    Input(Option<Processed<O>>),
 }
 
 struct CommitController<'a> {
@@ -650,7 +979,7 @@ impl CommitController<'_> {
         let mut epoch = Epoch::new();
         loop {
             let closes_at = epoch.closes_at;
-            let close = tokio::select! {
+            let wake = tokio::select! {
                 biased;
                 () = aborted(&mut self.phase) => return (sink, Ok(())),
                 () = async {
@@ -658,25 +987,48 @@ impl CommitController<'_> {
                         Some(at) => sleep_until(at).await,
                         None => std::future::pending().await,
                     }
-                } => true,
-                next = rx.recv() => {
-                    let Some(batch) = next else {
-                        // Input finished: commit the last epoch, then stop.
-                        let result = self.commit(&mut sink, epoch, &commit_tx).await;
-                        return (sink, result.unwrap_or(Ok(())));
-                    };
-                    epoch.add(batch, interval);
-                    epoch.records >= self.config.commit.max_records
-                },
+                } => Wake::Timer,
+                next = rx.recv() => Wake::Input(next),
             };
-            if close {
-                let done = std::mem::replace(&mut epoch, Epoch::new());
-                match self.commit(&mut sink, done, &commit_tx).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(fault)) => return (sink, Err(fault)),
-                    Err(Aborted) => return (sink, Ok(())),
+            let close = match wake {
+                Wake::Timer => true,
+                Wake::Input(None) => {
+                    // Input finished: commit the last epoch, then stop.
+                    let result = self.commit(&mut sink, epoch, &commit_tx).await;
+                    return (sink, result.unwrap_or(Ok(())));
                 }
+                Wake::Input(Some(batch)) => {
+                    // A suspect gets an epoch of its own. The source task already waited for
+                    // everything before it to commit; this only guards that.
+                    if batch.isolated
+                        && epoch.last.is_some()
+                        && let Some(end) = self.close(&mut sink, &mut epoch, &commit_tx).await
+                    {
+                        return (sink, end);
+                    }
+                    let close_after = batch.close_after;
+                    epoch.add(batch, interval);
+                    close_after || epoch.records >= self.config.commit.max_records
+                }
+            };
+            if close && let Some(end) = self.close(&mut sink, &mut epoch, &commit_tx).await {
+                return (sink, end);
             }
+        }
+    }
+
+    /// Commit the open epoch and start a new one. `Some(end)`: the run must stop with `end`.
+    async fn close<K: Sink>(
+        &mut self,
+        sink: &mut K,
+        epoch: &mut Epoch<K::Message>,
+        commit_tx: &mpsc::Sender<CommitRequest>,
+    ) -> Option<Result<(), PipelineFault>> {
+        let done = std::mem::replace(epoch, Epoch::new());
+        match self.commit(sink, done, commit_tx).await {
+            Ok(Ok(())) => None,
+            Ok(Err(fault)) => Some(Err(fault)),
+            Err(Aborted) => Some(Ok(())),
         }
     }
 
@@ -685,25 +1037,33 @@ impl CommitController<'_> {
     async fn commit<K: Sink>(
         &mut self,
         sink: &mut K,
-        epoch: Epoch<K::Message>,
+        mut epoch: Epoch<K::Message>,
         commit_tx: &mpsc::Sender<CommitRequest>,
     ) -> Result<Result<(), PipelineFault>, Aborted> {
-        let Some(token) = epoch.last_token else {
+        let Some((token, through)) = epoch.last.take() else {
             return Ok(Ok(()));
         };
         let started = Instant::now();
-        if !epoch.dead_letters.is_empty() {
-            self.publish(sink, Publish::DeadLetters, &epoch.dead_letters, &[])
-                .await?;
+        if !epoch.dead_letters.is_empty()
+            && let Err(fault) = self
+                .publish(sink, Publish::DeadLetters, &mut epoch.dead_letters, &[])
+                .await?
+        {
+            return Ok(Err(fault));
         }
-        if !epoch.outputs.is_empty() {
-            self.publish(sink, Publish::Messages, &[], &epoch.outputs)
-                .await?;
+        if !epoch.outputs.is_empty()
+            && let Err(fault) = self
+                .publish(sink, Publish::Messages, &mut [], &epoch.outputs)
+                .await?
+        {
+            return Ok(Err(fault));
         }
-        if let Err(fault) = self.commit_source(token, commit_tx).await? {
+        if let Err(fault) = self.commit_source(token, through, commit_tx).await? {
             return Ok(Err(fault));
         }
         self.metrics.record_commit(epoch.records);
+        self.metrics
+            .record_bytes_committed(epoch.bytes.iter().map(|b| b.bytes).sum());
         debug!(
             records = epoch.records,
             dead_letters = epoch.dead_letters.len(),
@@ -714,21 +1074,23 @@ impl CommitController<'_> {
         Ok(Ok(()))
     }
 
-    /// Publish until every item is confirmed. Retries forever, with backoff, unless aborted.
+    /// Publish until every item is confirmed. Transient failures retry forever, with backoff,
+    /// unless aborted. A dead letter the sink can never publish falls back, once, to the
+    /// `unpublishable` kind with minimal headers; any other permanent failure is a fault.
     async fn publish<K: Sink>(
         &mut self,
         sink: &mut K,
         what: Publish,
-        letters: &[DeadLetter],
+        letters: &mut [DeadLetter],
         messages: &[K::Message],
-    ) -> Result<(), Aborted> {
+    ) -> Result<Result<(), PipelineFault>, Aborted> {
         let after = Duration::from_millis(self.config.commit.publish_timeout_ms);
         let mut backoff = Backoff::new(self.config.retry);
         loop {
             let call = async {
                 let result = match what {
                     Publish::DeadLetters => {
-                        timeout(after, sink.publish_dead_letters(letters)).await
+                        timeout(after, sink.publish_dead_letters(&*letters)).await
                     }
                     Publish::Messages => timeout(after, sink.publish(messages)).await,
                 };
@@ -746,7 +1108,30 @@ impl CommitController<'_> {
             match result {
                 Ok(()) => {
                     self.health.publish_succeeded();
-                    return Ok(());
+                    return Ok(Ok(()));
+                }
+                Err(SinkError::Unpublishable { index }) => {
+                    let fell_back = match what {
+                        Publish::DeadLetters => letters.get_mut(index).and_then(|letter| {
+                            let (kind, stage) = (letter.kind(), letter.stage());
+                            letter.fall_back_to_unpublishable().then_some((kind, stage))
+                        }),
+                        Publish::Messages => None,
+                    };
+                    let Some((kind, stage)) = fell_back else {
+                        warn!(
+                            index,
+                            "the sink can never publish an item, and it has no fallback"
+                        );
+                        return Ok(Err(PipelineFault::Unpublishable));
+                    };
+                    self.metrics.record_unpublishable();
+                    warn!(
+                        index,
+                        kind = %kind,
+                        stage = %stage,
+                        "dead letter cannot be published: republishing it as unpublishable"
+                    );
                 }
                 Err(e) => {
                     self.metrics.record_publish_retry();
@@ -767,6 +1152,7 @@ impl CommitController<'_> {
     async fn commit_source(
         &mut self,
         token: CommitToken,
+        through: u64,
         commit_tx: &mpsc::Sender<CommitRequest>,
     ) -> Result<Result<(), PipelineFault>, Aborted> {
         let mut backoff = Backoff::new(self.config.retry);
@@ -774,6 +1160,7 @@ impl CommitController<'_> {
             let (reply, answer) = oneshot::channel();
             let request = CommitRequest {
                 token: token.clone(),
+                through,
                 reply,
             };
             let result = tokio::select! {

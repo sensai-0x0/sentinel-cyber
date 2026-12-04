@@ -114,7 +114,11 @@ TechniqueId = Annotated[str, Field(pattern=r"^(AML\.)?T[0-9]{4}(\.[0-9]{3})?$")]
 """MITRE ATT&CK (``T1003.001``) or MITRE ATLAS (``AML.T0051.001``) technique or sub-technique."""
 TacticId = Annotated[str, Field(pattern=r"^(AML\.)?TA[0-9]{4}$")]
 """MITRE ATT&CK (``TA0006``) or MITRE ATLAS (``AML.TA0005``) tactic."""
-SourceType = Annotated[str, Field(pattern=r"^[a-z0-9]+(-[a-z0-9]+)*$")]
+SOURCE_TYPE_MAX_LEN: Final = 64
+SourceType = Annotated[
+    str, Field(pattern=r"^[a-z0-9]+(-[a-z0-9]+)*$", max_length=SOURCE_TYPE_MAX_LEN)
+]
+"""A source type key: echoed in routing keys and dead-letter reasons, so at most 64 bytes."""
 
 SAFE_TOKEN_PATTERN: Final = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$"  # noqa: S105 - a regex, not a secret
 SafeToken = Annotated[str, Field(pattern=SAFE_TOKEN_PATTERN)]

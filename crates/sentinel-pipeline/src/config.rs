@@ -21,6 +21,8 @@ pub struct PipelineConfig {
     pub retry: BackoffConfig,
     pub shutdown: ShutdownConfig,
     pub readiness: ReadinessConfig,
+    pub watchdog: WatchdogConfig,
+    pub inflight: InflightConfig,
 }
 
 /// Source micro-batches: `max_records` or `max_wait_ms` after the first record.
@@ -91,6 +93,51 @@ impl Default for ShutdownConfig {
     }
 }
 
+/// The liveness watchdog (security review of plan 0007 P1, H1): a record that runs longer than
+/// `record_budget_ms` (or a batch missing from the merge that long) is a hang. The run then
+/// drains what it can commit and ends with `RunEnd::Stalled`; the binary exits non-zero and the
+/// orchestrator restarts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct WatchdogConfig {
+    /// Far above the S0 budget (50 µs p99 per event), so only a hang trips it.
+    pub record_budget_ms: u64,
+}
+
+impl Default for WatchdogConfig {
+    fn default() -> Self {
+        Self {
+            record_budget_ms: 30_000,
+        }
+    }
+}
+
+/// The byte budget for records in flight (security review of plan 0007 P1, M2).
+///
+/// A segment takes its records' body bytes from the budget when it is dispatched and gives them
+/// back when its epoch commits (or when the run drops it), so the bodies the pipeline holds, and
+/// the outputs and dead letters made from them, stay within `max_bytes` whatever the record count.
+/// It must be at least `ClassifyPolicy::max_record_bytes`, so one record always fits. One batch
+/// larger than the whole budget is still dispatched, alone, so the pipeline cannot deadlock.
+///
+/// Records a source has read but not dispatched are outside this budget: the AMQP source holds
+/// up to `prefetch` unacked deliveries, so its buffer can reach `prefetch × max_record_bytes`
+/// (4096 × 4 MiB = 16 GiB at the defaults). Size the container for `max_bytes` plus that, or
+/// lower `prefetch` until the product fits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct InflightConfig {
+    pub max_bytes: u64,
+}
+
+impl Default for InflightConfig {
+    fn default() -> Self {
+        Self {
+            max_bytes: 256 << 20,
+        }
+    }
+}
+
 /// When `/readyz` fails (plan 0007 §6.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -110,19 +157,36 @@ impl Default for ReadinessConfig {
     }
 }
 
+/// The longest duration any setting may hold: one day. Every deadline is `Instant::now() + d`,
+/// and a bounded `d` cannot overflow it.
+pub const MAX_DURATION_MS: u64 = 86_400_000;
+
 /// A configuration the pipeline refuses to run with.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ConfigError {
     #[error("{field} must be greater than zero")]
     Zero { field: &'static str },
+    #[error("{field} must be at most {max_ms} ms")]
+    TooLong { field: &'static str, max_ms: u64 },
+    #[error("retry.cap_ms must be at least retry.base_ms")]
+    CapBelowBase,
+    #[error(
+        "inflight.max_bytes ({max_bytes}) must be at least max_record_bytes ({max_record_bytes})"
+    )]
+    InflightBelowRecord {
+        max_bytes: u64,
+        max_record_bytes: u64,
+    },
 }
 
 impl PipelineConfig {
-    /// Refuse values that would stall the pipeline: a zero timeout never lets a publish or a
-    /// commit succeed, and a zero epoch size never closes.
+    /// Refuse values that would stall the pipeline or overflow a deadline: a zero timeout never
+    /// lets a publish or a commit succeed, a zero epoch size never closes, a zero backoff base
+    /// retries in a hot loop, and a duration over [`MAX_DURATION_MS`] could overflow
+    /// `Instant + Duration`.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        let checks = [
+        let non_zero = [
             ("commit.max_records", self.commit.max_records),
             ("commit.publish_timeout_ms", self.commit.publish_timeout_ms),
             (
@@ -130,11 +194,54 @@ impl PipelineConfig {
                 self.commit.source_commit_timeout_ms,
             ),
             ("shutdown.deadline_ms", self.shutdown.deadline_ms),
+            ("retry.base_ms", self.retry.base_ms),
+            ("watchdog.record_budget_ms", self.watchdog.record_budget_ms),
         ];
-        match checks.iter().find(|(_, v)| *v == 0) {
-            Some((field, _)) => Err(ConfigError::Zero { field }),
-            None => Ok(()),
+        if let Some((field, _)) = non_zero.iter().find(|(_, v)| *v == 0) {
+            return Err(ConfigError::Zero { field });
         }
+        let durations = [
+            ("batch.max_wait_ms", self.batch.max_wait_ms),
+            ("commit.interval_ms", self.commit.interval_ms),
+            ("commit.publish_timeout_ms", self.commit.publish_timeout_ms),
+            (
+                "commit.source_commit_timeout_ms",
+                self.commit.source_commit_timeout_ms,
+            ),
+            ("retry.base_ms", self.retry.base_ms),
+            ("retry.cap_ms", self.retry.cap_ms),
+            ("shutdown.deadline_ms", self.shutdown.deadline_ms),
+            ("readiness.max_blocked_ms", self.readiness.max_blocked_ms),
+            (
+                "readiness.max_publish_failing_ms",
+                self.readiness.max_publish_failing_ms,
+            ),
+            ("watchdog.record_budget_ms", self.watchdog.record_budget_ms),
+        ];
+        if let Some((field, _)) = durations.iter().find(|(_, v)| *v > MAX_DURATION_MS) {
+            return Err(ConfigError::TooLong {
+                field,
+                max_ms: MAX_DURATION_MS,
+            });
+        }
+        if self.retry.cap_ms < self.retry.base_ms {
+            return Err(ConfigError::CapBelowBase);
+        }
+        Ok(())
+    }
+
+    /// [`PipelineConfig::validate`], and the byte budget must hold one record of
+    /// `max_record_bytes` (the classify policy's limit).
+    pub fn validate_with(&self, max_record_bytes: usize) -> Result<(), ConfigError> {
+        self.validate()?;
+        let max_record_bytes = u64::try_from(max_record_bytes).unwrap_or(u64::MAX);
+        if self.inflight.max_bytes < max_record_bytes {
+            return Err(ConfigError::InflightBelowRecord {
+                max_bytes: self.inflight.max_bytes,
+                max_record_bytes,
+            });
+        }
+        Ok(())
     }
 
     /// The worker count: `workers`, or available parallelism − 2, at least 1.
@@ -163,6 +270,10 @@ mod tests {
         assert_eq!(c.readiness.max_blocked_ms, 60_000);
         assert_eq!(c.readiness.max_publish_failing_ms, 30_000);
         assert_eq!((c.retry.base_ms, c.retry.cap_ms), (100, 30_000));
+        assert_eq!(c.watchdog.record_budget_ms, 30_000);
+        assert_eq!(c.inflight.max_bytes, 256 << 20);
+        // The default budget holds the default 4 MiB record many times over.
+        c.validate_with(4 << 20).unwrap();
         assert!(c.worker_count().get() >= 1);
         c.validate().unwrap();
     }
@@ -187,6 +298,87 @@ mod tests {
             Err(ConfigError::Zero {
                 field: "commit.publish_timeout_ms"
             })
+        );
+    }
+
+    /// L2: a zero backoff base never grows, and a huge duration overflows `Instant + Duration`.
+    #[test]
+    fn refuses_zero_backoff_and_durations_that_could_overflow() {
+        let parse = |json: &str| {
+            serde_json::from_str::<PipelineConfig>(json)
+                .unwrap()
+                .validate()
+        };
+        assert_eq!(
+            parse(r#"{"retry": {"base_ms": 0}}"#),
+            Err(ConfigError::Zero {
+                field: "retry.base_ms"
+            })
+        );
+        assert_eq!(
+            parse(r#"{"watchdog": {"record_budget_ms": 0}}"#),
+            Err(ConfigError::Zero {
+                field: "watchdog.record_budget_ms"
+            })
+        );
+        assert_eq!(
+            parse(r#"{"watchdog": {"record_budget_ms": 86400001}}"#),
+            Err(ConfigError::TooLong {
+                field: "watchdog.record_budget_ms",
+                max_ms: MAX_DURATION_MS
+            })
+        );
+        assert_eq!(
+            parse(r#"{"retry": {"base_ms": 500, "cap_ms": 100}}"#),
+            Err(ConfigError::CapBelowBase)
+        );
+        for (json, field) in [
+            (
+                r#"{"retry": {"cap_ms": 18446744073709551615}}"#,
+                "retry.cap_ms",
+            ),
+            (
+                r#"{"commit": {"interval_ms": 18446744073709551615}}"#,
+                "commit.interval_ms",
+            ),
+            (
+                r#"{"batch": {"max_wait_ms": 18446744073709551615}}"#,
+                "batch.max_wait_ms",
+            ),
+            (
+                r#"{"shutdown": {"deadline_ms": 18446744073709551615}}"#,
+                "shutdown.deadline_ms",
+            ),
+            (
+                r#"{"commit": {"publish_timeout_ms": 86400001}}"#,
+                "commit.publish_timeout_ms",
+            ),
+            (
+                r#"{"commit": {"source_commit_timeout_ms": 86400001}}"#,
+                "commit.source_commit_timeout_ms",
+            ),
+            (
+                r#"{"readiness": {"max_blocked_ms": 86400001}}"#,
+                "readiness.max_blocked_ms",
+            ),
+            (
+                r#"{"readiness": {"max_publish_failing_ms": 86400001}}"#,
+                "readiness.max_publish_failing_ms",
+            ),
+        ] {
+            assert_eq!(
+                parse(json),
+                Err(ConfigError::TooLong {
+                    field,
+                    max_ms: MAX_DURATION_MS
+                }),
+                "{json}"
+            );
+        }
+        // The bound itself is accepted.
+        assert_eq!(
+            parse(r#"{"retry": {"base_ms": 86400000, "cap_ms": 86400000}}"#),
+            Ok(())
         );
     }
 }

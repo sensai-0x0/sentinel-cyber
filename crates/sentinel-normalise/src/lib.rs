@@ -173,6 +173,23 @@ impl Registry {
         self.normalise(&record)
     }
 
+    /// Normalise an AMQP body that the transport routed as source type `routed_as`
+    /// (`raw.<source type>`). After the envelope parse and before any normaliser runs, a record
+    /// whose `sentinelsourcetype` differs is [`NormaliseError::SourceTypeMismatch`]. `None`: the
+    /// source built the envelope itself, so there is no routing to check.
+    pub fn normalise_slice_routed(
+        &self,
+        body: &[u8],
+        routed_as: Option<&str>,
+    ) -> Result<OcsfEvent, NormaliseError> {
+        self.check_size(body.len())?;
+        let record = RawRecordRef::parse_slice(body)?;
+        if routed_as.is_some_and(|routed| routed != record.sentinelsourcetype.as_str()) {
+            return Err(NormaliseError::SourceTypeMismatch);
+        }
+        self.normalise(&record)
+    }
+
     /// Normalise a parsed record. Its `data` must be within `max_record_bytes`.
     pub fn normalise(&self, record: &RawRecordRef<'_>) -> Result<OcsfEvent, NormaliseError> {
         self.check_size(record.data.get().len())?;

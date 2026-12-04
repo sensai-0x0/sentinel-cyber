@@ -79,7 +79,9 @@ impl<T> Batcher<T> {
 
     fn push(&mut self, item: T, limits: BatchLimits) {
         if self.deadline.is_none() {
-            self.deadline = Some(Instant::now() + limits.max_wait);
+            // `None` only for a `max_wait` too large to add (no valid config has one); the batch
+            // is then cut by size alone.
+            self.deadline = Instant::now().checked_add(limits.max_wait);
         }
         self.pending.push(item);
     }

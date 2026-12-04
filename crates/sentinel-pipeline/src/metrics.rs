@@ -74,12 +74,14 @@ impl Channel {
 #[derive(Debug, Default)]
 pub struct Metrics {
     records: [AtomicU64; 3],
-    dead_letters: [AtomicU64; 6],
+    dead_letters: [AtomicU64; DeadLetterKind::ALL.len()],
     blocked_nanos: [AtomicU64; 3],
     batches: AtomicU64,
     dispatched_records: AtomicU64,
     committed_records: AtomicU64,
     max_uncommitted_records: AtomicU64,
+    inflight_bytes: AtomicU64,
+    max_inflight_bytes: AtomicU64,
     epochs_committed: AtomicU64,
     publish_retries: AtomicU64,
     commit_retries: AtomicU64,
@@ -107,6 +109,14 @@ impl Metrics {
         }
     }
 
+    /// A dead letter republished under the last-resort `unpublishable` kind. Its original
+    /// kind was counted when the record was processed.
+    pub(crate) fn record_unpublishable(&self) {
+        if let Some(c) = self.dead_letters.get(DeadLetterKind::Unpublishable.index()) {
+            add(c, 1);
+        }
+    }
+
     pub(crate) fn record_blocked(&self, channel: Channel, waited: Duration) {
         if let Some(c) = self.blocked_nanos.get(channel.index()) {
             add(c, u64::try_from(waited.as_nanos()).unwrap_or(u64::MAX));
@@ -127,6 +137,17 @@ impl Metrics {
     pub(crate) fn record_commit(&self, records: u64) {
         add(&self.committed_records, records);
         add(&self.epochs_committed, 1);
+    }
+
+    /// Body bytes taken from the in-flight budget at dispatch.
+    pub(crate) fn record_bytes_dispatched(&self, bytes: u64) {
+        let held = self.inflight_bytes.fetch_add(bytes, Ordering::Relaxed) + bytes;
+        self.max_inflight_bytes.fetch_max(held, Ordering::Relaxed);
+    }
+
+    /// Body bytes given back when their epoch committed.
+    pub(crate) fn record_bytes_committed(&self, bytes: u64) {
+        self.inflight_bytes.fetch_sub(bytes, Ordering::Relaxed);
     }
 
     pub(crate) fn record_publish_retry(&self) {
@@ -151,6 +172,12 @@ impl Metrics {
     #[must_use]
     pub fn dead_letters(&self, kind: DeadLetterKind) -> u64 {
         self.dead_letters.get(kind.index()).map_or(0, get)
+    }
+
+    /// Dead letters that fell back to the `unpublishable` kind.
+    #[must_use]
+    pub fn unpublishable(&self) -> u64 {
+        self.dead_letters(DeadLetterKind::Unpublishable)
     }
 
     /// `sentinel_channel_blocked_seconds_total{channel}`.
@@ -187,6 +214,18 @@ impl Metrics {
     #[must_use]
     pub fn max_uncommitted_records(&self) -> u64 {
         get(&self.max_uncommitted_records)
+    }
+
+    /// Body bytes dispatched and not yet committed.
+    #[must_use]
+    pub fn inflight_bytes(&self) -> u64 {
+        get(&self.inflight_bytes)
+    }
+
+    /// The highest [`Metrics::inflight_bytes`] seen.
+    #[must_use]
+    pub fn max_inflight_bytes(&self) -> u64 {
+        get(&self.max_inflight_bytes)
     }
 
     #[must_use]

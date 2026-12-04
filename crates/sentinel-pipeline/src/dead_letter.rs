@@ -27,17 +27,22 @@ pub enum DeadLetterKind {
     Poison,
     /// A caught panic while processing this record. Replayable after a fix.
     InternalError,
+    /// The last resort: the sink could never publish this record's dead letter with its full
+    /// reason, so it went out with fixed, minimal headers naming only the original kind.
+    /// Inspect.
+    Unpublishable,
 }
 
 impl DeadLetterKind {
     /// Every kind, in metric order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Unsupported,
         Self::UnsupportedVersion,
         Self::Malformed,
         Self::Oversized,
         Self::Poison,
         Self::InternalError,
+        Self::Unpublishable,
     ];
 
     /// The header and metric label value.
@@ -50,6 +55,7 @@ impl DeadLetterKind {
             Self::Oversized => "oversized",
             Self::Poison => "poison",
             Self::InternalError => "internal_error",
+            Self::Unpublishable => "unpublishable",
         }
     }
 
@@ -63,6 +69,7 @@ impl DeadLetterKind {
             Self::Oversized => 3,
             Self::Poison => 4,
             Self::InternalError => 5,
+            Self::Unpublishable => 6,
         }
     }
 }
@@ -140,6 +147,13 @@ pub enum DeadLetterReason {
     /// A caught panic on a suspect record (its last delivery), processed in isolation.
     #[error("panic in the {stage} stage on the last delivery (delivery count {delivery_count})")]
     Poison { stage: Stage, delivery_count: u32 },
+    /// The sink could never publish the dead letter with its reason; it is republished with
+    /// fixed, minimal headers: this reason names only the original kind, and the stage is kept.
+    #[error("{original}")]
+    Unpublishable {
+        original: DeadLetterKind,
+        stage: Stage,
+    },
 }
 
 impl DeadLetterReason {
@@ -156,6 +170,7 @@ impl DeadLetterReason {
             Self::Oversized { .. } => DeadLetterKind::Oversized,
             Self::Panic { .. } => DeadLetterKind::InternalError,
             Self::Poison { .. } => DeadLetterKind::Poison,
+            Self::Unpublishable { .. } => DeadLetterKind::Unpublishable,
         }
     }
 
@@ -169,15 +184,34 @@ impl DeadLetterReason {
             | Self::WrongContentType { .. }
             | Self::Oversized { .. }
             | Self::RoutingKeyMismatch => Stage::Classify,
-            Self::Panic { stage } | Self::Poison { stage, .. } => *stage,
+            Self::Panic { stage }
+            | Self::Poison { stage, .. }
+            | Self::Unpublishable { stage, .. } => *stage,
         }
     }
 
-    /// `<kind>: <reason>`, the value of `x-sentinel-dead-letter-reason`.
+    /// `<kind>: <reason>`, the value of `x-sentinel-dead-letter-reason`, at most
+    /// [`MAX_REASON_BYTES`] bytes (cut on a character boundary), so it always fits a header.
     #[must_use]
     pub fn text(&self) -> String {
-        format!("{}: {self}", self.kind())
+        bounded(format!("{}: {self}", self.kind()))
     }
+}
+
+/// The longest reason text, in bytes. Every reason is content-free and far shorter; the bound is
+/// a second line of defence, so a header can never outgrow an AMQP frame.
+pub const MAX_REASON_BYTES: usize = 256;
+
+/// `text` cut to at most [`MAX_REASON_BYTES`] bytes on a character boundary.
+pub(crate) fn bounded(mut text: String) -> String {
+    if text.len() > MAX_REASON_BYTES {
+        let mut end = MAX_REASON_BYTES;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+    }
+    text
 }
 
 /// A record and why it was rejected. The record is kept whole: the dead-letter publish carries
@@ -199,6 +233,20 @@ impl DeadLetter {
     pub fn stage(&self) -> Stage {
         self.reason.stage()
     }
+
+    /// Replace the reason with the last-resort [`DeadLetterReason::Unpublishable`], keeping the
+    /// record, the original kind and the stage. `false` if it already was: there is nothing
+    /// smaller to fall back to.
+    pub fn fall_back_to_unpublishable(&mut self) -> bool {
+        if self.kind() == DeadLetterKind::Unpublishable {
+            return false;
+        }
+        self.reason = DeadLetterReason::Unpublishable {
+            original: self.kind(),
+            stage: self.stage(),
+        };
+        true
+    }
 }
 
 #[cfg(test)]
@@ -219,7 +267,8 @@ mod tests {
                 "malformed",
                 "oversized",
                 "poison",
-                "internal_error"
+                "internal_error",
+                "unpublishable"
             ]
         );
     }
@@ -234,6 +283,61 @@ mod tests {
             reason.text(),
             "oversized: record is 10 bytes, over the 9-byte limit"
         );
+    }
+
+    /// H2 (security review of plan 0007 P1): the reason header is bounded, so it always fits an
+    /// AMQP header frame, and it is cut on a character boundary, so it stays valid UTF-8.
+    #[test]
+    fn reason_text_is_bounded_on_a_char_boundary() {
+        assert_eq!(MAX_REASON_BYTES, 256);
+        let short = "malformed: x".to_owned();
+        assert_eq!(bounded(short.clone()), short);
+        let ascii = bounded("a".repeat(10_000));
+        assert_eq!(ascii.len(), MAX_REASON_BYTES);
+        // Two-byte characters straddle the limit at an odd offset.
+        let text = format!("x{}", "é".repeat(500));
+        let cut = bounded(text.clone());
+        assert!(cut.len() <= MAX_REASON_BYTES && cut.len() >= MAX_REASON_BYTES - 1);
+        assert!(text.starts_with(&cut));
+        let four = bounded("\u{1F600}".repeat(100));
+        assert_eq!(four.len(), 256);
+        assert!(four.chars().all(|c| c == '\u{1F600}'));
+    }
+
+    #[test]
+    fn every_reason_text_is_within_the_bound() {
+        let reasons = [
+            DeadLetterReason::Normalise(NormaliseError::TooLarge {
+                len: usize::MAX,
+                max: usize::MAX,
+            }),
+            DeadLetterReason::Oversized {
+                len: usize::MAX,
+                max: usize::MAX,
+            },
+            DeadLetterReason::Poison {
+                stage: Stage::Worker,
+                delivery_count: u32::MAX,
+            },
+            DeadLetterReason::UnsupportedUdmVersion { expected: "2" },
+        ];
+        for reason in reasons {
+            assert!(reason.text().len() <= MAX_REASON_BYTES, "{reason}");
+        }
+    }
+
+    #[test]
+    fn the_unpublishable_fallback_keeps_kind_and_stage_once() {
+        let mut letter = DeadLetter {
+            record: InputRecord::new(b"body".to_vec()),
+            reason: DeadLetterReason::MissingUdmVersion,
+        };
+        assert!(letter.fall_back_to_unpublishable());
+        assert_eq!(letter.kind(), DeadLetterKind::Unpublishable);
+        assert_eq!(letter.stage(), Stage::Classify);
+        assert_eq!(letter.reason.text(), "unpublishable: unsupported_version");
+        assert_eq!(letter.record.body, b"body");
+        assert!(!letter.fall_back_to_unpublishable(), "no second fallback");
     }
 
     #[test]

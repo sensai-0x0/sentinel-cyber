@@ -707,20 +707,24 @@ impl fmt::Display for SentinelSeverityId {
 }
 
 /// A source type key, e.g. `windows-security`: `^[a-z0-9]+(-[a-z0-9]+)*$`, the alphabet of
-/// the `RawRecord` `type` segment.
+/// the `RawRecord` `type` segment, at most [`SourceType::MAX_LEN`] bytes.
 ///
 /// Safe to embed in a routing key or a dead-letter reason: it cannot carry control or
-/// routing-wildcard characters.
+/// routing-wildcard characters, and it is short enough for an AMQP header.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct SourceType(String);
 
 /// Not a valid source type key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("source type must match ^[a-z0-9]+(-[a-z0-9]+)*$")]
+#[error("source type must match ^[a-z0-9]+(-[a-z0-9]+)*$ and be at most 64 bytes")]
 pub struct SourceTypeError;
 
 impl SourceType {
+    /// The longest source type, in bytes (the schema's `maxLength`). The key is attacker-chosen
+    /// and is echoed in routing keys and dead-letter reasons, so it must stay small.
+    pub const MAX_LEN: usize = 64;
+
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -729,6 +733,9 @@ impl SourceType {
     /// Whether `s` is a valid source type key.
     #[must_use]
     pub fn is_valid(s: &str) -> bool {
+        if s.len() > Self::MAX_LEN {
+            return false;
+        }
         let word = |w: &str| {
             !w.is_empty()
                 && w.bytes()
@@ -1088,6 +1095,21 @@ mod tests {
             "a1_b2",
         ] {
             assert!(SourceType::try_from(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    /// A source type is embedded in routing keys and dead-letter reasons, so it is bounded:
+    /// 64 bytes, as in the schema (`maxLength`).
+    #[test]
+    fn source_types_are_at_most_64_bytes() {
+        assert_eq!(SourceType::MAX_LEN, 64);
+        let longest = "a".repeat(64);
+        assert!(SourceType::try_from(longest.as_str()).is_ok());
+        let hyphenated = format!("{}-b", "a".repeat(63));
+        assert_eq!(hyphenated.len(), 65);
+        for bad in ["a".repeat(65), hyphenated, "a-".repeat(100_000) + "a"] {
+            assert!(!SourceType::is_valid(&bad), "{} bytes", bad.len());
+            assert!(SourceType::try_from(bad).is_err());
         }
     }
 

@@ -16,10 +16,17 @@ pub enum SinkHealth {
     Reconnecting,
 }
 
-/// A publish failure. Every one is retried; nothing is committed while it persists.
+/// A publish failure. Every one but [`SinkError::Unpublishable`] is transient and retried;
+/// nothing is committed while it persists.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum SinkError {
+    /// Item `index` of the call can never be published as given (for example, its headers do
+    /// not fit a frame). Permanent: the same item fails the same way on every retry. No item of
+    /// the call counts as confirmed; the pipeline replaces or gives up on that item and calls
+    /// again with all of them.
+    #[error("item {index} can never be published as given")]
+    Unpublishable { index: usize },
     #[error("sink is disconnected")]
     Disconnected,
     #[error("{operation} timed out after {after:?}")]
@@ -44,6 +51,14 @@ pub enum SinkError {
     },
 }
 
+impl SinkError {
+    /// Whether retrying the same call can never succeed.
+    #[must_use]
+    pub const fn is_permanent(&self) -> bool {
+        matches!(self, Self::Unpublishable { .. })
+    }
+}
+
 /// Where an epoch's dead letters and messages are published.
 ///
 /// Each call returns `Ok` only once **every** item it was given is durable downstream (all
@@ -54,7 +69,9 @@ pub trait Sink: Send {
     /// What the pipeline publishes (`IncidentMessage` from phase P5 on).
     type Message: Send + Sync + 'static;
 
-    /// Publish dead letters with their typed reasons and await every confirm.
+    /// Publish dead letters with their typed reasons and await every confirm. A dead letter
+    /// of kind [`crate::DeadLetterKind::Unpublishable`] is the last resort: publish it with
+    /// fixed, minimal headers (kind, stage and its short reason) and the original body.
     fn publish_dead_letters(
         &mut self,
         letters: &[DeadLetter],
