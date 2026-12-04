@@ -1,0 +1,25 @@
+{
+  "id": "fp-lat-ntlm-network-logon",
+  "version": 1,
+  "layer": "behavioural",
+  "title": "Network logon authenticated with NTLM",
+  "description": "A successful network logon (logon type 3) authenticated with NTLM, by a user that is neither anonymous nor a machine account. Pass the hash produces exactly this, but so does much legitimate NTLM traffic, so this is a sequence step only and makes no finding alone.",
+  "attack": [{ "technique": "T1550.002", "tactic": "TA0008" }],
+  "confidence": 30,
+  "severity_floor": "low",
+  "references": ["https://attack.mitre.org/techniques/T1550/002"],
+  "match": {
+    "class": "authentication",
+    "activity": ["logon"],
+    "all": [
+      { "field": "logon_type_id", "op": "equals", "value": 3 },
+      { "field": "auth_protocol_id", "op": "equals", "value": 1 },
+      { "field": "status_id", "op": "equals", "value": 1 }
+    ],
+    "none": [
+      { "field": "user.name", "op": "ends_with_ci", "value": "$" },
+      { "field": "user.name", "op": "equals_ci", "value": "anonymous logon" }
+    ]
+  },
+  "step_only": true
+}

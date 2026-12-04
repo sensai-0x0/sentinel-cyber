@@ -1,0 +1,86 @@
+{
+  "$comment": "Fingerprint coverage (plan 0007 section 4.4): each rule's true-positive and true-negative events in scenarios under siem/incoming/synthetic/scenarios/. Read only by the fingerprints gate (scripts/fingerprints/check_rules.py) and detection-auditor; never by the runtime. A true negative is an event of the rule's own kind that the rule must not match. A rule with no true negative yet says why in gap.",
+  "rules": {
+    "fp-c2-indicator-ip": {
+      "true_positive": [
+        { "scenario": "ws-to-dc-credential-theft", "events": ["evt--ce5d9004-e9a0-50e9-9f94-a0a89f410fff"] }
+      ],
+      "true_negative": [],
+      "gap": "The scenario's only network connection is the C2 one. Needs an outbound connection to an address that is not in the intel feed (for example 198.51.100.0/24 on 443 from a browser), and an inbound connection whose source is not an indicator."
+    },
+    "fp-cred-lsass-dump-command": {
+      "true_positive": [
+        { "scenario": "ws-to-dc-credential-theft", "events": ["evt--0674c5e2-91c4-514c-b186-c75a0cf29a2e"] }
+      ],
+      "true_negative": [
+        {
+          "scenario": "ws-to-dc-credential-theft",
+          "events": [
+            "evt--52a343b6-90c2-56c6-8f89-dec425e1c40f",
+            "evt--e1efead9-03ac-5c83-9cd1-9e386c89c14d",
+            "evt--9e321644-213a-567a-b8af-4a0736790246"
+          ]
+        }
+      ]
+    },
+    "fp-cred-lsass-memory-access": {
+      "true_positive": [
+        { "scenario": "ws-to-dc-credential-theft", "events": ["evt--8cbfd19f-29b4-5556-9c89-b761c7a67e61"] }
+      ],
+      "true_negative": [],
+      "gap": "The scenario's only process-open event is the LSASS read. Needs a query-only open of lsass.exe (0x1000, as security tools do), and the admin's procdump opening w3wp.exe with full access."
+    },
+    "fp-exec-powershell-encoded-command": {
+      "true_positive": [
+        { "scenario": "ws-to-dc-credential-theft", "events": ["evt--9e321644-213a-567a-b8af-4a0736790246"] }
+      ],
+      "true_negative": [
+        {
+          "scenario": "ws-to-dc-credential-theft",
+          "events": [
+            "evt--e1efead9-03ac-5c83-9cd1-9e386c89c14d",
+            "evt--52a343b6-90c2-56c6-8f89-dec425e1c40f",
+            "evt--0674c5e2-91c4-514c-b186-c75a0cf29a2e"
+          ]
+        }
+      ]
+    },
+    "fp-exec-windows-service-install": {
+      "true_positive": [
+        { "scenario": "ws-to-dc-credential-theft", "events": ["evt--d0748dd3-3cd8-5411-bd7e-279315d02391"] }
+      ],
+      "true_negative": [],
+      "gap": "The scenario's only service event is the PSEXESVC install, and this step matches every install by design. Needs a service start, stop or reconfigure that is not a create."
+    },
+    "fp-lat-admin-share-access": {
+      "true_positive": [
+        { "scenario": "ws-to-dc-credential-theft", "events": ["evt--10e0b84e-f78d-5683-941f-a2c55707b3be"] }
+      ],
+      "true_negative": [],
+      "gap": "The scenario's only SMB event is the ADMIN$ access. Needs SMB access to IPC$, SYSVOL and a named file share (for example the backup job on SRV-FILES01)."
+    },
+    "fp-lat-ntlm-network-logon": {
+      "true_positive": [
+        { "scenario": "ws-to-dc-credential-theft", "events": ["evt--b351eb4e-5043-59e3-be1b-533769b93f67"] }
+      ],
+      "true_negative": [
+        { "scenario": "ws-to-dc-credential-theft", "events": ["evt--e2b385a3-db24-5bb5-8fe6-95f5ba947d3e"] }
+      ]
+    },
+    "fp-lateral-admin-share-psexec": {
+      "true_positive": [
+        {
+          "scenario": "ws-to-dc-credential-theft",
+          "events": [
+            "evt--b351eb4e-5043-59e3-be1b-533769b93f67",
+            "evt--10e0b84e-f78d-5683-941f-a2c55707b3be",
+            "evt--d0748dd3-3cd8-5411-bd7e-279315d02391"
+          ]
+        }
+      ],
+      "true_negative": [
+        { "scenario": "ws-to-dc-credential-theft", "events": ["evt--e2b385a3-db24-5bb5-8fe6-95f5ba947d3e"] }
+      ]
+    }
+  }
+}
