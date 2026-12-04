@@ -11,7 +11,7 @@ A dataset is passed along (to the pipeline, a replay, another team) only after t
    `verdict` are also ordinary telemetry in some sources (a proxy's or an intel feed's own
    verdict); they are treated as labels and removed, failing closed, except inside source-native
    content (`data`, `raw_data`, `unmapped`) where the record's own source input contract
-   declares that property at that path.
+   declares that property at that path, and only if that content matches the contract.
    Strings are checked too, after dropping invisible characters (Cc, Cf, Mn, Me): a scenario ID
    or catalogue name in any case, with any separator or none at all; a label key written as
    `key=value`, `"key":` or `<key>` (quotes may be escaped, `\\"`, `&quot;`, `\\u0022`, or
@@ -1169,13 +1169,25 @@ class Redactor:
         return kept
 
     def record(
-        self, record: dict[str, Any], kind: str
+        self,
+        record: dict[str, Any],
+        kind: str,
+        conforms: Callable[[str, Json], bool] | None = None,
     ) -> tuple[dict[str, Any], list[tuple[str, str]]]:
+        """Redact one record. A source contract's weak words are telemetry in the source content
+        only if `conforms(source, content)`: a record cannot borrow another source's exemptions
+        by naming it (N5). Without `conforms`, no exemption applies."""
         hits: list[tuple[str, str]] = []
         top: dict[str, Any] = {}
         source_content = SOURCE_CONTENT.get(kind, frozenset())
         source = source_name(record, kind)
-        telemetry = self._telemetry.get(source, Telemetry()) if source else Telemetry()
+        telemetry = Telemetry()
+        if (
+            source in self._telemetry
+            and conforms is not None
+            and conforms(source, source_document(record, kind))
+        ):
+            telemetry = self._telemetry[source]
         for name, child in record.items():
             key = canon(name)
             is_extension_label = key.startswith("sentinel") and key not in SENTINEL_EXTENSIONS
@@ -1191,6 +1203,32 @@ class Redactor:
             inside = telemetry if key in source_content else None
             top[name] = self.walk(child, [name], hits, telemetry=inside)
         return top, hits
+
+
+def source_document(record: dict[str, Any], kind: str) -> Json:
+    """The source's own record, as its input contract describes it: a raw record's `data` (or
+    `data_base64` decoded), an event's `raw_data` parsed. None if there is none or it cannot be
+    read; the redaction reports that separately."""
+    if kind == "raw":
+        if "data" in record or "data_base64" not in record:
+            return record.get("data")
+        text = record["data_base64"]
+        try:
+            text = base64.b64decode(str(text), validate=True).decode("utf-8")
+        except (binascii.Error, UnicodeDecodeError):
+            return None
+    elif kind == "event":
+        text = record.get("raw_data")
+    else:
+        return None
+    if not isinstance(text, str):
+        return None
+    try:
+        document = parse_json(text.lstrip(JSON_LEAD))
+        scan(document)
+    except (ValueError, RecordError):
+        return None
+    return document
 
 
 def source_name(record: dict[str, Any], kind: str) -> str | None:
@@ -1254,6 +1292,18 @@ class Checker:
         if validator is not None or len(self._sources) < MAX_FINDINGS:
             self._sources[name] = validator
         return validator
+
+    def conforms(self, name: str, document: Json) -> bool:
+        """Whether `document` (a record's source content) matches the input contract of the
+        source type `name`: only then may that contract's weak words be telemetry in it (N5).
+        False if there is no contract, or it cannot be read (fail closed)."""
+        if not isinstance(document, dict):
+            return False
+        try:
+            validator = self.source(name)
+        except RecordError:
+            return False
+        return validator is not None and validator.is_valid(document)
 
 
 def kind_of(record: dict[str, Any]) -> str:
@@ -1868,7 +1918,7 @@ def handle_record(
     strict: bool,
 ) -> str | None:
     """Redact and check one record. The line to write, or None if it is rejected."""
-    redacted, hits = redactor.record(record, kind)
+    redacted, hits = redactor.record(record, kind, checker.conforms)
     if kind == "raw":
         keep = check_raw(redacted, checker, report, where, strict=strict)
     elif kind == "event":

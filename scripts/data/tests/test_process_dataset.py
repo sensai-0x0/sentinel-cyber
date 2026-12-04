@@ -1680,3 +1680,37 @@ def test_folding_non_ascii_text_is_bounded_in_memory() -> None:
     finally:
         tracemalloc.stop()
     assert peak < 30 * len(text)  # strings only: no per-character objects
+
+
+# --- review 5 N5: a record borrows no other source's exemptions --------------------------------
+_PROXY = {
+    "type": "object",
+    "required": ["url"],
+    "properties": {"url": {"type": "string"}, "verdict": {"type": "string"}},
+}
+
+
+def _as_proxy(record: dict[str, Any]) -> dict[str, Any]:
+    record["sentinelsourcetype"] = "web-proxy"
+    record["type"] = record["type"].replace(".sysmon.", ".web-proxy.")
+    return record
+
+
+def test_exemptions_apply_only_to_data_that_matches_the_contract(tmp_path: Path) -> None:
+    sources = _contracts(tmp_path, sysmon={"type": "object"}, **{"web-proxy": _PROXY})
+    borrowed = _as_proxy(copy.deepcopy(RAW))  # sysmon data claiming to be a proxy's: no `url`
+    borrowed["data"]["verdict"] = "made-up"
+    borrowed["data"]["winlog"]["event_data"]["Message"] = "action=block verdict=made-up"
+    conforming = _as_proxy(copy.deepcopy(RAW))
+    conforming["data"] = {"url": "https://www.example/", "verdict": "allowed"}
+    event = copy.deepcopy(EVENT)
+    event["metadata"]["log_provider"] = "web-proxy"
+    inner = json.loads(event["raw_data"])
+    inner["verdict"] = "made-up"
+    event["raw_data"] = json.dumps(inner)
+    _, _, clean = _run(tmp_path, [borrowed, conforming, event], "--source-schemas", str(sources))
+    assert len(clean) == 3
+    assert "verdict" not in clean[0]["data"]
+    assert clean[0]["data"]["winlog"]["event_data"]["Message"] == pd.REDACTED
+    assert clean[1]["data"] == {"url": "https://www.example/", "verdict": "allowed"}
+    assert "verdict" not in json.loads(clean[2]["raw_data"])

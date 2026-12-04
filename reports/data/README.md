@@ -75,6 +75,10 @@ them quotes the input.
 The "Redactions" table names what was removed or replaced, and where:
 
 - `label-key`: a key that names a label (e.g. `scenario_id`), removed with its value.
+  The bare words `scenario`, `malicious` and `verdict` are kept only inside the source's own
+  content (`data`, `raw_data`, `unmapped`), where its input contract declares them, and only if
+  that content matches the contract (a raw record's `data`, an event's parsed `raw_data`). A record
+  that names another source cannot borrow that source's exemptions, with or without `--strict`.
 - `label-extension`: a CloudEvents attribute that carries a label (e.g. `sentinelscenario`), removed.
 - `label-entry`: an entry of `metadata.labels` that is a label, removed. An entry that joins several
   with `,`, `;` or `|` is removed if any part is a label.
