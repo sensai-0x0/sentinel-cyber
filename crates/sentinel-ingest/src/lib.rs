@@ -5,7 +5,8 @@
 //!
 //! Transport: the client sends Basic credentials, so it is built only for `https`, or for plain
 //! `http` to a loopback host (a local container). `OpenSearchConfig::allow_insecure_http` (default
-//! off, development only) admits plain `http` to any host.
+//! off, development only) admits plain `http` to any host. Over plain `http` the client ignores
+//! any proxy from the environment (`HTTP_PROXY`), which would receive the credentials in clear.
 //!
 //! Logging: this crate emits `tracing` events and spans only. The service binary installs the
 //! subscriber with `sentinel_log::init`, which writes them as normalised JSON lines
@@ -31,11 +32,31 @@ pub struct OpenSearchConfig {
     pub allow_insecure_http: bool,
 }
 
-// Hand-written so the password never reaches logs via `{:?}`.
+impl OpenSearchConfig {
+    /// A configuration with [`OpenSearchConfig::allow_insecure_http`] off, its default.
+    #[must_use]
+    pub fn new(url: Url, username: String, password: String) -> Self {
+        Self {
+            url,
+            username,
+            password,
+            allow_insecure_http: false,
+        }
+    }
+}
+
+// Hand-written so no credential reaches logs via `{:?}`: the password is withheld, and the URL is
+// shown by scheme, host and port only (its user info, path and query can hold credentials).
 impl std::fmt::Debug for OpenSearchConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let url = format!(
+            "{}://{}:{}",
+            self.url.scheme(),
+            self.url.host().map_or_else(String::new, |h| h.to_string()),
+            self.url.port_or_known_default().unwrap_or(0),
+        );
         f.debug_struct("OpenSearchConfig")
-            .field("url", &self.url.as_str())
+            .field("url", &url)
             .field("username", &self.username)
             .field("password", &"<redacted>")
             .field("allow_insecure_http", &self.allow_insecure_http)
@@ -92,15 +113,18 @@ pub fn client(config: &OpenSearchConfig) -> Result<OpenSearch, IngestError> {
         tracing::warn!("OpenSearch URL is not https; credentials would cross the network in clear");
     }
     let pool = SingleNodeConnectionPool::new(config.url.clone());
-    let transport = TransportBuilder::new(pool)
-        .auth(Credentials::Basic(
-            config.username.clone(),
-            config.password.clone(),
-        ))
-        .build()
-        .inspect_err(|_| {
-            tracing::error!(reason = "transport_build", "OpenSearch client not built");
-        })?;
+    let mut builder = TransportBuilder::new(pool).auth(Credentials::Basic(
+        config.username.clone(),
+        config.password.clone(),
+    ));
+    if config.url.scheme() != "https" {
+        // A proxy from the environment (`HTTP_PROXY`) would receive the Basic credentials in
+        // clear and could be anywhere. Over https a proxy only tunnels the encrypted connection.
+        builder = builder.disable_proxy();
+    }
+    let transport = builder.build().inspect_err(|_| {
+        tracing::error!(reason = "transport_build", "OpenSearch client not built");
+    })?;
     tracing::info!("OpenSearch client built");
     Ok(OpenSearch::new(transport))
 }
@@ -161,6 +185,45 @@ mod tests {
             rendered.contains("allow_insecure_http: false"),
             "{rendered}"
         );
+    }
+
+    /// Re-review L-6: `Debug` names the cluster by scheme, host and port only: never the URL's
+    /// user info, path or query (`?token=`).
+    #[test]
+    fn debug_shows_only_scheme_host_and_port() {
+        let mut with_userinfo = config(
+            "https://siem.corp.example:9200/base?token=s3cr3t#frag",
+            false,
+        );
+        with_userinfo.url.set_username("svc").unwrap();
+        with_userinfo.url.set_password(Some("hunter3")).unwrap();
+        let rendered = format!("{with_userinfo:?}");
+        assert!(
+            rendered.contains(r#"url: "https://siem.corp.example:9200""#),
+            "{rendered}"
+        );
+        for leak in [
+            "svc", "hunter3", "s3cr3t", "token", "base", "frag", "hunter2",
+        ] {
+            assert!(!rendered.contains(leak), "{leak} in {rendered}");
+        }
+        let default_port = format!("{:?}", config("https://[2001:db8::1]/", false));
+        assert!(
+            default_port.contains(r#"url: "https://[2001:db8::1]:443""#),
+            "{default_port}"
+        );
+    }
+
+    /// The constructor leaves the development-only flag off.
+    #[test]
+    fn new_config_refuses_insecure_http() {
+        let config = OpenSearchConfig::new(
+            Url::parse("http://siem.corp.example:9200").unwrap(),
+            "admin".into(),
+            "example".into(),
+        );
+        assert!(!config.allow_insecure_http);
+        assert!(captured(|| client(&config)).0.is_err());
     }
 
     #[test]

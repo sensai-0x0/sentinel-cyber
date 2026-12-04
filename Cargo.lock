@@ -2694,6 +2694,7 @@ dependencies = [
  "jsonschema",
  "proptest",
  "pyo3",
+ "regex-syntax",
  "serde",
  "serde_json",
  "thiserror",

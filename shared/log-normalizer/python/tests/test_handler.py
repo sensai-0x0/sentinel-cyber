@@ -14,6 +14,8 @@ import pytest
 from jsonschema import Draft202012Validator
 
 from sentinel_log import SentinelHandler, configure
+from sentinel_log._native import MAX_ATTRIBUTES, MAX_INPUT_BYTES
+from sentinel_log.handler import raw_json
 
 SCHEMA = Path(__file__).resolve().parents[4] / "schemas" / "log" / "v1" / "log-record.schema.json"
 VALIDATOR = Draft202012Validator(json.loads(SCHEMA.read_text(encoding="utf-8")))
@@ -330,6 +332,32 @@ def test_worst_case_input_stays_under_the_cap(
     assert record["attributes"]["sentinel.log.truncated"] is True
     assert record["attributes"]["k00_" + "a" * 58] == "<str withheld>"
     assert len(record["body"]) == 1025
+
+
+def test_keys_the_normaliser_would_drop_are_not_sent() -> None:
+    # Re-review L-5: ASCII control characters escape to six bytes each, so 32 such keys with
+    # values just under the withholding size pushed the input over the cap. Only keys the
+    # normaliser accepts (lowercase dotted words) are sent; the rest are only counted.
+    fields: dict[str, object] = {
+        "\x01" * 62 + f"{n:02}": "\U0001f600" * 85 for n in range(MAX_ATTRIBUTES)
+    }
+    fields.update(
+        {
+            "name": "\U0001f600" * 200,
+            "msg": "\U0001f600" * 5_000,
+            "levelno": logging.CRITICAL,
+            "trace_id": "\U0001f600" * 400,
+            "span_id": "\U0001f600" * 400,
+            "Upper": 1,
+            "a..b": 2,
+            "1st": 3,
+            "ok.key_1": 4,
+        }
+    )
+    raw = json.loads(raw_json(logging.makeLogRecord(fields)))
+    assert len(raw_json(logging.makeLogRecord(fields)).encode()) <= MAX_INPUT_BYTES
+    assert raw["attributes"] == {"ok.key_1": 4}
+    assert raw["dropped_attributes"] == MAX_ATTRIBUTES + 3
 
 
 def test_exception_type_survives_a_full_set_of_extras(

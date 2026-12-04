@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Map, Number, Value};
 
 use crate::record::{LOG_VERSION, LogRecord, Resource, Severity};
-use crate::secrets::secret_spans;
+use crate::secrets::{SECRET_STEMS, secret_spans};
 
 /// Longest body kept, in characters. Longer bodies are cut on a character boundary.
 pub const MAX_BODY_CHARS: usize = 1024;
@@ -279,9 +279,11 @@ fn format_time(t: DateTime<Utc>) -> String {
 /// Characters other than controls that are invisible or reorder text: every Unicode 16 format
 /// character (general category Cf: soft hyphen, bidi marks and isolates, zero-width characters,
 /// invisible operators, interlinear annotation, tag characters, …), the line and paragraph
-/// separators, and the fillers that render as nothing (combining grapheme joiner, Hangul fillers,
-/// Khmer inherent vowels, Mongolian variation selectors). Inclusive ranges, sorted. The schema's
-/// `SafeText` pattern refuses the same set (`schemas/log/v1/log-record.schema.json`).
+/// separators, and every `Default_Ignorable_Code_Point` (combining grapheme joiner, Hangul fillers,
+/// Khmer inherent vowels, variation selectors, used to smuggle text past a reader, and the
+/// unassigned default-ignorable ranges, which a later Unicode version may fill). Inclusive ranges,
+/// sorted. `tests/schema.rs` checks the set against the Unicode tables. The schema's `SafeText`
+/// pattern refuses the same set (`schemas/log/v1/log-record.schema.json`).
 const INVISIBLE: &[(char, char)] = &[
     ('\u{00AD}', '\u{00AD}'),
     ('\u{034F}', '\u{034F}'),
@@ -298,15 +300,16 @@ const INVISIBLE: &[(char, char)] = &[
     ('\u{2028}', '\u{202E}'),
     ('\u{2060}', '\u{206F}'),
     ('\u{3164}', '\u{3164}'),
+    ('\u{FE00}', '\u{FE0F}'),
     ('\u{FEFF}', '\u{FEFF}'),
     ('\u{FFA0}', '\u{FFA0}'),
-    ('\u{FFF9}', '\u{FFFB}'),
+    ('\u{FFF0}', '\u{FFFB}'),
     ('\u{110BD}', '\u{110BD}'),
     ('\u{110CD}', '\u{110CD}'),
     ('\u{13430}', '\u{1343F}'),
     ('\u{1BCA0}', '\u{1BCA3}'),
     ('\u{1D173}', '\u{1D17A}'),
-    ('\u{E0000}', '\u{E007F}'),
+    ('\u{E0000}', '\u{E0FFF}'),
 ];
 
 /// Characters that can forge lines, hide text or reorder it on a terminal.
@@ -344,7 +347,7 @@ fn clean_text(s: &str, max: usize, withhold: Withhold, flags: &mut Flags) -> Str
             chars.push(c);
         }
     }
-    let spans = secret_spans(&chars);
+    let spans = secret_spans(&chars, chars.len() >= max + SECRET_SCAN_SLACK);
     if !spans.is_empty() {
         flags.redacted = true;
         if withhold == Withhold::Value {
@@ -404,24 +407,6 @@ fn valid_key(key: &str) -> bool {
         })
 }
 
-/// Stems that mark a secret, matched as substrings of the key with `.` and `_` removed, so
-/// `accesstoken`, `pass_word`, `api_key` and `session_id` all match.
-const SECRET_STEMS: &[&str] = &[
-    "password",
-    "passwd",
-    "passphrase",
-    "secret",
-    "token",
-    "apikey",
-    "privatekey",
-    "accesskey",
-    "signingkey",
-    "sessionid",
-    "credential",
-    "cookie",
-    "bearer",
-    "authorization",
-];
 /// Short stems, matched as substrings of one `_`/`.` word only: across words they would match by
 /// accident (`ids_needed` holds `dsn`, `group_assignments` holds `pass`).
 const SHORT_SECRET_STEMS: &[&str] = &["pass", "pwd", "auth", "jwt", "dsn"];
@@ -452,25 +437,49 @@ const CONTENT_WORDS: &[&str] = &[
     "prompt",
     "url",
 ];
-/// Whole `.` segments that name event content but whose words alone are too common.
-const CONTENT_SEGMENTS: &[&str] = &["data", "record", "user_agent", "event_data", "data_base64"];
-/// Words that name label material: ground truth, the simulator seed, verdicts and indicators
-/// (rules/security.md, "Labels are secrets too").
-const LABEL_WORDS: &[&str] = &[
+/// Whole `.` segments that name event content but whose words alone are too common
+/// (`message_id`, `msg_count` and `text_len` stay).
+const CONTENT_SEGMENTS: &[&str] = &[
+    "data",
+    "record",
+    "user_agent",
+    "http_user_agent",
+    "event_data",
+    "data_base64",
+    "message",
+    "msg",
+    "text",
+];
+/// Stems that name label material: ground truth, the simulator seed and random state, verdicts
+/// and indicators (rules/security.md, "Labels are secrets too"). Matched inside each word
+/// (`randomseed`, `scenarioid`); [`LABEL_JOINED_STEMS`] across words too. Not every stem across
+/// words: `use_edge` would hold `seed`.
+const LABEL_STEMS: &[&str] = &[
     "seed",
     "scenario",
-    "scenarios",
-    "ground",
-    "truth",
+    "groundtruth",
+    "randomstate",
     "label",
-    "labels",
-    "expected",
     "verdict",
-    "verdicts",
     "malicious",
     "planted",
     "indicator",
-    "indicators",
+];
+/// Label stems of two words, matched in the key with `.` and `_` removed (`ground_truth`,
+/// `random_state`).
+const LABEL_JOINED_STEMS: &[&str] = &["groundtruth", "randomstate"];
+/// Label words too short to match inside other words: `rng` (random generator state), `ioc`.
+const LABEL_WORDS: &[&str] = &["ground", "truth", "expected", "rng", "ioc", "iocs"];
+/// Whole words that name a secret without a stem above.
+const SECRET_WORDS: &[&str] = &["signature"];
+/// Words before a last word `key` that name a lookup key, not key material.
+const NOT_SECRET_KEY_KINDS: &[&str] = &[
+    "routing",
+    "partition",
+    "sort",
+    "cache",
+    "idempotency",
+    "dedup",
 ];
 
 /// Whether the value under `key` is withheld whatever it is. `value` only matters for a token
@@ -486,10 +495,25 @@ fn redact_key(key: &str, value: &Value) -> bool {
         || words.iter().any(|w| {
             !NOT_SECRET_WORDS.contains(w) && SHORT_SECRET_STEMS.iter().any(|s| w.contains(s))
         })
-        || words
-            .iter()
-            .any(|w| CONTENT_WORDS.contains(w) || LABEL_WORDS.contains(w))
+        || key_material(&words)
+        || words.iter().any(|w| {
+            SECRET_WORDS.contains(w)
+                || CONTENT_WORDS.contains(w)
+                || LABEL_WORDS.contains(w)
+                || LABEL_STEMS.iter().any(|s| w.contains(s))
+        })
+        || LABEL_JOINED_STEMS.iter().any(|s| joined.contains(s))
         || key.split('.').any(|seg| CONTENT_SEGMENTS.contains(&seg))
+}
+
+/// A key whose last word is `key` (`encryption_key`, `ssh_key`, `hmac_key`, `key`), unless the
+/// word before names a lookup key (`routing_key`, `sort_key`).
+fn key_material(words: &[&str]) -> bool {
+    match words {
+        [.., before, "key"] => !NOT_SECRET_KEY_KINDS.contains(before),
+        [.., "key"] => true,
+        _ => false,
+    }
 }
 
 fn clean_attributes(input: Map<String, Value>, flags: &mut Flags) -> BTreeMap<String, Value> {
@@ -637,6 +661,55 @@ mod tests {
             assert!(!redact_key(key, &Value::from(512)), "{key} redacted");
         }
         assert!(redact_key("access_tokens", &text));
+    }
+
+    /// Re-review L-4: label stems inside words, more seed and indicator names, keys whose last
+    /// word is `key`, signatures, and content segments; and their look-alikes.
+    #[test]
+    fn key_material_seeds_indicators_and_content_segments_are_redacted() {
+        let text = Value::from("x");
+        for key in [
+            "groundtruth",
+            "randomseed",
+            "random_seed",
+            "random_state",
+            "rng",
+            "rng_state",
+            "ioc",
+            "iocs",
+            "ioc_list",
+            "encryption_key",
+            "ssh_key",
+            "master_key",
+            "hmac_key",
+            "key",
+            "signature",
+            "request_signature",
+            "message",
+            "msg",
+            "text",
+            "http_user_agent",
+            "email.text",
+        ] {
+            assert!(redact_key(key, &text), "{key} kept");
+        }
+        for key in [
+            "message_id",
+            "msg_count",
+            "text_len",
+            "key_id",
+            "keys_loaded",
+            "routing_key",
+            "partition_key",
+            "sort_key",
+            "cache_key",
+            "idempotency_key",
+            "background_task",
+            "strong_count",
+            "succeeded",
+        ] {
+            assert!(!redact_key(key, &text), "{key} redacted");
+        }
     }
 
     fn value_after(s: &str) -> (Value, Flags) {
