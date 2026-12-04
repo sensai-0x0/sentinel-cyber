@@ -223,9 +223,6 @@ KEY_PARTS = re.compile(r"[./:\\]")
 # U+061C), combining mark (Mn, Me), the braille blank and the Hangul fillers.
 _INVISIBLE_CATEGORIES = frozenset({"Cc", "Cf", "Mn", "Me"})
 _INVISIBLE_EXTRA = frozenset({0x2800, 0x115F, 0x1160, 0x3164, 0xFFA0})
-_ASCII_INVISIBLE = (*range(0x20), 0x7F)
-_ASCII_DROP: dict[int, int | None] = dict.fromkeys(_ASCII_INVISIBLE)
-_ASCII_SPACE: dict[int, int | None] = dict.fromkeys(_ASCII_INVISIBLE, ord(" "))
 # Every dash reads as `-`: hyphens, en/em dashes, minus signs, small and full-width hyphens.
 # `_` is read as `-` too.
 _DASHES: dict[int, int | None] = {
@@ -235,6 +232,33 @@ _DASHES: dict[int, int | None] = {
 }
 # Percent-encoded `-` and `_` (after case folding).
 _PERCENT_DASHES = ("%2d", "%5f")
+# NFKC can make text far longer: U+FDFA is one code point and 18 after NFKC, so a 4 MiB record of
+# it folds to ~70 MiB (and peaked at 1.6 GB when folded per character). Natural text in any script
+# grows at most about 3 times through NFKC, case folding and NFKD (a Hangul syllable becomes three
+# jamo, a Vietnamese letter a base and two marks). A string that grows past 4 times its length plus
+# 64 code points (room for a ligature or a U+FDFA inside a sentence) is refused, and its record
+# with it (`record-normalisation-expansion`, N3).
+MAX_FOLD_GROWTH = 4
+FOLD_GROWTH_SLACK = 64
+# A translate table remembers at most this many code points (there are 1.1 million).
+FOLD_TABLE_CACHE = 65_536
+
+
+class _FoldTable(dict[int, int | None]):
+    """A `str.translate` table worked out per code point on first use (`rule`), so folding is one
+    C-level pass with no per-character Python objects."""
+
+    def __init__(self, rule: Callable[[int], int | None]) -> None:
+        super().__init__()
+        self._rule = rule
+
+    def __missing__(self, code: int) -> int | None:
+        value = self._rule(code)
+        if len(self) < FOLD_TABLE_CACHE:
+            self[code] = value
+        return value
+
+
 # The label keys Sentinel knows by name: fixed vocabulary, used when reporting a redaction.
 LABEL_KEYS = frozenset(
     {
@@ -641,8 +665,7 @@ def _declared(
 
 def canon(name: str) -> str:
     """The canonical form of a key: NFKC, case-folded, letters and digits only (see LABEL_*)."""
-    folded = unicodedata.normalize("NFKD", unicodedata.normalize("NFKC", name).casefold())
-    return "".join(c for c in folded.translate(_INVISIBLE_LETTERS) if c.isalnum())
+    return decompose(name).translate(_CANON)
 
 
 def label_rule(key: str) -> str | None:
@@ -854,29 +877,63 @@ def invisible(char: str) -> bool:
     return unicodedata.category(char) in _INVISIBLE_CATEGORIES or ord(char) in _INVISIBLE_EXTRA
 
 
-def fold_value(text: str, *, invisible_as: str = "") -> str:
-    """A string as label values are matched: NFKC, case-folded, invisible characters (controls,
-    format characters, combining marks; see `invisible`) dropped, every dash and `_` (also
-    percent-encoded) read as `-` (so `B02_Support_Escalation`, `b02\u2013support` and `SCN__...`
-    match). With `invisible_as=" "` invisible characters read as a space instead (`folds`)."""
-    folded = unicodedata.normalize("NFKC", text).casefold()
-    if folded.isascii():
-        folded = folded.translate(_ASCII_SPACE if invisible_as else _ASCII_DROP)
-    else:
-        decomposed = unicodedata.normalize("NFKD", folded)
-        folded = "".join(invisible_as if invisible(c) else c for c in decomposed)
-    folded = folded.translate(_DASHES)
+def _folded_as(invisible_as: int | None) -> Callable[[int], int | None]:
+    def rule(code: int) -> int | None:
+        return invisible_as if invisible(chr(code)) else _DASHES.get(code, code)
+
+    return rule
+
+
+def _canon_rule(code: int) -> int | None:
+    keep = code not in _INVISIBLE_LETTERS and chr(code).isalnum()
+    return code if keep else None
+
+
+# Invisible characters dropped (or read as a space), every dash read as `-` (see `fold_value`).
+_DROP_FOLD = _FoldTable(_folded_as(None))
+_SPACE_FOLD = _FoldTable(_folded_as(ord(" ")))
+# Letters and digits only, Hangul fillers dropped (`canon`).
+_CANON = _FoldTable(_canon_rule)
+
+
+def _bounded(text: str, folded: str) -> str:
+    if len(folded) > MAX_FOLD_GROWTH * len(text) + FOLD_GROWTH_SLACK:
+        raise RecordError("record-normalisation-expansion")
+    return folded
+
+
+def decompose(text: str) -> str:
+    """NFKC, case-folded, then NFKD (so marks stand apart from their letters). Raises RecordError
+    if that grows the text past MAX_FOLD_GROWTH; checked after NFKC too, before more work."""
+    composed = _bounded(text, unicodedata.normalize("NFKC", text))
+    return _bounded(text, unicodedata.normalize("NFKD", composed.casefold()))
+
+
+def _percent_dashes(folded: str) -> str:
     for encoded in _PERCENT_DASHES:
         folded = folded.replace(encoded, "-")
     return folded
 
 
+def fold_value(text: str) -> str:
+    """A string as label values are matched: NFKC, case-folded, invisible characters (controls,
+    format characters, combining marks; see `invisible`) dropped, every dash and `_` (also
+    percent-encoded) read as `-` (so `B02_Support_Escalation`, `b02\u2013support` and `SCN__...`
+    match)."""
+    return _percent_dashes(decompose(text).translate(_DROP_FOLD))
+
+
 def folds(text: str) -> tuple[str, ...]:
     """The folded forms a key token is looked for in: invisible characters dropped (so
-    `is_mal<NUL>icious` is one token) and, if that differs, read as a space (so
-    `ab<NUL>is_malicious` is two). Either form holding a label key is enough (fail closed)."""
-    dropped = fold_value(text)
-    spaced = fold_value(text, invisible_as=" ")
+    `is_mal<NUL>icious` is one token) and, if `text` itself holds one, read as a space (so
+    `ab<NUL>is_malicious` is two). Either form holding a label key is enough (fail closed). A mark
+    that only appears when a letter is decomposed (`é`) is not one: it adds no second form."""
+    decomposed = decompose(text)
+    dropped = decomposed.translate(_DROP_FOLD)
+    if len(dropped) == len(decomposed) or len(text.translate(_DROP_FOLD)) == len(text):
+        return (_percent_dashes(dropped),)
+    spaced = _percent_dashes(decomposed.translate(_SPACE_FOLD))
+    dropped = _percent_dashes(dropped)
     return (dropped,) if spaced == dropped else (dropped, spaced)
 
 

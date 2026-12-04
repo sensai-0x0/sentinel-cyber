@@ -56,6 +56,7 @@ code and redaction kind. Note per source type:
 | `envelope-sourcetype-too-long` | The source type is longer than SourceType's 64 bytes. Fix the producer; the bound is part of the canonical model and is not raised for one dataset. |
 | `record-non-finite-number` | A number overflows to infinity (e.g. `1e400`). Fix the producer; JSON has no infinity. |
 | `record-duplicate-key` | An object names a key twice. Fix the producer: readers disagree on which value wins. |
+| `record-normalisation-expansion` | A string grows past 4 times its length under Unicode normalisation (e.g. a run of U+FDFA). Not natural text: find out what produced it. |
 | `record-source-contract-unreadable` | A file under `data-model/v1/sources/` could not be read. Fix its permissions or the file, then run again. |
 | `input-unreadable` | The input (`#<input>`) could not be read; none of its records were written. Fix the file or its permissions, then run again. |
 | `output-not-written` | That input's clean file could not be written, or a file appeared at its target during the run. Run again into a new, empty `--out`. |

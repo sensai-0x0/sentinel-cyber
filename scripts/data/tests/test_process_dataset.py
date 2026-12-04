@@ -1643,3 +1643,40 @@ def test_ordinary_text_near_the_escapes_and_strong_words_is_kept(tmp_path: Path,
     raw["data"]["winlog"]["event_data"]["Message"] = text
     _, _, clean = _run(tmp_path, [raw])
     assert clean[0]["data"]["winlog"]["event_data"]["Message"] == text
+
+
+# --- review 5 N3: folding is bounded in memory and time -----------------------------------------
+def test_a_string_that_grows_too_much_under_nfkc_is_rejected(tmp_path: Path) -> None:
+    # U+FDFA is one code point and 18 under NFKC: a 4 MiB record of it would fold to ~70 MiB.
+    grows = copy.deepcopy(RAW)
+    grows["data"]["winlog"]["event_data"]["Message"] = "\ufdfa" * 10_000
+    in_a_sentence = copy.deepcopy(RAW)
+    in_a_sentence["data"]["winlog"]["event_data"]["Message"] = "a made-up note \ufdfa ends here"
+    code, report, clean = _run(tmp_path, [grows, in_a_sentence])
+    assert (code, len(clean)) == (1, 1)
+    assert "record-normalisation-expansion" in report
+    assert clean[0]["data"]["winlog"]["event_data"]["Message"].endswith("\ufdfa ends here")
+
+
+@pytest.mark.parametrize(
+    ("text", "forms"),
+    [
+        ("caf\u00e9 r\u00e9sum\u00e9 \ud55c\uae00", 1),  # marks from decomposition: one form
+        ("ab\x00cd", 2),
+        ("ae\u0301is", 2),  # a combining mark written as its own code point
+        ("a\u200bb", 2),
+    ],
+)
+def test_the_spaced_form_is_built_only_for_invisible_characters(text: str, forms: int) -> None:
+    assert len(pd.folds(text)) == forms
+
+
+def test_folding_non_ascii_text_is_bounded_in_memory() -> None:
+    text = "\ud55c" * 200_000  # a Hangul syllable: three jamo under NFKD
+    tracemalloc.start()
+    try:
+        pd.folds(text)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 30 * len(text)  # strings only: no per-character objects
