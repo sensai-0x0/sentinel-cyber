@@ -33,6 +33,17 @@ Template:
 
 ---
 
+### 0008 · 2026-12-04 05:59Z · Step C stops guessing what the source meant
+`develop` @ `4d2beec` (uncommitted design) → [hourly record](progress/2026-12-04.md#s-0008-step-c-stops-guessing-what-the-source-meant)
+
+> OCSF has no observable type for a domain, only for a host name, so `dc01.corp.example` is a
+> host when it logs on and a domain when someone asks DNS about it. Identity is contextual, even
+> for strings.
+
+**Intent.** Settle plan 0006 step C's open design questions (M1, 7045 actor, empty endpoints,
+observable types, subjects, optional fields, case, who writes expected OCSF). Turn them into a
+work breakdown that agents can build without guessing.
+
 ### 0007 · 2026-12-04 04:22Z · Two lines of history meet, and every review closes
 `feat/logging` → `develop` @ `1c9eaf0` → [hourly record](progress/2026-12-04.md#s-0007-two-lines-of-history-meet-and-every-review-closes)
 
