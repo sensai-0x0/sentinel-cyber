@@ -203,6 +203,30 @@ fn string_event_ids_are_accepted() {
     assert_eq!(a, b);
 }
 
+/// All data is normalised to UTC: a source timestamp with an offset is converted, not dead-lettered.
+#[test]
+fn source_timestamps_with_an_offset_are_normalised_to_utc() {
+    let utc = normalise(&record("windows-security", 7045).to_string()).unwrap();
+    let mut v = record("windows-security", 7045);
+    let original = v["data"]["@timestamp"].as_str().unwrap().to_owned();
+    assert!(original.ends_with('Z'), "fixture is UTC");
+    // The same instant, written two hours ahead.
+    let shifted = chrono::DateTime::parse_from_rfc3339(&original)
+        .unwrap()
+        .with_timezone(&chrono::FixedOffset::east_opt(2 * 3600).unwrap())
+        .to_rfc3339();
+    v["data"]["@timestamp"] = json!(shifted);
+    let converted = normalise(&v.to_string()).unwrap();
+    assert_eq!(converted["time"], utc["time"]);
+    let time_dt = converted["time_dt"].as_str().unwrap();
+    assert!(time_dt.ends_with('Z'), "time_dt is UTC");
+    assert_eq!(
+        chrono::DateTime::parse_from_rfc3339(time_dt).unwrap(),
+        chrono::DateTime::parse_from_rfc3339(&original).unwrap()
+    );
+    assert!(schema_errors(&converted).is_empty());
+}
+
 #[test]
 fn malformed_records_dead_letter_with_a_field_reason() {
     let cases: Vec<(Value, &str)> = vec![
@@ -256,11 +280,8 @@ fn malformed_records_dead_letter_with_a_field_reason() {
         },
         {
             let mut v = record("windows-security", 7045);
-            v["data"]["@timestamp"] = json!("2026-11-20T09:34:15+01:00");
-            (
-                v,
-                "malformed: field @timestamp: not an RFC 3339 UTC timestamp ending in Z",
-            )
+            v["data"]["@timestamp"] = json!("2026-11-20T09:34:15");
+            (v, "malformed: field @timestamp: timestamp has no time zone")
         },
         {
             let mut v = record("windows-security", 5140);

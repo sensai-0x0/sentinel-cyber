@@ -25,6 +25,7 @@
 mod error;
 mod raw;
 mod sysmon;
+mod time;
 mod windows_security;
 mod winlog;
 
@@ -38,6 +39,7 @@ pub use error::{
 };
 pub use raw::{CowStr, IpField, RawObject, RawRecordRef, compact_json};
 pub use sysmon::{NetworkConnect, ProcessAccess, ProcessCreate, Sysmon1, Sysmon3, Sysmon10};
+pub use time::{NaiveZone, source_time};
 pub use windows_security::{
     Logon, Security4624, Security5140, Security7045, ServiceInstalled, ShareAccess,
 };

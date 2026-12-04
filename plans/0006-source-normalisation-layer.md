@@ -51,6 +51,12 @@ because nothing outside this repository consumes v2 yet.
 - The Rust normaliser implements every mapping by hand. Mappings are not interpreted at run
   time: the hot path stays typed and fast. The vectors prove the code and the spec agree.
 - The registry dispatches on (source type, record-kind key), not on `winlog.event_id` alone.
+- **All time is UTC.** Every normaliser reads its source timestamp with
+  `sentinel_normalise::source_time`, passing the source's documented rule for a missing zone
+  (`NaiveZone::Utc` only where the vendor documents UTC, e.g. the M365 `CreationTime`;
+  `NaiveZone::Reject` otherwise). An offset or a UTC zone name is converted; a missing zone is never
+  guessed and dead-letters as `timestamp has no time zone`. Output `time` is epoch milliseconds and
+  `time_dt` is RFC 3339 with `Z`.
 - Invariants hold for every source:
   - `raw_data` is kept;
   - every unconsumed field goes to `unmapped`;
@@ -66,6 +72,7 @@ because nothing outside this repository consumes v2 yet.
 | A2. Python mirror of the new classes | `opencti-integrator` | `pytest udm`, `mypy` |
 | B. `data-model/v1/` source schemas, mappings and raw vectors (raw vectors from the simulator's own generators) | maker agent | vectors validate against source schemas |
 | C. Normalisers for all nine sources; general registry dispatch; vector-driven tests | `rust-pipeline-engineer` | `cargo test` runs every vector |
+| D0. Dataset check: `scripts/data/process_dataset.py` redacts labels, normalises Sentinel timestamps to UTC, checks the CloudEvents + OCSF base and source contracts, and writes `reports/data/schema-inconsistency-<UTC time>.md` | lead | `dataset tools` gate |
 | D. `verify.sh` gate: vectors validate, normalised output validates against the canonical schema | maker agent | `data-model` gate |
 | Review | `contract-guardian`, `security-reviewer` | verdicts in the merge commit |
 
@@ -74,4 +81,8 @@ because nothing outside this repository consumes v2 yet.
 its expected OCSF exactly. Every normalised event validates against `schemas/udm/v2`.
 
 ## Status
-Planned. Nothing in this plan is built yet.
+- **Built:** step A (schema, Rust core, examples), A2 (Python mirror), B part 1 (source contracts,
+  mappings, raw vectors, `check_vectors.py`, `check_mappings.py`), D0 (dataset check and report),
+  and `source_time` (UTC conversion) used by the Windows normalisers.
+- **Not started:** B part 2 (expected OCSF for each event vector), C (normalisers for the seven new
+  sources and the `delta` changes), D (the `data-model` gate), reviews.

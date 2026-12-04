@@ -9,11 +9,12 @@ use sentinel_core::udm::ocsf::{
     Device, Extra, File, Fingerprint, Metadata, Observable, Os, Product, User,
 };
 use sentinel_core::udm::{
-    BaseEvent, EntityType, EventId, Labels, NonEmptyString, OcsfVersion, SeverityId, Timestamp, ids,
+    BaseEvent, EntityType, EventId, Labels, NonEmptyString, OcsfVersion, SeverityId, ids,
 };
 
 use crate::error::{FieldPath, FieldProblem, NormaliseError};
 use crate::raw::{Fields, RawObject, RawRecordRef, as_str, compact_json, to_value};
+use crate::time::{NaiveZone, source_time};
 
 const DATA: &str = "data.";
 const WINLOG: &str = "winlog.";
@@ -188,8 +189,9 @@ pub(crate) fn base(
         section: "",
     };
     let timestamp_text = data.str("@timestamp")?;
-    let timestamp = Timestamp::try_from(timestamp_text.as_ref())
-        .map_err(|_| data.error("@timestamp", FieldProblem::NotUtcTimestamp))?;
+    // Winlogbeat documents `@timestamp` as UTC; an offset is converted, a missing zone is not guessed.
+    let timestamp = source_time(timestamp_text.as_ref(), NaiveZone::Reject)
+        .map_err(|problem| data.error("@timestamp", problem))?;
     let time = u64::try_from(timestamp.instant().timestamp_millis())
         .map_err(|_| data.error("@timestamp", FieldProblem::OutOfRange))?;
     let winlog = record.winlog();

@@ -48,6 +48,10 @@ pub enum FieldProblem {
     OutOfRange,
     /// Not an RFC 3339 UTC timestamp with a `Z` suffix.
     NotUtcTimestamp,
+    /// Not a timestamp in any form the source's normaliser reads.
+    NotTimestamp,
+    /// A timestamp without a zone, from a source that documents none (never guessed).
+    NoTimeZone,
     /// A value the mapping has no OCSF equivalent for (e.g. a network protocol).
     Unsupported,
 }
@@ -62,6 +66,8 @@ impl fmt::Display for FieldProblem {
             Self::NotObject => "not a JSON object",
             Self::OutOfRange => "out of range",
             Self::NotUtcTimestamp => "not an RFC 3339 UTC timestamp ending in Z",
+            Self::NotTimestamp => "not a timestamp",
+            Self::NoTimeZone => "timestamp has no time zone",
             Self::Unsupported => "value not supported by the mapping",
         })
     }
