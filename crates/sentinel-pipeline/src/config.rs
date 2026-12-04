@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::backoff::BackoffConfig;
+use crate::classify::ClassifyPolicy;
 use crate::source::BatchLimits;
 
 /// Everything the runtime needs besides the source, the sink and the per-event function.
@@ -178,6 +179,8 @@ pub enum ConfigError {
         max_bytes: u64,
         max_record_bytes: u64,
     },
+    #[error("the classify policy's delivery_limit ({limit}) must be at least 2")]
+    DeliveryLimitBelowTwo { limit: u32 },
 }
 
 impl PipelineConfig {
@@ -230,11 +233,15 @@ impl PipelineConfig {
         Ok(())
     }
 
-    /// [`PipelineConfig::validate`], and the byte budget must hold one record of
-    /// `max_record_bytes` (the classify policy's limit).
-    pub fn validate_with(&self, max_record_bytes: usize) -> Result<(), ConfigError> {
+    /// [`PipelineConfig::validate`], and against the classify policy: the byte budget must hold
+    /// one record of `max_record_bytes`, and a delivery limit must be at least 2 (below that,
+    /// every first delivery is a last one and every record would be isolated).
+    pub fn validate_with(&self, policy: &ClassifyPolicy) -> Result<(), ConfigError> {
         self.validate()?;
-        let max_record_bytes = u64::try_from(max_record_bytes).unwrap_or(u64::MAX);
+        if let Some(limit) = policy.delivery_limit.filter(|limit| *limit < 2) {
+            return Err(ConfigError::DeliveryLimitBelowTwo { limit });
+        }
+        let max_record_bytes = u64::try_from(policy.max_record_bytes).unwrap_or(u64::MAX);
         if self.inflight.max_bytes < max_record_bytes {
             return Err(ConfigError::InflightBelowRecord {
                 max_bytes: self.inflight.max_bytes,
@@ -273,7 +280,8 @@ mod tests {
         assert_eq!(c.watchdog.record_budget_ms, 30_000);
         assert_eq!(c.inflight.max_bytes, 256 << 20);
         // The default budget holds the default 4 MiB record many times over.
-        c.validate_with(4 << 20).unwrap();
+        c.validate_with(&ClassifyPolicy::source_built(4 << 20))
+            .unwrap();
         assert!(c.worker_count().get() >= 1);
         c.validate().unwrap();
     }

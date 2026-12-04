@@ -315,7 +315,7 @@ impl<F: EventFn> Pipeline<F> {
         policy: ClassifyPolicy,
         event_fn: F,
     ) -> Result<Self, ConfigError> {
-        config.validate_with(policy.max_record_bytes)?;
+        config.validate_with(&policy)?;
         Ok(Self {
             config,
             policy,

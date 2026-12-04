@@ -30,8 +30,10 @@ pub struct ClassifyPolicy {
     pub headers: HeaderPolicy,
     /// Larger bodies are [`DeadLetterReason::Oversized`] and never parsed.
     pub max_record_bytes: usize,
-    /// The broker's delivery limit (`sentinel_bus::DELIVERY_LIMIT`). A record on delivery
-    /// `limit − 1` or later is [`Admission::Suspect`]. `None`: the source does not redeliver.
+    /// The broker's delivery limit (`sentinel_bus::DELIVERY_LIMIT`). A redelivered record on
+    /// delivery `limit − 1` or later is [`Admission::Suspect`]. `None`: the source does not
+    /// redeliver. The pipeline refuses a limit below 2, which would make every first delivery
+    /// a last one.
     pub delivery_limit: Option<u32>,
 }
 
@@ -57,12 +59,17 @@ impl ClassifyPolicy {
     /// Whether a record is on its last delivery before the broker dead-letters it itself:
     /// [`Admission::Suspect`] if it passes the other checks. Headers only, so the source task
     /// can isolate it before dispatch (plan 0007 §5.3).
+    ///
+    /// `x-delivery-count` is a header the publisher can set, so it counts only on a delivery the
+    /// broker itself marks `redelivered`: a forged count on a first delivery would otherwise
+    /// isolate every record and serialise the stream (security re-review M-c).
     #[must_use]
     pub fn is_suspect(&self, meta: &RecordMeta) -> bool {
-        matches!(
-            (self.delivery_limit, meta.delivery_count),
-            (Some(limit), Some(count)) if count >= limit.saturating_sub(1)
-        )
+        meta.redelivered
+            && matches!(
+                (self.delivery_limit, meta.delivery_count),
+                (Some(limit), Some(count)) if count >= limit.saturating_sub(1)
+            )
     }
 
     /// The policy for records whose envelope the source built.
@@ -275,6 +282,7 @@ mod tests {
     #[test]
     fn last_delivery_is_suspect() {
         let mut meta = good();
+        meta.redelivered = true;
         for (count, expected) in [
             (None, Admission::Normal),
             (Some(0), Admission::Normal),
@@ -284,6 +292,22 @@ mod tests {
         ] {
             meta.delivery_count = count;
             assert_eq!(classify(&BUS, &meta, 1).unwrap(), expected, "{count:?}");
+        }
+    }
+
+    /// Security re-review M-c: `x-delivery-count` is a header a publisher can set. A record the
+    /// broker has not redelivered is on its first delivery whatever the header says, so a forged
+    /// count must not isolate it (isolating every record serialises the whole stream).
+    #[test]
+    fn a_count_without_the_redelivered_flag_is_not_suspect() {
+        let mut meta = good();
+        for count in [4, 9, u32::MAX] {
+            meta.delivery_count = Some(count);
+            meta.redelivered = false;
+            assert!(!BUS.is_suspect(&meta), "{count}");
+            assert_eq!(classify(&BUS, &meta, 1).unwrap(), Admission::Normal);
+            meta.redelivered = true;
+            assert!(BUS.is_suspect(&meta), "{count}");
         }
     }
 

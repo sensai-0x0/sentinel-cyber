@@ -12,10 +12,10 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use common::{bus_meta, fast_config, policy, quiet_panics};
+use common::{CONTENT_TYPE, bus_meta, fast_config, policy, quiet_panics};
 use sentinel_pipeline::{
-    DeadLetterKind, DeadLetterReason, InputRecord, MemorySink, MemorySource, Pipeline, RunEnd,
-    ShutdownSignal,
+    ClassifyPolicy, DeadLetterKind, DeadLetterReason, InputRecord, MemorySink, MemorySource,
+    Pipeline, RunEnd, ShutdownSignal,
 };
 
 /// What the per-event function saw.
@@ -136,4 +136,57 @@ async fn a_suspect_that_fails_is_poison_and_nothing_else_is_harmed() {
     assert_eq!(dead[0].kind, DeadLetterKind::Poison);
     assert_eq!(dead[0].record.body, b"21");
     assert_eq!(report.sink.confirmed().len(), 119);
+}
+
+/// Security re-review M-c: a publisher can forge `x-delivery-count`. On a first delivery (the
+/// broker's `redelivered` flag unset) the count is not trusted, so a stream of forged counts is
+/// not isolated record by record (which serialised it: one commit per record).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_forged_delivery_count_on_a_first_delivery_is_not_isolated() {
+    let n = 400;
+    let records = (0..n)
+        .map(|i: u64| {
+            let mut meta = bus_meta();
+            meta.delivery_count = Some(4);
+            meta.redelivered = false;
+            InputRecord::new(i.to_string().into_bytes()).with_meta(meta)
+        })
+        .collect();
+    let f = |r: &InputRecord| -> Result<Option<u64>, DeadLetterReason> {
+        Ok(Some(std::str::from_utf8(&r.body).unwrap().parse().unwrap()))
+    };
+    let pipeline = Pipeline::new(fast_config(3, 8), policy(1 << 20), f).unwrap();
+    let report = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        pipeline.run(
+            MemorySource::from_records(records),
+            MemorySink::new(),
+            ShutdownSignal::never(),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.end, RunEnd::EndOfStream);
+    assert_eq!(report.source.committed_end(), n);
+    let commits = report.source.committed().len();
+    assert!(
+        commits < 100,
+        "{commits} commits for {n} records: forged counts were isolated"
+    );
+}
+
+/// Security re-review M-c: with a delivery limit below 2 every delivery, the first included, is
+/// the last one, so every record would be isolated. The pipeline refuses such a policy.
+#[test]
+fn a_delivery_limit_below_two_is_refused() {
+    let f = |_: &InputRecord| -> Result<Option<u64>, DeadLetterReason> { Ok(None) };
+    for limit in [0, 1] {
+        let policy = ClassifyPolicy::bus(CONTENT_TYPE, "raw.", 1 << 20, limit);
+        let error = Pipeline::new(fast_config(1, 8), policy, f)
+            .err()
+            .unwrap_or_else(|| panic!("delivery limit {limit} accepted"));
+        assert!(error.to_string().contains("delivery_limit"), "{error}");
+    }
+    let policy = ClassifyPolicy::bus(CONTENT_TYPE, "raw.", 1 << 20, 2);
+    assert!(Pipeline::new(fast_config(1, 8), policy, f).is_ok());
 }
