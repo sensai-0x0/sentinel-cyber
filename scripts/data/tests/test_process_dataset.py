@@ -1139,3 +1139,74 @@ def test_missing_date_time_format_checker_fails_closed(
 
 def test_the_installed_format_checker_asserts_date_time() -> None:
     assert "date-time" in pd.FORMAT_CHECKER.checkers
+
+
+# --- contract review: a source type longer than SourceType's 64 bytes never builds a path -------
+LONG_NAME = "a" * 300  # 255+ bytes: a path component this long raises ENAMETOOLONG
+
+
+def test_a_long_source_type_is_rejected_and_the_run_goes_on(tmp_path: Path) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["sentinelsourcetype"] = LONG_NAME
+    code, report, clean = _run(tmp_path, [raw, RAW])
+    assert code == 1
+    assert clean == [RAW]
+    assert "| error | raw | ? | `envelope-sourcetype-too-long` | `sentinelsourcetype` |" in report
+    assert LONG_NAME not in report
+
+
+def test_a_long_source_type_in_the_event_type_is_rejected(tmp_path: Path) -> None:
+    raw = copy.deepcopy(RAW)
+    raw.pop("sentinelsourcetype")
+    raw["type"] = f"com.github.sensai-0x0.sentinel.raw.{LONG_NAME}.v2"
+    code, report, clean = _run(tmp_path, [raw, RAW])
+    assert code == 1
+    assert clean == [RAW]
+    assert "| error | raw | ? | `envelope-sourcetype-too-long` | `type` |" in report
+    assert LONG_NAME not in report
+
+
+def test_the_longest_source_type_is_still_looked_up(tmp_path: Path) -> None:
+    longest = "a" * pd.SOURCE_TYPE_MAX_LEN
+    raw = copy.deepcopy(RAW)
+    raw["type"] = f"com.github.sensai-0x0.sentinel.raw.{longest}.v2"
+    raw["sentinelsourcetype"] = longest
+    _, report, _ = _run(tmp_path, [raw])
+    assert "envelope-sourcetype-too-long" not in report
+    assert "## Sources without an input contract" in report
+
+
+def test_the_bound_is_the_canonical_source_type_bound() -> None:
+    schema = json.loads((ROOT / "schemas/udm/v2/udm.schema.json").read_text(encoding="utf-8"))
+    assert schema["$defs"]["SourceType"]["maxLength"] == pd.SOURCE_TYPE_MAX_LEN
+
+
+def test_an_unreadable_source_contract_is_a_per_record_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sources = tmp_path / "sources"
+    sources.mkdir()
+    real = Path.is_file
+
+    def failing(self: Path, *args: Any, **kwargs: Any) -> bool:
+        if self.parent == sources:
+            raise OSError(5, "I/O error")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "is_file", failing)
+    code, report, clean = _run(tmp_path, [RAW, RAW], "--source-schemas", str(sources))
+    assert (code, clean) == (1, [])
+    assert "record-source-contract-unreadable" in report
+
+
+def test_sources_without_a_contract_are_counted_by_source_type(tmp_path: Path) -> None:
+    records = []
+    for name in ("alpha-source", "beta-source"):
+        raw = copy.deepcopy(RAW)
+        raw["type"] = f"com.github.sensai-0x0.sentinel.raw.{name}.v2"
+        raw["sentinelsourcetype"] = name
+        records.append(raw)
+    too_long = copy.deepcopy(RAW)
+    too_long["sentinelsourcetype"] = LONG_NAME
+    _, report, _ = _run(tmp_path, [*records, too_long])
+    assert "for 2 source type(s) in 2 record(s)" in report

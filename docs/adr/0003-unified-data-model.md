@@ -40,3 +40,31 @@ drops exactly the context that makes the chain meaningful.
   with parity tests on shared codes.
 - Changes to the UDM follow `.claude/rules/wire-contract.md`: schema first, both mirrors and
   examples in the same commit, and a version bump for anything non-additive.
+
+Amendment (2026-12-04, the project owner's decision after a contract review): a **tightening** may
+stay in the current `udm_version`. A tightening narrows an existing field (a smaller enum, a
+stricter pattern, a length or range bound) without changing what it means. It stays in the current
+version only when both of these hold:
+
+1. every producer in this repository already satisfies the tighter rule;
+2. no consumer outside this repository reads that version.
+
+Each such tightening gets an entry in the schema changelog (`$comment` in
+`schemas/udm/v2/udm.schema.json`). The entry gives the date, what was narrowed, the evidence that
+every in-repository producer already conforms, and the rollout order: consumers first
+(`sentinel-pipeline`, `sentinel-udm`), then producers. Any other non-additive change, including a
+tightening that fails either condition, still needs a new `schemas/udm/v<N+1>/` with dual-read.
+
+Why: v2 had already been tightened in place twice without a written rule (Authentication
+`status_id` narrowed to the OCSF enum; `SourceType` capped at 64 bytes). The contract review
+found that the consequence above did not allow either. A new version for a narrowing that every
+producer already meets and no outside consumer can notice would add a dual-read period that
+protects nobody. Both past tightenings are recorded in the changelog under this rule.
+
+Consequences of the amendment:
+- Once any consumer outside this repository reads a version, every tightening of that version
+  needs a new version.
+- Condition 1 is a claim that needs evidence (the code paths and the tests that show it), not an
+  assumption. The contract review checks that evidence.
+
+The decision above is otherwise unchanged.

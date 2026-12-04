@@ -8,12 +8,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from jsonschema import Draft202012Validator
 
 from sentinel_udm.threats import CATALOGUE, KnownThreat, SeverityFloor
 
-CATALOGUE_PATH = (
-    Path(__file__).resolve().parents[3] / "schemas" / "threats" / "known-threats.v1.json"
-)
+THREATS_DIR = Path(__file__).resolve().parents[3] / "schemas" / "threats"
+CATALOGUE_PATH = THREATS_DIR / "known-threats.v1.json"
+SCHEMA_PATH = THREATS_DIR / "known-threats.v1.schema.json"
 
 
 @pytest.fixture(scope="module")
@@ -24,6 +25,22 @@ def catalogue() -> dict[str, Any]:
 
 def _upper_snake(variant: str) -> str:
     return re.sub(r"(?<!^)(?=[A-Z])", "_", variant).upper()
+
+
+def test_catalogue_matches_its_schema(catalogue: dict[str, Any]) -> None:
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    Draft202012Validator.check_schema(schema)
+    validator = Draft202012Validator(schema)
+    assert [e.message for e in validator.iter_errors(catalogue)] == []
+    # Closed: a key neither mirror knows fails, at the top and inside an entry.
+    for extra in (
+        {**catalogue, "extra": 1},
+        {**catalogue, "threats": [{**catalogue["threats"][0], "x": 1}]},
+    ):
+        assert not validator.is_valid(extra)
+    # No stub may set a Critical floor on its own (detection-engineering.md).
+    critical = {**catalogue, "threats": [{**catalogue["threats"][0], "severity_floor": "critical"}]}
+    assert not validator.is_valid(critical)
 
 
 def test_header(catalogue: dict[str, Any]) -> None:

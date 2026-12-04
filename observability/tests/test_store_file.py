@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from sentinel_obs import SCHEMA_VERSION, ObservabilityError, Store
+from sentinel_obs import SCHEMA_VERSION, ObservabilityError, PrincipalKind, Store
 
 Bare = Callable[[Path], sqlite3.Connection]
 
@@ -120,6 +120,40 @@ def test_a_forged_schema_is_refused(db_path: Path, bare: Bare, forgery: str) -> 
         Store.open(db_path)
 
 
+# Re-review M-1: only SQLite's own statistics tables are ignored, not anything named like them.
+@pytest.mark.parametrize(
+    ("kind", "name", "sql"),
+    [
+        (
+            "trigger",
+            "sqlite_stat_x",
+            "CREATE TRIGGER sqlite_stat_x BEFORE INSERT ON event BEGIN SELECT RAISE(IGNORE); END",
+        ),
+        ("index", "sqlite_stat1_idx", "CREATE INDEX sqlite_stat1_idx ON event (at)"),
+    ],
+)
+def test_an_object_disguised_as_a_statistics_table_is_refused(
+    db_path: Path, bare: Bare, kind: str, name: str, sql: str
+) -> None:
+    _create(db_path)
+    raw = bare(db_path)
+    raw.execute("PRAGMA writable_schema = ON")
+    raw.execute(
+        "INSERT INTO sqlite_schema VALUES (?, ?, 'event', 0, ?)",
+        (kind, name, sql),
+    )
+    raw.close()
+    with pytest.raises(ObservabilityError, match="schema does not match"):
+        Store.open(db_path)
+
+
+def test_real_statistics_tables_are_allowed(db_path: Path, bare: Bare) -> None:
+    org = _create(db_path)
+    bare(db_path).execute("ANALYZE")
+    with Store.open(db_path) as store:
+        assert store.org("corp") == org
+
+
 def test_a_foreign_database_is_refused(db_path: Path) -> None:
     db_path.parent.mkdir(mode=0o700)
     with contextlib.closing(sqlite3.connect(db_path)) as other:
@@ -129,10 +163,13 @@ def test_a_foreign_database_is_refused(db_path: Path) -> None:
         Store.open(db_path)
 
 
-def test_a_version_1_store_is_refused_not_upgraded(db_path: Path, bare: Bare) -> None:
+@pytest.mark.parametrize("old", [1, 2])
+def test_an_unreleased_older_store_is_refused_not_upgraded(
+    db_path: Path, bare: Bare, old: int
+) -> None:
     _create(db_path)
-    bare(db_path).execute("PRAGMA user_version = 1")
-    with pytest.raises(ObservabilityError, match="version 1 has no migration"):
+    bare(db_path).execute(f"PRAGMA user_version = {old}")
+    with pytest.raises(ObservabilityError, match=f"version {old} has no migration"):
         Store.open(db_path)
 
 
@@ -207,3 +244,42 @@ def test_many_stores_opening_new_files_at_once_all_succeed(tmp_path: Path) -> No
 def test_the_schema_file_sets_the_version_the_code_expects() -> None:
     schema = files("sentinel_obs").joinpath("schema.sql").read_text(encoding="utf-8")
     assert f"PRAGMA user_version = {SCHEMA_VERSION};" in schema
+
+
+# --- re-review L-1: rows that break the rules ----------------------------------------------------
+def _plant_bad_event(raw: sqlite3.Connection, subject_id: str) -> None:
+    """What a writer that drops a trigger and ignores CHECKs can leave behind."""
+    (trigger,) = raw.execute("SELECT sql FROM sqlite_schema WHERE name = 'event_insert'").fetchone()
+    raw.execute("DROP TRIGGER event_insert")
+    raw.execute("PRAGMA ignore_check_constraints = ON")
+    raw.execute(
+        "INSERT INTO event (event_uuid, org_uuid, actor_uuid, type, subject_type, subject_id, at) "
+        "SELECT '1b1b1b1b-1b1b-4b1b-8b1b-1b1b1b1b1b1b', org_uuid, principal_uuid, "
+        "'service.seen', 'service', ?, 0 FROM principal WHERE kind = 'service' LIMIT 1",
+        (subject_id,),
+    )
+    raw.execute("PRAGMA ignore_check_constraints = OFF")
+    raw.execute(trigger)
+
+
+def test_a_file_whose_rows_break_a_check_is_refused(db_path: Path, bare: Bare) -> None:
+    with Store.open(db_path) as store:
+        org = store.org("corp")
+        store.user(org, "sentineld", kind=PrincipalKind.SERVICE)
+    _plant_bad_event(bare(db_path), "/etc/passwd")
+    with pytest.raises(ObservabilityError, match="integrity check") as error:
+        Store.open(db_path)
+    assert "/etc/passwd" not in str(error.value)
+
+
+def test_events_skips_and_counts_a_row_it_cannot_read(
+    db_path: Path, bare: Bare, caplog: pytest.LogCaptureFixture
+) -> None:
+    with Store.open(db_path) as store:
+        org = store.org("corp")
+        svc = store.user(org, "sentineld", kind=PrincipalKind.SERVICE)
+        good = store.record("service.started", org=org, actor=svc, at=1)
+        _plant_bad_event(bare(db_path), "/etc/passwd")  # written by another process after open
+        assert [row.event_uuid for row in store.events(org)] == [good]
+        assert store.unreadable_events == 1
+    assert "/etc/passwd" not in caplog.text

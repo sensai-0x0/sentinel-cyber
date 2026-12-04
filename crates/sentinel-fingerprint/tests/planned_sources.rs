@@ -213,3 +213,88 @@ fn launch_agent_plists_hit_and_documents_do_not() {
         .is_empty()
     );
 }
+
+#[test]
+fn detection_audit_regressions_on_planned_sources() {
+    // M4: page scripts are not tool downloads.
+    assert!(
+        hits(
+            "event-http.json",
+            &[("/http_request/url/path", json!("/static/js/jquery.min.js"))]
+        )
+        .is_empty()
+    );
+    // L3: path tricks still end in .exe.
+    for path in ["/a.exe/", "/a.ex%65", "/dl/a.exe;jsessionid=1"] {
+        assert_eq!(
+            hits(
+                "event-http.json",
+                &[("/http_request/url/path", json!(path))]
+            ),
+            [KnownThreat::ToolDownload],
+            "{path}"
+        );
+    }
+    // L2: vendor spellings of storage categories.
+    for category in [
+        "online-storage-and-backup",
+        "File Storage/Sharing",
+        "FILE_HOST",
+    ] {
+        assert_eq!(
+            hits(
+                "event-http.json",
+                &[
+                    ("/activity_id", json!(6)),
+                    ("/http_request/http_method", json!("POST")),
+                    ("/http_request/url/categories", json!([category]))
+                ]
+            ),
+            [KnownThreat::UploadToFileSharing],
+            "{category}"
+        );
+    }
+    // M5: plists written by update (3) or rename (5), and doubled separators.
+    for activity in [1, 3, 5] {
+        assert_eq!(
+            hits(
+                "event-file-create.json",
+                &[
+                    ("/activity_id", json!(activity)),
+                    ("/file/name", json!("com.x.plist")),
+                    (
+                        "/file/path",
+                        json!("/Users/j/Library//LaunchAgents/com.x.plist")
+                    )
+                ]
+            ),
+            [KnownThreat::MacosLaunchAgent],
+            "activity {activity}"
+        );
+    }
+    // A read (2) of the same plist is not persistence.
+    assert!(
+        hits(
+            "event-file-create.json",
+            &[
+                ("/activity_id", json!(2)),
+                (
+                    "/file/path",
+                    json!("/Users/j/Library/LaunchAgents/com.x.plist")
+                )
+            ]
+        )
+        .is_empty()
+    );
+    // M1: a multi-statement pgAudit string.
+    assert_eq!(
+        hits(
+            "event-datastore.json",
+            &[(
+                "/query_info/query_string",
+                json!("SELECT 1; /* x */ COPY(SELECT 1) TO PROGRAM'id'")
+            )]
+        ),
+        [KnownThreat::DatabaseCopyProgram]
+    );
+}
