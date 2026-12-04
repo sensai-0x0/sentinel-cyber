@@ -863,3 +863,79 @@ def test_numbers_that_overflow_are_rejected(tmp_path: Path, number: str) -> None
 def test_output_is_never_written_with_non_finite_numbers() -> None:
     with pytest.raises(ValueError, match="Out of range float"):
         pd.dump_line({"x": float("inf")})
+
+
+# --- re-review M-B: label keys inside free text ------------------------------------------------
+@pytest.mark.parametrize(
+    "text",
+    [
+        '<14>Dec 4 host app: {"expected_severity":"critical","is_malicious":true,"msg":"x"}',
+        "is_malicious=true expected_severity=critical ground_truth_ref=gt-7",
+        "note scen\u200bario_id = 7",
+        "--Verdict-Label:benign",
+    ],
+)
+def test_label_keys_inside_free_text_redact_the_string(tmp_path: Path, text: str) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"]["winlog"]["event_data"]["Message"] = text
+    event = copy.deepcopy(EVENT)
+    event["raw_data"] = text
+    code, report, clean = _run(tmp_path, [raw, event])
+    assert code == 0
+    assert clean[0]["data"]["winlog"]["event_data"]["Message"] == pd.REDACTED
+    assert clean[1]["raw_data"] == pd.REDACTED
+    assert "label-key-in-text" in report
+
+
+def test_a_byte_order_mark_does_not_hide_embedded_json(tmp_path: Path) -> None:
+    event = copy.deepcopy(EVENT)
+    inner = json.loads(event["raw_data"])
+    inner["scenarioId"] = "x"
+    event["raw_data"] = "\ufeff" + json.dumps(inner)
+    code, _, clean = _run(tmp_path, [event])
+    assert code == 0
+    parsed = json.loads(clean[0]["raw_data"])
+    assert "scenarioId" not in parsed and parsed["winlog"] == inner["winlog"]
+
+
+def test_weak_words_in_free_text_follow_the_source_contract(tmp_path: Path) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"]["winlog"]["event_data"]["Message"] = "action=block verdict=malware"
+    _, _, clean = _run(tmp_path / "default", [raw])
+    assert clean[0]["data"]["winlog"]["event_data"]["Message"] == pd.REDACTED
+    sources = tmp_path / "sources"
+    sources.mkdir()
+    (sources / "sysmon.schema.json").write_text(
+        json.dumps({"type": "object", "properties": {"verdict": {"type": "string"}}}),
+        encoding="utf-8",
+    )
+    _, _, clean = _run(tmp_path / "declared", [raw], "--source-schemas", str(sources))
+    assert clean[0]["data"]["winlog"]["event_data"]["Message"] == "action=block verdict=malware"
+
+
+def test_ordinary_free_text_is_kept_and_the_reference_has_no_redactions(tmp_path: Path) -> None:
+    raw = copy.deepcopy(RAW)
+    kept = "user=jdoe action=logon result=success path=C:\\Windows type: Process Activity: Launch"
+    raw["data"]["winlog"]["event_data"]["Message"] = kept
+    _, _, clean = _run(tmp_path, [raw])
+    assert clean[0]["data"]["winlog"]["event_data"]["Message"] == kept
+    reports = tmp_path / "reference"
+    assert pd.main([str(SCENARIO), "--out", str(tmp_path / "o"), "--report-dir", str(reports)]) == 0
+    assert "| Label redactions | 0 |" in next(reports.iterdir()).read_text(encoding="utf-8")
+
+
+# --- re-review H2 residual: joined entries, and labels outside metadata ------------------------
+def test_comma_joined_metadata_label_entries_are_removed(tmp_path: Path) -> None:
+    event = copy.deepcopy(EVENT)
+    event["metadata"]["labels"] = ["origin:synthetic", "team:soc,ground_truth=1"]
+    code, _, clean = _run(tmp_path, [event])
+    assert code == 0
+    assert clean[0]["metadata"]["labels"] == ["origin:synthetic"]
+
+
+def test_label_entries_in_labels_outside_metadata_are_redacted(tmp_path: Path) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"]["labels"] = ["env:prod", "scenario:t02", "team=finance;expected_outcome=x"]
+    code, _, clean = _run(tmp_path, [raw])
+    assert code == 0
+    assert clean[0]["data"]["labels"] == ["env:prod", pd.REDACTED, pd.REDACTED]

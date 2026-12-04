@@ -186,6 +186,13 @@ SOURCE_CONTENT = {
 # `key=value` (or a bare word) whose canonical key starts with one of these words, so a word
 # suffix (`scenario_id=`, `expected_severity:`) matches too, or is a label key by the rules above.
 LABEL_ENTRY_KEY = re.compile(r"^([^:=]*)[:=]")
+LABEL_ENTRY_JOIN = re.compile(r"[,;|]")
+# A key-like token inside free text (`is_malicious=true`, `{"expected_severity":...}` after a
+# syslog prefix, `--verdict-label:x`). Matched on the folded string (see `fold_value`), so case,
+# width and invisible characters do not hide it. A string holding a label key is redacted whole.
+KEY_IN_TEXT = re.compile(r"([a-z_][a-z0-9_.-]*)[\"']?\s*[:=]", re.ASCII)
+# Characters before an embedded JSON document that do not stop it being one.
+JSON_LEAD = "\ufeff \t\r\n"
 LABEL_ENTRY_WORDS = (
     "scenario",
     "groundtruth",
@@ -425,13 +432,10 @@ def is_metadata_labels(path: list[str | int], name: str) -> bool:
 
 
 def label_entry(entry: Json) -> bool:
-    """Whether one `metadata.labels` entry is label material (see LABEL_ENTRY_*)."""
+    """Whether one `metadata.labels` entry is label material (see LABEL_ENTRY_*). An entry that
+    joins several (`team:soc,ground_truth=1`) is label material if any of them is."""
     if isinstance(entry, str):
-        match = LABEL_ENTRY_KEY.match(entry)
-        key = canon(match.group(1) if match else entry)
-        return bool(key) and (
-            key == "gt" or key.startswith(LABEL_ENTRY_WORDS) or label_rule(key) is not None
-        )
+        return any(_label_entry_part(part) for part in LABEL_ENTRY_JOIN.split(entry))
     if isinstance(entry, dict):
         return any(
             label_key(name) is not None
@@ -439,6 +443,14 @@ def label_entry(entry: Json) -> bool:
             for name, value in entry.items()
         )
     return False
+
+
+def _label_entry_part(part: str) -> bool:
+    match = LABEL_ENTRY_KEY.match(part)
+    key = canon(match.group(1) if match else part)
+    return bool(key) and (
+        key == "gt" or key.startswith(LABEL_ENTRY_WORDS) or label_rule(key) is not None
+    )
 
 
 def schema_keys(node: Json) -> set[str]:
@@ -580,12 +592,17 @@ class Redactor:
 
     def value(self, text: str) -> bool:
         """Whether a string holds a scenario ID or a catalogue scenario name."""
-        folded = fold_value(text)
+        return self._folded_value(fold_value(text))
+
+    def _folded_value(self, folded: str) -> bool:
         return bool(SCENARIO_ID.search(folded) or (self._names and self._names.search(folded)))
 
     def is_label_key(self, name: str, *, in_source: bool) -> bool:
         if self.value(name):  # a key that is a scenario ID or name is itself a label
             return True
+        return self._key_rule(name, in_source=in_source)
+
+    def _key_rule(self, name: str, *, in_source: bool) -> bool:
         rule = label_key(name)
         if rule == "weak" and in_source:
             return canon(name) not in self._telemetry
@@ -623,12 +640,14 @@ class Redactor:
     def _string(
         self, text: str, path: list[str | int], hits: list[tuple[str, str]], *, in_source: bool
     ) -> Json:
-        """A string: an embedded JSON object/array is parsed, redacted and re-serialised (only if
-        something was removed, so clean `raw_data` stays byte for byte); otherwise the string is
-        redacted whole if it holds a label value."""
-        if text.lstrip()[:1] in {"{", "["}:
+        """A string. An embedded JSON object/array (after any BOM or whitespace) is parsed,
+        redacted and re-serialised, only if something was removed, so clean `raw_data` stays byte
+        for byte. Any other string is redacted whole if it holds a label value or a label key
+        token (free text such as a syslog line with JSON after its prefix)."""
+        document = text.lstrip(JSON_LEAD)
+        if document[:1] in {"{", "["}:
             try:
-                embedded = parse_json(text)
+                embedded = parse_json(document)
             except ValueError:
                 embedded = None
             if isinstance(embedded, dict | list):
@@ -638,8 +657,13 @@ class Redactor:
                 if inner:
                     hits.extend(inner)
                     return dump_line(redacted)
-        if self.value(text):
+                return text  # keys were checked one by one, values by the walk
+        folded = fold_value(text)
+        if self._folded_value(folded):
             hits.append(("label-value", self.paths(path)))
+            return REDACTED
+        if any(self._key_rule(token, in_source=in_source) for token in KEY_IN_TEXT.findall(folded)):
+            hits.append(("label-key-in-text", self.paths(path)))
             return REDACTED
         return text
 
