@@ -2129,6 +2129,111 @@
       }
     },
     {
+      "id": "url-backslash-refused",
+      "description": "A backslash anywhere in a URL is type_error: WHATWG clients read it as a slash in special schemes, so the host a client reaches could differ from the one checked.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example\\admin"
+            },
+            {
+              "name": "OPENCTI_TOKEN",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD",
+              "value": "placeholder-not-a-secret"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "type_error",
+            "OPENCTI_URL",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "url-backslash-egress-proxy-host",
+      "description": "The backslash-at trick on an egress-checked URL is type_error, not a pass: a client would connect to the host before the backslash, not to the listed egress proxy.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "SENTINEL_LLM_PROXY_URL",
+              "value": "http://evil.example\\@egress-proxy:3128"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "type_error",
+            "SENTINEL_LLM_PROXY_URL",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "url-backslash-secret",
+      "description": "A secret URL may carry credentials but no backslash: the backslash-at trick on a secret URL is type_error too.",
+      "input": {
+        "service": "simulator",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "SENTINEL_EMITTER_AMQP_URL",
+              "value": "amqps://placeholder.example\\@rabbitmq.example:5671/sentinel"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "type_error",
+            "SENTINEL_EMITTER_AMQP_URL",
+            null
+          ]
+        ]
+      }
+    },
+    {
       "id": "harness-test-clean",
       "description": "The harness in test with its loopback target.",
       "input": {

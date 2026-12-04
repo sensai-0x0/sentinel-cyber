@@ -70,8 +70,12 @@ class Url:
 
 
 def parse_url(raw: str) -> Url | None:
-    """An absolute URL with an authority: printable ASCII, a lower-case scheme and a host."""
-    if not raw.isascii() or any(c.isspace() for c in raw):
+    """An absolute URL with an authority: printable ASCII, a lower-case scheme and a host.
+
+    A backslash is refused anywhere: WHATWG clients read it as a slash in special schemes, so
+    `https://a.example\\@b.example` reaches a.example while urlsplit reports host b.example.
+    """
+    if not raw.isascii() or any(c.isspace() for c in raw) or "\\" in raw:
         return None
     scheme, sep, rest = raw.partition("://")
     if not sep or _SCHEME.fullmatch(scheme) is None:
