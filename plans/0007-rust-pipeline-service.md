@@ -1,6 +1,6 @@
 # Plan 0007: Rust pipeline service (`sentineld`): ingest, S0, correlation, scoring, publish
 
-- Status: **In progress**. Only phase P1 (`crates/sentinel-pipeline`) is built; see Status at the end.
+- Status: **In progress**. Phase P1 (`crates/sentinel-pipeline`) is built and the P6a contract change has landed; see Status at the end.
   When this plan was written there was no fingerprint engine, no
   correlation, no scoring and no service binary. What exists: `sentinel-core` (UDM v2 types, IDs,
   integrity), `sentinel-normalise` (six Windows mappings, `Registry`, `DeadLetterKind`),
@@ -1116,7 +1116,7 @@ CloudEvents `type` segment is a bounded source type equal to `sentinelsourcetype
 from that re-review. Phase L is done (2026-12-04): the detection rule, agent, skill and team doc say rules are JSON, the
 `performance.md` and `detection-engineering.md` path lists name `sentinel-correlate` and `sentineld`,
 the `fingerprints` gate runs in `verify.sh data`, and `siem/config/opensearch.yaml` is retired.
-P0 and P2 to P11 are not started. Ahead of P2, `crates/sentinel-fingerprint` holds the
+P6a has landed (2026-12-04, awaiting contract-guardian review): `schemas/bus-topology.v2.json` lets the `pipeline` user publish to `sentinel.raw.dlx` and names the `dead_letter_headers` (kind, reason, stage); `topology_version` stays 2 (additive; no queue argument changed). `sentinel-bus` and `sentinel_udm.bus` mirror it, and `crates/sentinel-bus/tests/dead_letter_contract.rs` ties the header values to `sentinel-pipeline`. No AMQP I/O yet: until P6b the fallback of §3.6 stands. P0, P2 to P5 and P6b to P11 are not started. Ahead of P2, `crates/sentinel-fingerprint` holds the
 known-threat stubs: the `KnownThreat` enum from `schemas/threats/known-threats.v1.json` with one fixed
 predicate per threat over a normalised OCSF event (no rule loader, no pipeline wiring, no benches).
 P2 replaces each stub with the JSON fingerprint of the same id and adds the criterion baseline. ADR 0009 is Accepted (2026-12-03). Open questions 1, 2,

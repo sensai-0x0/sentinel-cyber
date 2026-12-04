@@ -78,7 +78,22 @@ Stages:
 | analysed | `sentinel.analysed` | `incident.<severity>` | `IncidentMessage`, type `incident.analysed.v2` | analysis | `sentinel.analysed.opencti` (`incident.high`, `incident.critical`) → connector | `sentinel.analysed.dlx` → `sentinel.analysed.dead` |
 
 `users` gives each service's least privilege: the simulator publishes to `sentinel.raw` only, and
-so on. Quorum-queue arguments cannot change in place: a change here needs a migration plan.
+so on. The pipeline also publishes to `sentinel.raw.dlx`, and it is the only user that publishes to
+any dead-letter exchange. Quorum-queue arguments cannot change in place: a change here needs a
+migration plan.
+
+`dead_letter_headers` (ADR 0009 §6, plan 0007 P6a) names the headers on a dead letter that the
+pipeline publishes itself to `sentinel.raw.dlx`, with the original body. A message the broker
+dead-letters on its own (delivery limit, reject) carries only `x-death`.
+
+| Header | Value |
+|---|---|
+| `x-sentinel-dead-letter-kind` | `unsupported`, `unsupported_version`, `malformed`, `oversized`, `poison`, `internal_error` or `unpublishable` |
+| `x-sentinel-dead-letter-reason` | The content-free reason text, at most 256 bytes of UTF-8 |
+| `x-sentinel-stage` | The pipeline stage that rejected the record: `classify`, `normalise` or `worker` |
+
+The values never echo record content. `crates/sentinel-bus/tests/dead_letter_contract.rs` checks
+that they equal what `sentinel-pipeline` produces.
 
 State today: the topology is declared and tested. No service publishes or consumes yet.
 
