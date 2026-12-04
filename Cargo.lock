@@ -2663,6 +2663,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sentinel-fingerprint"
+version = "0.1.0"
+dependencies = [
+ "sentinel-core",
+ "sentinel-normalise",
+ "serde_json",
+]
+
+[[package]]
 name = "sentinel-ingest"
 version = "0.1.0"
 dependencies = [
