@@ -21,6 +21,8 @@ When this guide and the code disagree, the code is right. Fix the guide.
 | 4 | [`data-pipeline-and-datasets.md`](data-pipeline-and-datasets.md) | You touch the simulator, synthetic data, or pass a dataset to anyone. |
 | 5 | [`verification.md`](verification.md) | Before every commit. It lists every gate in `scripts/verify.sh`. |
 
+Thought piece, not a description of built code: [`../design/ml-anomaly-pipeline.md`](../design/ml-anomaly-pipeline.md) imagines an ML pipeline with agentic analysis for non-obvious anomalies and lists the ADRs it would need.
+
 Then read, in this order: `AGENTS.md` (the invariants), `docs/architecture.md`,
 ADR 0003 and ADR 0006 (the model), ADR 0005 (topology), and `.agents/rules/wire-contract.md` and
 `.agents/rules/data.md`.
