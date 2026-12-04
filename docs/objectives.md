@@ -41,7 +41,7 @@ leakage at High/Critical, 100% citation validity, and a prompt-injection attack 
 | Rust normaliser | Landed, first cut | `crates/sentinel-normalise` (Sysmon, Windows Security, winlog) + golden tests |
 | Python uv workspace | Landed | `packages/sentinel-udm`, `threat-intel/connector`, `analysis/agents` |
 | Bus topology v2 | Landed | `schemas/bus-topology.v2.json`; `sentinel.raw`, `sentinel.incidents`, `sentinel.analysed` |
-| Simulator emitter | Landed; benign only | `simulator/emitter/main.py`, `publishers/`, 29 tests; gated by `scripts/verify.sh` |
+| Simulator emitter | Landed; benign only | `simulator/emitter/main.py`, `publishers/`, 29 tests + 1 broker integration test; gated by `scripts/verify.sh` |
 | ATLAS threat model and lookup | Landed | ADR 0007; offline 2026.11 lookup pinned by sha256 |
 | Evaluation programme | Proposed; E0 running | plan 0003; `sentinel-eval score` and five gates |
 | Hybrid cascade S0–S3 | Planned | ADR 0008, plan 0004; no `sentinel-fingerprint`/`triage`/`score` crate yet |
