@@ -216,6 +216,7 @@ fn records() -> Vec<InputRecord> {
     records.push(InputRecord::new(panics.clone()).with_meta(bus_meta()));
     let mut last = bus_meta();
     last.delivery_count = Some(4);
+    last.redelivered = true;
     records.push(InputRecord::new(panics).with_meta(last));
     records
 }

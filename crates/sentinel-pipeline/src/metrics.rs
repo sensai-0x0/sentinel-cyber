@@ -139,13 +139,13 @@ impl Metrics {
         add(&self.epochs_committed, 1);
     }
 
-    /// Body bytes taken from the in-flight budget at dispatch.
+    /// Bytes charged to the in-flight budget at dispatch.
     pub(crate) fn record_bytes_dispatched(&self, bytes: u64) {
         let held = self.inflight_bytes.fetch_add(bytes, Ordering::Relaxed) + bytes;
         self.max_inflight_bytes.fetch_max(held, Ordering::Relaxed);
     }
 
-    /// Body bytes given back when their epoch committed.
+    /// Charged bytes given back when their epoch committed.
     pub(crate) fn record_bytes_committed(&self, bytes: u64) {
         self.inflight_bytes.fetch_sub(bytes, Ordering::Relaxed);
     }
@@ -216,7 +216,8 @@ impl Metrics {
         get(&self.max_uncommitted_records)
     }
 
-    /// Body bytes dispatched and not yet committed.
+    /// Bytes charged at dispatch and not yet given back: record bodies × (1 +
+    /// `inflight.output_factor`), see [`crate::InflightConfig`].
     #[must_use]
     pub fn inflight_bytes(&self) -> u64 {
         get(&self.inflight_bytes)

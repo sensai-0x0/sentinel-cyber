@@ -6,6 +6,7 @@ pre-normalised here. The id is the deterministic UDM log id.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -19,6 +20,12 @@ TYPE_PREFIX = "com.github.sensai-0x0.sentinel.raw"
 TYPE_VERSION = "v2"
 CONTENT_TYPE = "application/cloudevents+json"
 ORIGIN = "synthetic"
+SOURCE_TYPE_PATTERN = r"^[a-z0-9]+(-[a-z0-9]+)*$"
+# The schema's SourceType maxLength: the key is echoed in routing keys and dead-letter reasons.
+# The simulator is not a uv workspace member, so it mirrors the bound rather than importing
+# sentinel_udm.primitives.SourceType; tests/test_envelope.py checks it against the schema.
+SOURCE_TYPE_MAX_LEN = 64
+_SOURCE_TYPE = re.compile(SOURCE_TYPE_PATTERN)
 
 
 class CloudEvent(BaseModel):
@@ -34,7 +41,7 @@ class CloudEvent(BaseModel):
     datacontenttype: Literal["application/json"]
     subject: str = Field(min_length=1)
     sentinelorigin: Literal["synthetic"]
-    sentinelsourcetype: str = Field(pattern=r"^[a-z0-9]+(-[a-z0-9]+)*$")
+    sentinelsourcetype: str = Field(pattern=SOURCE_TYPE_PATTERN, max_length=SOURCE_TYPE_MAX_LEN)
     traceparent: str = Field(pattern=r"^00-[0-9a-f]{32}-[0-9a-f]{16}-01$")
     data: dict[str, Any]
 
@@ -78,7 +85,15 @@ def build(
 
 
 def routing_key(event: Mapping[str, Any]) -> str:
-    """`raw.<source_type>` (ADR 0005)."""
-    event_type = str(event["type"])
-    source_type = event_type.removeprefix(f"{TYPE_PREFIX}.").removesuffix(f".{TYPE_VERSION}")
+    """`raw.<source_type>` (ADR 0005), from the bounded `sentinelsourcetype`.
+
+    The pipeline refuses a record whose routing key does not name its `sentinelsourcetype`, so
+    the key is taken from that attribute and checked, never from the free `type` segment.
+    """
+    source_type = str(event["sentinelsourcetype"])
+    if len(source_type) > SOURCE_TYPE_MAX_LEN or not _SOURCE_TYPE.fullmatch(source_type):
+        raise ValueError(
+            f"source type must match {SOURCE_TYPE_PATTERN} and be at most "
+            f"{SOURCE_TYPE_MAX_LEN} bytes ({len(source_type)} bytes given)"
+        )
     return f"raw.{source_type}"
