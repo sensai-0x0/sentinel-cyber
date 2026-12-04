@@ -33,6 +33,16 @@ Template:
 
 ---
 
+### 0018 · 2026-12-04 12:15Z · One switch to rule them, and a registry to find them
+`feat/prod-profile` @ `f9b727c` → [hourly record](progress/2026-12-04.md#s-0018-one-switch-to-rule-them-and-a-registry-to-find-them)
+
+> Four review rounds to agree what "production" means. The fourth found that `x=5` is, to a log
+> filter, a perfectly reasonable way to say "tell me everything". Configuration is just input with
+> better manners.
+
+**Intent.** Accept ADR 0015 and plan 0008: one `SENTINEL_ENV` switch, prod rules per service,
+file-based secrets, one flag registry with gates, and stage flags that can never silence S0.
+
 ### 0017 · 2026-12-04 10:42Z · Release housekeeping: develop meets main, the README catches up
 `claude/inspiring-mccarthy-yy5xwp` @ `307699a` → [hourly record](progress/2026-12-04.md#s-0017-release-housekeeping-develop-meets-main-the-readme-catches-up)
 
