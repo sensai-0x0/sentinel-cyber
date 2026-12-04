@@ -128,6 +128,17 @@ if [[ "$scope" == all || "$scope" == data ]]; then
       && uv run --quiet python scripts/vocabulary/check_loops.py
   }
   run "loop vocabulary"  loops
+  # Flag registry (ADR 0015 §6.5 items 1-4): flags.json and vectors.json valid and consistent,
+  # every name-shaped literal in service trees registered, every active entry read by its owners,
+  # no reserved entry read, and docs/reference/flags.md regenerated without a diff.
+  flags() {
+    uv run --quiet ruff check scripts/config \
+      && uv run --quiet ruff format --check scripts/config \
+      && uv run --quiet mypy --strict scripts/config/check_flags.py scripts/config/gen_flags_doc.py scripts/config/tests \
+      && uv run --quiet pytest -q -p no:cacheprovider scripts/config/tests \
+      && uv run --quiet python scripts/config/check_flags.py
+  }
+  run "flags"            flags
   run "data-model vectors"  python3 -I scripts/data_model/check_vectors.py
   run "data-model mappings" uv run --quiet --isolated --no-project --with "pyyaml==6.0.3" \
     -- python -I scripts/data_model/check_mappings.py
