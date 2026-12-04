@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Datelike, SecondsFormat, Utc};
+use chrono::{DateTime, Datelike, SecondsFormat, Timelike, Utc};
 use serde::Deserialize;
 use serde_json::{Map, Number, Value};
 
@@ -251,9 +251,12 @@ fn parse_time(value: &Value) -> Option<DateTime<Utc>> {
             let nanos = n.as_i64().filter(|n| *n >= 0)?;
             Some(DateTime::from_timestamp_nanos(nanos))
         }
-        // RFC 3339 requires a zone; an offset is converted to UTC.
+        // RFC 3339 requires a zone; an offset is converted to UTC. chrono accepts a seconds value
+        // of 60 (a leap second, held as a nanosecond count of a second or more); refuse it, since
+        // it would format as `:60` and Unix time has no such second.
         Value::String(s) if s.len() <= 64 => DateTime::parse_from_rfc3339(s.trim())
             .ok()
+            .filter(|t| t.nanosecond() < 1_000_000_000)
             .map(|t| t.with_timezone(&Utc)),
         _ => None,
     };

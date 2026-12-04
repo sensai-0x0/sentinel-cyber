@@ -378,3 +378,21 @@ def test_credentials_are_redacted_in_the_body_and_across_the_cut(
     assert record["body"] == "auth [redacted] rejected"
     assert record["attributes"]["upstream"] == "[redacted]"
     assert "pppp" not in stream.getvalue()
+
+
+# --- L1: odd level numbers never lower severity --------------------------------------------
+
+
+def test_huge_and_negative_levels_map_to_fatal_and_trace() -> None:
+    stream = io.StringIO()
+    handler = SentinelHandler("sentinel-cti", "0.1.0", stream=stream)
+    for levelno in (10**30, 10**5000, 2**64, 51, -5, -(10**30)):
+        handler.handle(logging.makeLogRecord({"msg": "m", "levelno": levelno}))
+    assert [r["severity_text"] for r in lines(stream)] == [
+        "FATAL",
+        "FATAL",
+        "FATAL",
+        "FATAL",
+        "TRACE",
+        "TRACE",
+    ]

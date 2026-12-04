@@ -97,7 +97,8 @@ impl Severity {
 
     /// A level name (any case: `trace`, `debug`, `info`, `warn`/`warning`, `error`,
     /// `fatal`/`critical`) or a Python level number (`DEBUG` 10 … `CRITICAL` 50; values between
-    /// levels round down). `None` for anything else.
+    /// levels round down). Every number maps: below 0 is TRACE, and 50 or more, including numbers
+    /// beyond 64 bits, is FATAL, so an odd level never lowers severity. `None` for anything else.
     #[must_use]
     pub fn from_level(level: &Value) -> Option<Self> {
         match level {
@@ -110,15 +111,28 @@ impl Severity {
                 "fatal" | "critical" => Some(Self::Fatal),
                 _ => None,
             },
-            Value::Number(n) => n.as_i64().filter(|n| *n >= 0).map(|n| match n {
-                0..10 => Self::Trace,
-                10..20 => Self::Debug,
-                20..30 => Self::Info,
-                30..40 => Self::Warn,
-                40..50 => Self::Error,
-                _ => Self::Fatal,
+            Value::Number(n) => Some(match (n.as_i64(), n.as_f64()) {
+                (Some(i), _) => Self::from_python(i),
+                // Above i64 (a u64, or a big integer read as a float) or a fraction.
+                (None, Some(f)) if f >= 50.0 => Self::Fatal,
+                (None, Some(f)) if f < 0.0 => Self::Trace,
+                // In [0, 50): the integer part, which is exact and in range.
+                #[allow(clippy::cast_possible_truncation)]
+                (None, Some(f)) => Self::from_python(f as i64),
+                (None, None) => Self::Fatal,
             }),
             _ => None,
+        }
+    }
+
+    const fn from_python(level: i64) -> Self {
+        match level {
+            ..10 => Self::Trace,
+            10..20 => Self::Debug,
+            20..30 => Self::Info,
+            30..40 => Self::Warn,
+            40..50 => Self::Error,
+            _ => Self::Fatal,
         }
     }
 }

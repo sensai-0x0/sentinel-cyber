@@ -135,8 +135,10 @@ class _Raw:
         self.dropped = 0
         self.truncated = False
 
-    def text(self, text: str, limit: int) -> str:
-        text = str.__str__(text)  # a subclass may override slicing
+    def text(self, text: object, limit: int) -> str:
+        # A hand-built record can hold anything (makeLogRecord leaves ``name`` as None); a str
+        # subclass may override slicing.
+        text = str.__str__(text) if isinstance(text, str) else f"<{type(text).__name__}>"
         if len(text) > limit:
             text = text[:limit]
             self.truncated = True

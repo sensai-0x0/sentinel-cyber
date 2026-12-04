@@ -668,6 +668,131 @@
      "sentinel.log.sanitised": true
     }
    }
+  },
+  {
+   "name": "level_beyond_64_bits_is_fatal",
+   "raw_json": "{\"time\":1796342400000000000,\"level\":1000000000000000000000000000000,\"message\":\"m\",\"scope\":\"s\"}",
+   "expected": {
+    "log_version": 1,
+    "timestamp": "2026-12-04T00:00:00.000000Z",
+    "observed_timestamp": "2026-12-04T00:00:00.000000Z",
+    "severity_number": 21,
+    "severity_text": "FATAL",
+    "body": "m",
+    "scope": "s",
+    "resource": {
+     "service.name": "sentinel-test",
+     "service.version": "0.0.0"
+    },
+    "attributes": {}
+   }
+  },
+  {
+   "name": "level_beyond_i64_is_fatal",
+   "raw_json": "{\"time\":1796342400000000000,\"level\":18446744073709551615,\"message\":\"m\",\"scope\":\"s\"}",
+   "expected": {
+    "log_version": 1,
+    "timestamp": "2026-12-04T00:00:00.000000Z",
+    "observed_timestamp": "2026-12-04T00:00:00.000000Z",
+    "severity_number": 21,
+    "severity_text": "FATAL",
+    "body": "m",
+    "scope": "s",
+    "resource": {
+     "service.name": "sentinel-test",
+     "service.version": "0.0.0"
+    },
+    "attributes": {}
+   }
+  },
+  {
+   "name": "negative_level_is_trace",
+   "raw": {
+    "time": 1796342400000000000,
+    "level": -5,
+    "message": "m",
+    "scope": "s"
+   },
+   "expected": {
+    "log_version": 1,
+    "timestamp": "2026-12-04T00:00:00.000000Z",
+    "observed_timestamp": "2026-12-04T00:00:00.000000Z",
+    "severity_number": 1,
+    "severity_text": "TRACE",
+    "body": "m",
+    "scope": "s",
+    "resource": {
+     "service.name": "sentinel-test",
+     "service.version": "0.0.0"
+    },
+    "attributes": {}
+   }
+  },
+  {
+   "name": "fractional_levels_map_by_range",
+   "raw_json": "{\"time\":1796342400000000000,\"level\":49.5,\"message\":\"m\",\"scope\":\"s\"}",
+   "expected": {
+    "log_version": 1,
+    "timestamp": "2026-12-04T00:00:00.000000Z",
+    "observed_timestamp": "2026-12-04T00:00:00.000000Z",
+    "severity_number": 17,
+    "severity_text": "ERROR",
+    "body": "m",
+    "scope": "s",
+    "resource": {
+     "service.name": "sentinel-test",
+     "service.version": "0.0.0"
+    },
+    "attributes": {}
+   }
+  },
+  {
+   "name": "leap_second_is_refused",
+   "raw": {
+    "time": "2016-12-31T23:59:60Z",
+    "message": "m",
+    "scope": "s"
+   },
+   "expected": {
+    "log_version": 1,
+    "timestamp": "2026-12-04T00:00:00.000000Z",
+    "observed_timestamp": "2026-12-04T00:00:00.000000Z",
+    "severity_number": 9,
+    "severity_text": "INFO",
+    "body": "m",
+    "scope": "s",
+    "resource": {
+     "service.name": "sentinel-test",
+     "service.version": "0.0.0"
+    },
+    "attributes": {
+     "sentinel.log.time_invalid": true
+    }
+   }
+  },
+  {
+   "name": "leap_second_with_fraction_and_offset_is_refused",
+   "raw": {
+    "time": "2017-01-01T00:59:60.5+01:00",
+    "message": "m",
+    "scope": "s"
+   },
+   "expected": {
+    "log_version": 1,
+    "timestamp": "2026-12-04T00:00:00.000000Z",
+    "observed_timestamp": "2026-12-04T00:00:00.000000Z",
+    "severity_number": 9,
+    "severity_text": "INFO",
+    "body": "m",
+    "scope": "s",
+    "resource": {
+     "service.name": "sentinel-test",
+     "service.version": "0.0.0"
+    },
+    "attributes": {
+     "sentinel.log.time_invalid": true
+    }
+   }
   }
  ]
 }
