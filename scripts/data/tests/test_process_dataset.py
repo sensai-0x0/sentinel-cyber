@@ -1731,3 +1731,34 @@ def test_a_dataset_with_no_records_fails(tmp_path: Path) -> None:
     empty.parent.mkdir()
     empty.write_text("\n", encoding="utf-8")
     assert pd.main([str(empty), "--report-dir", str(tmp_path / "reports")], now=NOW) == 1
+
+
+def test_clean_data_is_validated_against_its_contract_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+    real = pd.Checker.source
+
+    class Counting:
+        def __init__(self, inner: Any) -> None:
+            self.inner = inner
+
+        def is_valid(self, instance: Any) -> bool:
+            calls.append("is_valid")
+            return bool(self.inner.is_valid(instance))
+
+        def iter_errors(self, instance: Any) -> Any:
+            calls.append("iter_errors")
+            return self.inner.iter_errors(instance)
+
+    def counting(self: Any, name: str) -> Any:
+        validator = real(self, name)
+        return None if validator is None else Counting(validator)
+
+    monkeypatch.setattr(pd.Checker, "source", counting)
+    labelled = copy.deepcopy(RAW)
+    labelled["data"]["scenario_id"] = "x"
+    code, _, clean = _run(tmp_path, [RAW, labelled])
+    assert (code, len(clean)) == (0, 2)
+    # Clean: one check. Redacted: its data changed, so it is checked again after redaction.
+    assert calls == ["is_valid", "is_valid", "iter_errors"]

@@ -1172,24 +1172,17 @@ class Redactor:
         return kept
 
     def record(
-        self,
-        record: dict[str, Any],
-        kind: str,
-        conforms: Callable[[str, Json], bool] | None = None,
+        self, record: dict[str, Any], kind: str, *, conforms: bool = False
     ) -> tuple[dict[str, Any], list[tuple[str, str]]]:
         """Redact one record. A source contract's weak words are telemetry in the source content
-        only if `conforms(source, content)`: a record cannot borrow another source's exemptions
-        by naming it (N5). Without `conforms`, no exemption applies."""
+        only if `conforms`: the content matches the contract of the source the record names
+        (`Checker.conforms`), so a record cannot borrow another source's exemptions (N5)."""
         hits: list[tuple[str, str]] = []
         top: dict[str, Any] = {}
         source_content = SOURCE_CONTENT.get(kind, frozenset())
         source = source_name(record, kind)
         telemetry = Telemetry()
-        if (
-            source in self._telemetry
-            and conforms is not None
-            and conforms(source, source_document(record, kind))
-        ):
+        if conforms and source in self._telemetry:
             telemetry = self._telemetry[source]
         for name, child in record.items():
             key = canon(name)
@@ -1393,9 +1386,16 @@ def envelope_source_type(
 
 
 def check_raw(
-    record: dict[str, Any], checker: Checker, report: Report, where: str, *, strict: bool
+    record: dict[str, Any],
+    checker: Checker,
+    report: Report,
+    where: str,
+    *,
+    strict: bool,
+    known_valid: bool = False,
 ) -> bool:
-    """Normalise `time` to UTC, then check the envelope and the source data. True = keep."""
+    """Normalise `time` to UTC, then check the envelope and the source data. True = keep.
+    `known_valid`: `data` already matched its contract (`Checker.conforms`), unchanged since."""
     name, in_type, too_long = source_type_of(record)
     validator = checker.source(name) if isinstance(name, str) else None
     # The source type is input: it is printed only if it names an input contract.
@@ -1428,7 +1428,7 @@ def check_raw(
     if isinstance(data, dict) and isinstance(name, str):
         if validator is None:
             report.missing_schema(name)
-        else:
+        elif not known_valid:
             for error in validator.iter_errors(data):
                 where_in = checker.paths(["data", *error.absolute_path])
                 note(f"data-{error.validator}", "error" if strict else "inconsistency", where_in)
@@ -1921,9 +1921,13 @@ def handle_record(
     strict: bool,
 ) -> str | None:
     """Redact and check one record. The line to write, or None if it is rejected."""
-    redacted, hits = redactor.record(record, kind, checker.conforms)
+    source = source_name(record, kind)
+    conforms = source is not None and checker.conforms(source, source_document(record, kind))
+    redacted, hits = redactor.record(record, kind, conforms=conforms)
     if kind == "raw":
-        keep = check_raw(redacted, checker, report, where, strict=strict)
+        # Nothing redacted: `data` is what was just validated, so it is not validated twice.
+        known_valid = conforms and not hits
+        keep = check_raw(redacted, checker, report, where, strict=strict, known_valid=known_valid)
     elif kind == "event":
         keep = check_event(redacted, checker, report, where)
     elif kind == "entity":
