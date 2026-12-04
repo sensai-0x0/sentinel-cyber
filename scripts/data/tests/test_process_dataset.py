@@ -220,3 +220,93 @@ def test_ground_truth_paths_are_refused(tmp_path: Path, name: str) -> None:
     (restricted / "scenario.json").write_text("{}", encoding="utf-8")
     assert pd.main([str(restricted), "--report-dir", str(tmp_path / "r")], now=NOW) == 2
     assert not (tmp_path / "r").exists()
+
+
+# --- H5: one record never aborts the run -------------------------------------------------------
+def _report_of(tmp_path: Path) -> str:
+    return (tmp_path / "reports" / "schema-inconsistency-2026-12-04T010203Z.md").read_text(
+        encoding="utf-8"
+    )
+
+
+def _digits(text: str, zero: int) -> str:
+    """`text` written with another script's digits (built, so the source stays ASCII)."""
+    return "".join(chr(zero + int(d)) for d in text)
+
+
+@pytest.mark.parametrize(
+    "time_dt",
+    [
+        _digits("2026", 0x0660) + "-11-20T09:12:03Z",  # Arabic-Indic digits
+        _digits("2026", 0xFF10) + "-11-20T09:12:03Z",  # full-width digits
+        "2026-02-30T09:12:03Z",  # no such day
+        "2026-11-20T09:12:60Z",  # leap second: the canonical Timestamp has none
+    ],
+)
+def test_bad_event_time_is_rejected_not_raised(tmp_path: Path, time_dt: str) -> None:
+    bad = copy.deepcopy(EVENT)
+    bad["time_dt"] = time_dt
+    code, report, clean = _run(tmp_path, [bad, EVENT])
+    assert code == 1
+    assert len(clean) == 1
+    assert "event-time-dt-malformed" in report
+
+
+@pytest.mark.parametrize("time", ["0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"])
+def test_envelope_time_out_of_range_is_rejected_not_raised(tmp_path: Path, time: str) -> None:
+    bad = copy.deepcopy(RAW)
+    bad["time"] = time
+    code, report, clean = _run(tmp_path, [bad, RAW])
+    assert (code, len(clean)) == (1, 1)
+    assert "envelope-time-malformed" in report
+
+
+def test_lone_surrogates_are_rejected(tmp_path: Path) -> None:
+    data = tmp_path / "in" / "data.ndjson"
+    data.parent.mkdir(parents=True)
+    raw = json.dumps(RAW)
+    bad = raw.replace('"CORP\\\\jdoe"', '"\\ud800"')
+    assert bad != raw
+    data.write_text(f"{bad}\n{raw}\n", encoding="utf-8")
+    out, reports = tmp_path / "out", tmp_path / "reports"
+    code = pd.main([str(data), "--out", str(out), "--report-dir", str(reports)], now=NOW)
+    assert code == 1
+    assert "record-lone-surrogate" in _report_of(tmp_path)
+    assert len(next(out.rglob("*.ndjson")).read_text(encoding="utf-8").splitlines()) == 1
+
+
+def test_deep_nesting_is_rejected_not_raised(tmp_path: Path) -> None:
+    data = tmp_path / "in" / "data.ndjson"
+    data.parent.mkdir(parents=True)
+    nested_raw = copy.deepcopy(RAW)
+    deep: dict[str, Any] = {}
+    nested_raw["data"]["deep"] = deep
+    for _ in range(900):
+        deep["x"] = {}
+        deep = deep["x"]
+    lines = ["[" * 100_000 + "]" * 100_000, json.dumps(nested_raw), json.dumps(RAW)]
+    data.write_text("".join(f"{x}\n" for x in lines), encoding="utf-8")
+    code = pd.main([str(data), "--report-dir", str(tmp_path / "reports")], now=NOW)
+    assert code == 1
+    report = _report_of(tmp_path)
+    assert "| Records rejected | 2 |" in report
+    assert "record-too-deep" in report
+
+
+def test_unexpected_error_becomes_a_finding_without_its_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = pd.check_raw
+
+    def explode(record: dict[str, Any], *args: Any, **kwargs: Any) -> bool:
+        if record["id"] == RAW["id"]:
+            raise KeyError("attacker-text-in-exception")
+        return bool(real(record, *args, **kwargs))
+
+    monkeypatch.setattr(pd, "check_raw", explode)
+    other = copy.deepcopy(RAW)
+    other["id"] = "log--00000000-0000-5000-8000-000000000001"
+    code, report, clean = _run(tmp_path, [RAW, other])
+    assert (code, len(clean)) == (1, 1)
+    assert "record-internal-error" in report
+    assert "attacker-text-in-exception" not in report

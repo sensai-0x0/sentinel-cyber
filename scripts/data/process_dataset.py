@@ -105,7 +105,9 @@ LABEL_ENTRY = re.compile(
     r"^\s*(scenario|ground[_-]?truth|gt|label|expected|planted|malicious|benign|verdict)\s*[:=]",
     re.IGNORECASE,
 )
-SCENARIO_ID = re.compile(r"scn--[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+SCENARIO_ID = re.compile(
+    r"scn--[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.ASCII
+)
 REDACTED = "[redacted]"
 # A Scenario document (ground truth) is dropped whole.
 GROUND_TRUTH_SHAPE = frozenset({"expected_incidents", "benign_refs"})
@@ -127,19 +129,57 @@ CLOUDEVENTS_CONTEXT = frozenset(
         "tracestate",
     }
 )
-RAW_TYPE = re.compile(r"^com\.github\.sensai-0x0\.sentinel\.raw\.([a-z0-9-]+)\.v2$")
-EXTENSION_NAME = re.compile(r"^[a-z0-9]{1,20}$")  # CloudEvents 1.0: lower-case alphanumerics
+RAW_TYPE = re.compile(r"^com\.github\.sensai-0x0\.sentinel\.raw\.([a-z0-9-]+)\.v2$", re.ASCII)
+EXTENSION_NAME = re.compile(
+    r"^[a-z0-9]{1,20}$", re.ASCII
+)  # CloudEvents 1.0: lower-case alphanumerics
+# Every pattern is ASCII-only: `\d` would also match other scripts' digits, which the parsers
+# downstream reject (one hostile record must never abort the run).
 RFC3339 = re.compile(
-    r"^(?P<date>\d{4}-\d{2}-\d{2})[Tt](?P<clock>\d{2}:\d{2}:\d{2})(?P<fraction>\.\d+)?"
-    r"(?P<zone>[Zz]|[+-]\d{2}:\d{2})?$"
+    r"^(?P<date>[0-9]{4}-[0-9]{2}-[0-9]{2})[Tt](?P<clock>[0-9]{2}:[0-9]{2}:[0-9]{2})"
+    r"(?P<fraction>\.[0-9]+)?(?P<zone>[Zz]|[+-][0-9]{2}:[0-9]{2})?$",
+    re.ASCII,
 )
-UTC_Z = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$")
-DATETIME_LIKE = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}")
-SAFE_SEGMENT = re.compile(r"^[A-Za-z0-9_@$.-]{1,64}$")
+UTC_Z = re.compile(
+    r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?Z$", re.ASCII
+)
+DATETIME_LIKE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}", re.ASCII)
+SAFE_SEGMENT = re.compile(r"^[A-Za-z0-9_@$.-]{1,64}$", re.ASCII)
+# Nesting deeper than this is not telemetry; it is rejected before any recursive walk.
+MAX_DEPTH = 128
 
 
 class UsageError(Exception):
     """Bad arguments or an input this tool must not read."""
+
+
+class RecordError(Exception):
+    """A record this tool cannot handle safely. `code` is the finding; no input text is kept."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass(frozen=True, slots=True)
+class Bad:
+    """A line that did not parse to a value (`code` is the finding)."""
+
+    code: str
+
+
+# Errors a hostile record can provoke anywhere in the checks. Each becomes a
+# `record-internal-error` finding (fail open for visibility) and the run goes on. The exception
+# text is never reported: it can quote the input. MemoryError and KeyboardInterrupt still stop it.
+INTERNAL_ERRORS: tuple[type[Exception], ...] = (
+    ArithmeticError,
+    AttributeError,
+    LookupError,
+    RecursionError,
+    TypeError,
+    UnicodeError,
+    ValueError,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,14 +251,15 @@ def to_utc(text: str) -> tuple[str | None, str]:
     zone = match["zone"]
     if zone is None:
         return None, "no-zone"
-    if UTC_Z.match(text):
-        return text, "utc"
     fraction = (match["fraction"] or "")[:7]
     try:
+        # Parsed even when already UTC: `2026-02-30`, hour 24 or a leap second are malformed.
         moment = datetime.fromisoformat(f"{match['date']}T{match['clock']}{zone.upper()}")
-    except ValueError:
+        converted = moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S") + fraction + "Z"
+    except (ValueError, OverflowError):
         return None, "malformed"
-    converted = moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S") + fraction + "Z"
+    if UTC_Z.match(text):
+        return text, "utc"
     return converted, "offset"
 
 
@@ -421,7 +462,7 @@ def check_event(record: dict[str, Any], checker: Checker, report: Report, where:
             note(f"event-time-dt-{status}", "error", "time_dt")
             keep = False
         if isinstance(record.get("time"), int) and status in {"utc", "offset"}:
-            instant = datetime.fromisoformat(str(record["time_dt"]))
+            instant = datetime.fromisoformat(str(record["time_dt"]))  # to_utc parsed it
             if (instant - EPOCH) // timedelta(milliseconds=1) != record["time"]:
                 note("event-time-disagrees-with-time-dt", "error", "time")
                 keep = False
@@ -453,6 +494,42 @@ def walk_strings(
         yield path, node
 
 
+def scan(node: Json, depth: int = 0) -> None:
+    """Refuse what cannot be handled safely: deep nesting and strings with lone surrogates."""
+    if depth > MAX_DEPTH:
+        raise RecordError("record-too-deep")
+    if isinstance(node, dict):
+        for name, child in node.items():
+            unpaired(name)
+            scan(child, depth + 1)
+    elif isinstance(node, list):
+        for child in node:
+            scan(child, depth + 1)
+    elif isinstance(node, str):
+        unpaired(node)
+
+
+def unpaired(text: str) -> None:
+    """A lone surrogate cannot be written as UTF-8: the record is rejected, not the run."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise RecordError("record-lone-surrogate") from None
+
+
+def reject_constant(_: str) -> Json:
+    """`NaN`/`Infinity` are not JSON; the writer would emit them and break every reader."""
+    raise ValueError
+
+
+def parse_json(text: str | bytes) -> Json:
+    """json.loads that raises only ValueError or RecordError (`RecursionError` included)."""
+    try:
+        return json.loads(text, parse_constant=reject_constant)
+    except RecursionError:
+        raise RecordError("record-too-deep") from None
+
+
 # --- input -------------------------------------------------------------------------------------
 def refuse_restricted(path: Path) -> None:
     lowered = str(path.resolve()).lower().replace("-", "_")
@@ -481,14 +558,20 @@ def expand(inputs: list[Path]) -> list[Path]:
     return files
 
 
-def records(path: Path) -> Iterator[tuple[int, Any]]:
-    """(line number, parsed value). A line that is not JSON yields (line, None)."""
+def parse_line(data: bytes) -> Json:
+    """The parsed value, or `Bad` with the finding code. Never raises for bad input."""
+    try:
+        return parse_json(data)
+    except RecordError as problem:
+        return Bad(problem.code)
+    except ValueError:  # JSONDecodeError and UnicodeDecodeError are ValueErrors
+        return Bad("record-not-a-json-object")
+
+
+def records(path: Path) -> Iterator[tuple[int, Json]]:
+    """(line number, parsed value or `Bad`)."""
     if path.suffix == ".json":
-        try:
-            value = json.loads(path.read_text(encoding="utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            yield 1, None
-            return
+        value = parse_line(path.read_bytes())
         for item in value if isinstance(value, list) else [value]:
             yield 1, item
         return
@@ -497,12 +580,9 @@ def records(path: Path) -> Iterator[tuple[int, Any]]:
             if not line.strip():
                 continue
             if len(line) > MAX_LINE_BYTES:
-                yield number, ...
+                yield number, Bad("record-oversized")
                 continue
-            try:
-                yield number, json.loads(line)
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                yield number, None
+            yield number, parse_line(line)
 
 
 # --- run ---------------------------------------------------------------------------------------
@@ -523,40 +603,74 @@ def process(
         for number, record in records(path):
             report.read += 1
             where = f"{label}:{number}"
-            if record is ... or not isinstance(record, dict):
-                code = "record-oversized" if record is ... else "record-not-a-json-object"
+            if isinstance(record, Bad) or not isinstance(record, dict):
+                code = record.code if isinstance(record, Bad) else "record-not-a-json-object"
                 report.add(Finding(code, "error", "unknown", "?", "(root)"), where)
                 report.rejected += 1
                 continue
-            kind = kind_of(record)
-            report.by_kind[kind] += 1
-            if kind == "ground-truth":
-                report.dropped_ground_truth += 1
-                report.redactions[("ground-truth-document", "(root)")] += 1
-                continue
-            redacted, hits = redactor.record(record)
-            report.redactions.update(hits)
-            if kind == "raw":
-                keep = check_raw(redacted, checker, report, where, strict=strict)
-            elif kind == "event":
-                keep = check_event(redacted, checker, report, where)
-            elif kind == "entity":
-                keep = check_other(redacted, checker.entity, kind, report, where)
-            elif kind == "stix-indicator":
-                keep = check_other(redacted, checker.indicator, kind, report, where)
-            else:
-                report.add(Finding("record-unknown-kind", "error", "unknown", "?", "(root)"), where)
-                keep = False
-            if keep:
-                clean.append(json.dumps(redacted, ensure_ascii=False, separators=(",", ":")))
-                report.written += 1
-            else:
+            line: str | None = None
+            try:
+                scan(record)
+                kind = kind_of(record)
+                report.by_kind[kind] += 1
+                if kind == "ground-truth":
+                    report.dropped_ground_truth += 1
+                    report.redactions[("ground-truth-document", "(root)")] += 1
+                    continue
+                line = handle_record(
+                    record,
+                    kind,
+                    checker=checker,
+                    redactor=redactor,
+                    report=report,
+                    where=where,
+                    strict=strict,
+                )
+            except RecordError as problem:
+                report.add(Finding(problem.code, "error", "unknown", "?", "(root)"), where)
+            except INTERNAL_ERRORS:
+                # Fail open for visibility: the record is reported and the run goes on. The
+                # exception text is not reported; it may quote the input.
+                report.add(
+                    Finding("record-internal-error", "error", "unknown", "?", "(root)"), where
+                )
+            if line is None:
                 report.rejected += 1
+            else:
+                clean.append(line)
+                report.written += 1
         if out_dir is not None and clean:
             target = out_dir / Path(label).with_suffix(".ndjson")
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("".join(f"{line}\n" for line in clean), encoding="utf-8")
     return report
+
+
+def handle_record(
+    record: dict[str, Json],
+    kind: str,
+    *,
+    checker: Checker,
+    redactor: Redactor,
+    report: Report,
+    where: str,
+    strict: bool,
+) -> str | None:
+    """Redact and check one record. The line to write, or None if it is rejected."""
+    redacted, hits = redactor.record(record)
+    if kind == "raw":
+        keep = check_raw(redacted, checker, report, where, strict=strict)
+    elif kind == "event":
+        keep = check_event(redacted, checker, report, where)
+    elif kind == "entity":
+        keep = check_other(redacted, checker.entity, kind, report, where)
+    elif kind == "stix-indicator":
+        keep = check_other(redacted, checker.indicator, kind, report, where)
+    else:
+        report.add(Finding("record-unknown-kind", "error", "unknown", "?", "(root)"), where)
+        keep = False
+    report.redactions.update(hits)
+    return json.dumps(redacted, ensure_ascii=False, separators=(",", ":")) if keep else None
 
 
 def relative(path: Path, base: Path) -> str:
