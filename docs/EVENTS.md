@@ -33,6 +33,15 @@ Template:
 
 ---
 
+### 0013 · 2026-12-04 07:10Z · score() stops carrying the whole report
+`refactor/score-phases` @ `c3b4be6` → [hourly record](progress/2026-12-04.md#s-0013-score-stops-carrying-the-whole-report)
+
+> `score()` excused its 300 lines with "one pass per metric, in report order". It was right
+> about the passes, so now each one is its own function.
+
+**Intent.** Find the highest-value cleanup target and simplify it without changing behaviour. The
+target was the eval harness's `score()`, the longest function in the workspace.
+
 ### 0012 · 2026-12-04 06:59Z · The release ships, and main grows a lock
 `docs/record-release-and-protection` @ `c2c6dd1` → [hourly record](progress/2026-12-04.md#s-0012-the-release-ships-and-main-grows-a-lock)
 
