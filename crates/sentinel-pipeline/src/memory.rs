@@ -281,6 +281,17 @@ impl Source for MemorySource {
         }
     }
 
+    fn prefix_token(&self, batch: &SourceBatch, len: usize) -> CommitToken {
+        match batch.commit {
+            CommitToken::Memory(end) => {
+                let after = batch.records.len().saturating_sub(len) as u64;
+                CommitToken::Memory(end.saturating_sub(after))
+            }
+            // Not one of ours: commit, which refuses foreign tokens, will say so.
+            ref other => other.clone(),
+        }
+    }
+
     async fn shutdown(&mut self) -> Result<(), SourceError> {
         self.stopped = true;
         Ok(())
@@ -530,6 +541,20 @@ mod tests {
         );
         assert!(s.next_batch(limits(2)).await.unwrap().is_none());
         assert_eq!(s.health(), SourceHealth::Ended);
+    }
+
+    #[tokio::test]
+    async fn prefix_tokens_commit_part_of_a_batch() {
+        let mut s = MemorySource::from_bodies(bodies(10), &RecordMeta::default());
+        let _ = s.next_batch(limits(4)).await.unwrap().unwrap();
+        let b = s.next_batch(limits(4)).await.unwrap().unwrap();
+        assert_eq!(b.commit, CommitToken::Memory(8));
+        assert_eq!(s.prefix_token(&b, 4), CommitToken::Memory(8));
+        assert_eq!(s.prefix_token(&b, 1), CommitToken::Memory(5));
+        s.commit(s.prefix_token(&b, 1)).await.unwrap();
+        s.commit(s.prefix_token(&b, 2)).await.unwrap();
+        s.commit(b.commit).await.unwrap();
+        assert_eq!(s.committed(), [5, 6, 8]);
     }
 
     #[tokio::test]

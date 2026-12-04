@@ -54,6 +54,17 @@ impl ClassifyPolicy {
         }
     }
 
+    /// Whether a record is on its last delivery before the broker dead-letters it itself:
+    /// [`Admission::Suspect`] if it passes the other checks. Headers only, so the source task
+    /// can isolate it before dispatch (plan 0007 §5.3).
+    #[must_use]
+    pub fn is_suspect(&self, meta: &RecordMeta) -> bool {
+        matches!(
+            (self.delivery_limit, meta.delivery_count),
+            (Some(limit), Some(count)) if count >= limit.saturating_sub(1)
+        )
+    }
+
     /// The policy for records whose envelope the source built.
     #[must_use]
     pub const fn source_built(max_record_bytes: usize) -> Self {
@@ -124,10 +135,10 @@ pub fn classify(
             max: policy.max_record_bytes,
         });
     }
-    match (policy.delivery_limit, meta.delivery_count) {
-        (Some(limit), Some(count)) if count >= limit.saturating_sub(1) => Ok(Admission::Suspect {
-            delivery_count: count,
-        }),
+    match meta.delivery_count {
+        Some(delivery_count) if policy.is_suspect(meta) => {
+            Ok(Admission::Suspect { delivery_count })
+        }
         _ => Ok(Admission::Normal),
     }
 }

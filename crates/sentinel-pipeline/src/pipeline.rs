@@ -18,7 +18,13 @@
 //!   while an earlier step fails.
 //! - Shutdown: stop reading, drain in-flight batches through the workers, commit the last
 //!   epoch. Past `shutdown.deadline_ms`, stop without committing what is left: it is redelivered.
+//! - A suspect record (its last delivery) is isolated (plan 0007 §5.3): the source task splits
+//!   its batch around it, waits until everything dispatched before it is committed, dispatches
+//!   it alone in its own epoch, and dispatches nothing after it until it is committed.
+//! - A watchdog ends the run with [`RunEnd::Stalled`] when a record runs longer than
+//!   `watchdog.record_budget_ms`, or a batch goes missing from the merge that long.
 
+use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -154,11 +160,81 @@ enum Phase {
     Abort,
 }
 
+/// Part of a source batch, dispatched as one unit. A suspect record is a segment of its own
+/// (plan 0007 §5.3).
+struct Segment {
+    records: Vec<InputRecord>,
+    token: CommitToken,
+    /// A suspect, alone: everything dispatched before it is committed before it is dispatched,
+    /// and nothing after it is dispatched until it is committed.
+    isolated: bool,
+    /// Close the epoch right after this segment: it is a suspect, or the one just before it.
+    close_after: bool,
+}
+
+/// Split `batch` around its suspect records. Without one (the common case) the batch is a
+/// single segment, with no copy.
+fn segments<S: Source>(
+    source: &S,
+    policy: &ClassifyPolicy,
+    batch: SourceBatch,
+    out: &mut VecDeque<Segment>,
+) {
+    let n = batch.records.len();
+    let mut cuts: Vec<(usize, bool)> = Vec::new();
+    let mut start = 0;
+    for (i, record) in batch.records.iter().enumerate() {
+        if policy.is_suspect(&record.meta) {
+            if i > start {
+                cuts.push((i, false));
+            }
+            cuts.push((i + 1, true));
+            start = i + 1;
+        }
+    }
+    if cuts.is_empty() {
+        out.push_back(Segment {
+            records: batch.records,
+            token: batch.commit,
+            isolated: false,
+            close_after: false,
+        });
+        return;
+    }
+    if start < n {
+        cuts.push((n, false));
+    }
+    let tokens: Vec<CommitToken> = cuts
+        .iter()
+        .map(|(end, _)| {
+            if *end == n {
+                batch.commit.clone()
+            } else {
+                source.prefix_token(&batch, *end)
+            }
+        })
+        .collect();
+    let mut records = batch.records.into_iter();
+    let mut taken = 0;
+    for (k, ((end, isolated), token)) in cuts.iter().zip(tokens).enumerate() {
+        let before_suspect = cuts.get(k + 1).is_some_and(|(_, next)| *next);
+        out.push_back(Segment {
+            records: records.by_ref().take(end - taken).collect(),
+            token,
+            isolated: *isolated,
+            close_after: *isolated || before_suspect,
+        });
+        taken = *end;
+    }
+}
+
 struct Dispatched {
     seq: u64,
     records: Vec<InputRecord>,
     token: CommitToken,
     permit: OwnedSemaphorePermit,
+    isolated: bool,
+    close_after: bool,
 }
 
 struct Processed<O> {
@@ -168,10 +244,15 @@ struct Processed<O> {
     dead_letters: Vec<DeadLetter>,
     token: CommitToken,
     permit: Option<OwnedSemaphorePermit>,
+    isolated: bool,
+    close_after: bool,
 }
 
 struct CommitRequest {
     token: CommitToken,
+    /// The sequence number of the epoch's last batch: once this commit succeeds, every batch
+    /// up to it is committed.
+    through: u64,
     reply: oneshot::Sender<Result<(), SourceError>>,
 }
 
@@ -237,6 +318,7 @@ impl<F: EventFn> Pipeline<F> {
 
         let source_task = SourceTask {
             config: &self.config,
+            policy: &self.policy,
             metrics: &self.metrics,
             health: &self.health,
             window,
@@ -434,6 +516,8 @@ impl<F: EventFn> Worker<F> {
             records,
             token,
             permit,
+            isolated,
+            close_after,
         } = batch;
         let count = records.len() as u64;
         let decided = catch_unwind(AssertUnwindSafe(|| self.decide_all(&records)));
@@ -473,6 +557,8 @@ impl<F: EventFn> Worker<F> {
             dead_letters,
             token,
             permit: Some(permit),
+            isolated,
+            close_after,
         }
     }
 
@@ -540,6 +626,7 @@ async fn merge<O>(
 
 struct SourceTask<'a> {
     config: &'a PipelineConfig,
+    policy: &'a ClassifyPolicy,
     metrics: &'a Metrics,
     health: &'a Health,
     window: Arc<Semaphore>,
@@ -550,8 +637,58 @@ struct SourceTask<'a> {
 enum Need {
     Batch,
     RetryAt(Instant),
+    /// Everything dispatched must be committed first (a suspect is next, or was last).
+    Quiet,
     Permit,
     Slot,
+}
+
+/// What the source task has read and not yet dispatched, and where dispatch stands.
+#[derive(Default)]
+struct Outbox {
+    /// The next batch sequence number.
+    seq: u64,
+    pending: VecDeque<Segment>,
+    permit: Option<OwnedSemaphorePermit>,
+    /// Isolation (plan 0007 §5.3): the last batch the source committed, and whether the last
+    /// one dispatched was a suspect.
+    committed_through: Option<u64>,
+    isolating: bool,
+}
+
+impl Outbox {
+    /// What dispatching the next segment waits for; `None` when nothing is pending.
+    fn need(&self) -> Option<Need> {
+        let next = self.pending.front()?;
+        let quiet = self
+            .committed_through
+            .map_or(self.seq == 0, |c| c + 1 >= self.seq);
+        Some(if (next.isolated || self.isolating) && !quiet {
+            Need::Quiet
+        } else if self.permit.is_none() {
+            Need::Permit
+        } else {
+            Need::Slot
+        })
+    }
+
+    /// Send the next segment into `slot`; the number of records sent.
+    fn dispatch(&mut self, slot: mpsc::Permit<'_, Dispatched>) -> Option<u64> {
+        let permit = self.permit.take()?;
+        let segment = self.pending.pop_front()?;
+        let records = segment.records.len() as u64;
+        self.isolating = segment.isolated;
+        slot.send(Dispatched {
+            seq: self.seq,
+            records: segment.records,
+            token: segment.token,
+            permit,
+            isolated: segment.isolated,
+            close_after: segment.close_after,
+        });
+        self.seq += 1;
+        Some(records)
+    }
 }
 
 enum Step<'a> {
@@ -589,7 +726,8 @@ impl SourceTask<'_> {
         Duration::from_millis(self.config.commit.source_commit_timeout_ms)
     }
 
-    async fn serve<S: Source>(&self, source: &mut S, request: CommitRequest) {
+    /// Commit for the controller; `true` if the source committed.
+    async fn serve<S: Source>(&self, source: &mut S, request: CommitRequest) -> bool {
         let after = self.commit_timeout();
         let result = match timeout(after, source.commit(request.token)).await {
             Ok(result) => result,
@@ -599,8 +737,10 @@ impl SourceTask<'_> {
             }),
         };
         self.health.set_source(source.health());
+        let committed = result.is_ok();
         // The controller may have given up (abort); then nobody needs the answer.
         let _ = request.reply.send(result);
+        committed
     }
 
     /// Read and dispatch batches until the source ends, shutdown is requested, or the run aborts.
@@ -613,23 +753,18 @@ impl SourceTask<'_> {
         let limits = self.config.batch.limits();
         let window = Arc::clone(&self.window);
         let mut backoff = Backoff::new(self.config.retry);
-        let mut seq = 0u64;
-        let mut pending: Option<SourceBatch> = None;
-        let mut permit: Option<OwnedSemaphorePermit> = None;
+        let mut out = Outbox::default();
         let mut retry_at: Option<Instant> = None;
         let mut blocked_since: Option<Instant> = None;
         loop {
             let phase = *self.phase.borrow_and_update();
-            // Draining still dispatches a batch already read; aborting drops it (redelivered).
-            if phase == Phase::Abort || (phase == Phase::Draining && pending.is_none()) {
+            // Draining still dispatches what was already read; aborting drops it (redelivered).
+            if phase == Phase::Abort || (phase == Phase::Draining && out.pending.is_empty()) {
                 return;
             }
-            let need = match (&pending, &permit, retry_at) {
-                (None, _, Some(at)) => Need::RetryAt(at),
-                (None, _, None) => Need::Batch,
-                (Some(_), None, _) => Need::Permit,
-                (Some(_), Some(_), _) => Need::Slot,
-            };
+            let need = out
+                .need()
+                .unwrap_or_else(|| retry_at.map_or(Need::Batch, Need::RetryAt));
             if matches!(need, Need::Permit | Need::Slot) && blocked_since.is_none() {
                 blocked_since = Some(Instant::now());
                 self.health.set_blocked(blocked_since);
@@ -648,6 +783,8 @@ impl SourceTask<'_> {
                             sleep_until(at).await;
                             Step::Retry
                         }
+                        // Woken by a commit request (the branch above) or a phase change.
+                        Need::Quiet => std::future::pending().await,
                         Need::Permit => match Arc::clone(&window).acquire_owned().await {
                             Ok(p) => Step::Permit(p),
                             Err(_) => Step::Closed,
@@ -660,14 +797,19 @@ impl SourceTask<'_> {
                 } => step,
             };
             match step {
-                Step::Commit(Some(request)) => self.serve(source, request).await,
+                Step::Commit(Some(request)) => {
+                    let through = request.through;
+                    if self.serve(source, request).await {
+                        out.committed_through = Some(through);
+                    }
+                }
                 Step::Commit(None) | Step::Closed => return,
                 Step::PhaseChanged => {}
                 Step::Retry => retry_at = None,
                 Step::Batch(Ok(Some(batch))) => {
                     backoff.reset();
                     self.health.set_source(source.health());
-                    pending = Some(batch);
+                    segments(source, self.policy, batch, &mut out.pending);
                 }
                 Step::Batch(Ok(None)) => {
                     self.health.set_source(source.health());
@@ -680,17 +822,9 @@ impl SourceTask<'_> {
                     warn!(error = %e, retry_in_ms = delay.as_millis(), "source read failed");
                     retry_at = Some(Instant::now() + delay);
                 }
-                Step::Permit(p) => permit = Some(p),
+                Step::Permit(p) => out.permit = Some(p),
                 Step::Slot(slot) => {
-                    if let (Some(batch), Some(p)) = (pending.take(), permit.take()) {
-                        let records = batch.records.len() as u64;
-                        slot.send(Dispatched {
-                            seq,
-                            records: batch.records,
-                            token: batch.commit,
-                            permit: p,
-                        });
-                        seq += 1;
+                    if let Some(records) = out.dispatch(slot) {
                         self.metrics.record_dispatch(records);
                     }
                     if let Some(since) = blocked_since.take() {
@@ -709,7 +843,8 @@ struct Epoch<O> {
     records: u64,
     outputs: Vec<O>,
     dead_letters: Vec<DeadLetter>,
-    last_token: Option<CommitToken>,
+    /// The last batch's token and sequence number.
+    last: Option<(CommitToken, u64)>,
     closes_at: Option<Instant>,
 }
 
@@ -719,7 +854,7 @@ impl<O> Epoch<O> {
             records: 0,
             outputs: Vec::new(),
             dead_letters: Vec::new(),
-            last_token: None,
+            last: None,
             closes_at: None,
         }
     }
@@ -731,8 +866,14 @@ impl<O> Epoch<O> {
         self.records += batch.records;
         self.outputs.extend(batch.outputs);
         self.dead_letters.extend(batch.dead_letters);
-        self.last_token = Some(batch.token);
+        self.last = Some((batch.token, batch.seq));
     }
+}
+
+/// What woke the commit controller.
+enum Wake<O> {
+    Timer,
+    Input(Option<Processed<O>>),
 }
 
 struct CommitController<'a> {
@@ -763,7 +904,7 @@ impl CommitController<'_> {
         let mut epoch = Epoch::new();
         loop {
             let closes_at = epoch.closes_at;
-            let close = tokio::select! {
+            let wake = tokio::select! {
                 biased;
                 () = aborted(&mut self.phase) => return (sink, Ok(())),
                 () = async {
@@ -771,25 +912,48 @@ impl CommitController<'_> {
                         Some(at) => sleep_until(at).await,
                         None => std::future::pending().await,
                     }
-                } => true,
-                next = rx.recv() => {
-                    let Some(batch) = next else {
-                        // Input finished: commit the last epoch, then stop.
-                        let result = self.commit(&mut sink, epoch, &commit_tx).await;
-                        return (sink, result.unwrap_or(Ok(())));
-                    };
-                    epoch.add(batch, interval);
-                    epoch.records >= self.config.commit.max_records
-                },
+                } => Wake::Timer,
+                next = rx.recv() => Wake::Input(next),
             };
-            if close {
-                let done = std::mem::replace(&mut epoch, Epoch::new());
-                match self.commit(&mut sink, done, &commit_tx).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(fault)) => return (sink, Err(fault)),
-                    Err(Aborted) => return (sink, Ok(())),
+            let close = match wake {
+                Wake::Timer => true,
+                Wake::Input(None) => {
+                    // Input finished: commit the last epoch, then stop.
+                    let result = self.commit(&mut sink, epoch, &commit_tx).await;
+                    return (sink, result.unwrap_or(Ok(())));
                 }
+                Wake::Input(Some(batch)) => {
+                    // A suspect gets an epoch of its own. The source task already waited for
+                    // everything before it to commit; this only guards that.
+                    if batch.isolated
+                        && epoch.last.is_some()
+                        && let Some(end) = self.close(&mut sink, &mut epoch, &commit_tx).await
+                    {
+                        return (sink, end);
+                    }
+                    let close_after = batch.close_after;
+                    epoch.add(batch, interval);
+                    close_after || epoch.records >= self.config.commit.max_records
+                }
+            };
+            if close && let Some(end) = self.close(&mut sink, &mut epoch, &commit_tx).await {
+                return (sink, end);
             }
+        }
+    }
+
+    /// Commit the open epoch and start a new one. `Some(end)`: the run must stop with `end`.
+    async fn close<K: Sink>(
+        &mut self,
+        sink: &mut K,
+        epoch: &mut Epoch<K::Message>,
+        commit_tx: &mpsc::Sender<CommitRequest>,
+    ) -> Option<Result<(), PipelineFault>> {
+        let done = std::mem::replace(epoch, Epoch::new());
+        match self.commit(sink, done, commit_tx).await {
+            Ok(Ok(())) => None,
+            Ok(Err(fault)) => Some(Err(fault)),
+            Err(Aborted) => Some(Ok(())),
         }
     }
 
@@ -801,7 +965,7 @@ impl CommitController<'_> {
         mut epoch: Epoch<K::Message>,
         commit_tx: &mpsc::Sender<CommitRequest>,
     ) -> Result<Result<(), PipelineFault>, Aborted> {
-        let Some(token) = epoch.last_token.take() else {
+        let Some((token, through)) = epoch.last.take() else {
             return Ok(Ok(()));
         };
         let started = Instant::now();
@@ -819,7 +983,7 @@ impl CommitController<'_> {
         {
             return Ok(Err(fault));
         }
-        if let Err(fault) = self.commit_source(token, commit_tx).await? {
+        if let Err(fault) = self.commit_source(token, through, commit_tx).await? {
             return Ok(Err(fault));
         }
         self.metrics.record_commit(epoch.records);
@@ -911,6 +1075,7 @@ impl CommitController<'_> {
     async fn commit_source(
         &mut self,
         token: CommitToken,
+        through: u64,
         commit_tx: &mpsc::Sender<CommitRequest>,
     ) -> Result<Result<(), PipelineFault>, Aborted> {
         let mut backoff = Backoff::new(self.config.retry);
@@ -918,6 +1083,7 @@ impl CommitController<'_> {
             let (reply, answer) = oneshot::channel();
             let request = CommitRequest {
                 token: token.clone(),
+                through,
                 reply,
             };
             let result = tokio::select! {
