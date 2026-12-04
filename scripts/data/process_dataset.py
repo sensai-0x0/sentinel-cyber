@@ -11,19 +11,24 @@ A dataset is passed along (to the pipeline, a replay, another team) only after t
    `verdict` are also ordinary telemetry in some sources (a proxy's or an intel feed's own
    verdict); they are treated as labels and removed, failing closed, except inside source-native
    content (`data`, `raw_data`, `unmapped`) where the record's own source input contract
-   declares that property at that path.
+   declares that property at that path, and only if that content matches the contract.
    Strings are checked too, after dropping invisible characters (Cc, Cf, Mn, Me): a scenario ID
    or catalogue name in any case, with any separator or none at all; a label key written as
-   `key=value`, `"key":` or `<key>`; or a strong label stem (`groundtruth`, `scenario...`,
-   `expected...`, `verdict`) in any syntax (a Python repr, XML, prose) redacts the whole string.
+   `key=value`, `"key":` or `<key>` (quotes may be escaped, `\\"`, `&quot;`, `\\u0022`, or
+   doubled); or a strong label stem (`groundtruth`, `scenario...`, `verdict`, and `expected` or a
+   strong label word such as `is malicious` or `injected by` where a word starts) in any syntax
+   (a Python repr, XML, prose) redacts the whole string.
    A string that is a JSON document is parsed and redacted field by field; one that starts like
-   JSON but does not parse is redacted whole. Fail-closed cost: ordinary text such as
-   `Expected: 3` or `scenario 4 passed` is redacted too.
+   JSON but does not parse, or names a key twice in one object, is redacted whole (a record
+   that names a key twice is rejected). Fail-closed cost: ordinary text such as
+   `Expected: 3` or `scenario 4 passed` is redacted too, and a hostile record can blank its own
+   evidence (`cmd.exe /c echo verdict > x`): a risk to detection fidelity for real exports (see
+   `reports/data/README.md`).
    Known limits, not detected: label text that is encoded inside a value (base64, e.g. a
    PowerShell `-enc` argument, or URL-encoded beyond `%2D`/`%5F`), reversed or otherwise
-   transformed text, a label key followed by neither `:` nor `=` (`is_malicious true`), and
-   homoglyphs from other scripts. `data_base64` that decodes to binary or to text holding NUL
-   (UTF-16) is rejected as uncheckable.
+   transformed text, a weak or bare label key followed by neither `:` nor `=`
+   (`malicious true`, `label 7`), and homoglyphs from other scripts. `data_base64` that decodes
+   to binary or to text holding NUL (UTF-16) is rejected as uncheckable.
 2. **Normalise time.** Every Sentinel-owned timestamp becomes RFC 3339 UTC with a `Z` (the
    CloudEvents `time`, the OCSF `time_dt`). An offset is converted. A timestamp without a zone
    is never guessed: the record is rejected. Source-native timestamps inside `data` are left as
@@ -55,8 +60,9 @@ each input is written (to a temp file, then linked into place) under its path re
 cwd, or, outside the cwd, `<directory argument name>/<path under it>`; an input whose name is unsafe
 to print is written as `input-<n>.ndjson`. `--out` may not be or lie inside an input directory, no
 output may be an input, no two inputs may write the same file, and no existing file is ever
-replaced (use a new or empty `--out`). Exit status: 0 clean, 1 records rejected or (without
-`--out`) label material found, 2 usage error (or the report could not be written).
+replaced (use a new or empty `--out`). Exit status: 0 clean, 1 records rejected, files skipped,
+no records read or (without `--out`) label material found, 2 usage error (or the report could not
+be written).
 """
 
 from __future__ import annotations
@@ -66,6 +72,7 @@ import base64
 import binascii
 import contextlib
 import errno
+import html
 import importlib
 import json
 import math
@@ -219,9 +226,6 @@ KEY_PARTS = re.compile(r"[./:\\]")
 # U+061C), combining mark (Mn, Me), the braille blank and the Hangul fillers.
 _INVISIBLE_CATEGORIES = frozenset({"Cc", "Cf", "Mn", "Me"})
 _INVISIBLE_EXTRA = frozenset({0x2800, 0x115F, 0x1160, 0x3164, 0xFFA0})
-_ASCII_INVISIBLE = (*range(0x20), 0x7F)
-_ASCII_DROP: dict[int, int | None] = dict.fromkeys(_ASCII_INVISIBLE)
-_ASCII_SPACE: dict[int, int | None] = dict.fromkeys(_ASCII_INVISIBLE, ord(" "))
 # Every dash reads as `-`: hyphens, en/em dashes, minus signs, small and full-width hyphens.
 # `_` is read as `-` too.
 _DASHES: dict[int, int | None] = {
@@ -231,6 +235,33 @@ _DASHES: dict[int, int | None] = {
 }
 # Percent-encoded `-` and `_` (after case folding).
 _PERCENT_DASHES = ("%2d", "%5f")
+# NFKC can make text far longer: U+FDFA is one code point and 18 after NFKC, so a 4 MiB record of
+# it folds to ~70 MiB (and peaked at 1.6 GB when folded per character). Natural text in any script
+# grows at most about 3 times through NFKC, case folding and NFKD (a Hangul syllable becomes three
+# jamo, a Vietnamese letter a base and two marks). A string that grows past 4 times its length plus
+# 64 code points (room for a ligature or a U+FDFA inside a sentence) is refused, and its record
+# with it (`record-normalisation-expansion`, N3).
+MAX_FOLD_GROWTH = 4
+FOLD_GROWTH_SLACK = 64
+# A translate table remembers at most this many code points (there are 1.1 million).
+FOLD_TABLE_CACHE = 65_536
+
+
+class _FoldTable(dict[int, int | None]):
+    """A `str.translate` table worked out per code point on first use (`rule`), so folding is one
+    C-level pass with no per-character Python objects."""
+
+    def __init__(self, rule: Callable[[int], int | None]) -> None:
+        super().__init__()
+        self._rule = rule
+
+    def __missing__(self, code: int) -> int | None:
+        value = self._rule(code)
+        if len(self) < FOLD_TABLE_CACHE:
+            self[code] = value
+        return value
+
+
 # The label keys Sentinel knows by name: fixed vocabulary, used when reporting a redaction.
 LABEL_KEYS = frozenset(
     {
@@ -288,7 +319,13 @@ LABEL_ENTRY_JOIN = re.compile(r"[,;|]")
 # width and invisible characters do not hide it. A string holding a label key is redacted whole.
 # A token starts only where the previous character cannot extend it: without the lookbehind, a
 # long run of token characters is re-scanned from every position (quadratic, a ReDoS).
-KEY_IN_TEXT = re.compile(r"(?<![a-z0-9_.-])([a-z0-9_.-]+)[\"']?\s*[:=]", re.ASCII)
+# Quotes may be escaped (`\"`, any depth) or doubled (CSV `""`); entities and `\u0022` are
+# unescaped first (`unescape_quotes`).
+KEY_IN_TEXT = re.compile(r"(?<![a-z0-9_.-])([a-z0-9_.-]+)(?:\\*[\"'])*\s*[:=]", re.ASCII)
+# A quote behind backslashes (`\"`, `\\\"`) or written as a JSON `\u` escape. A run of
+# backslashes is matched only from its first one, and possessively: otherwise a long run is
+# re-scanned from every position (quadratic, a ReDoS).
+ESCAPED_QUOTE = re.compile(r"(?<!\\)\\++(?:([\"'])|u00(22|27))", re.ASCII)
 # An XML or HTML tag name in free text (`<GroundTruth>1</GroundTruth>`): checked like a key.
 TAG_IN_TEXT = re.compile(r"<\s*/?\s*([a-z0-9_.:-]+)", re.ASCII)
 # Strong label stems looked for in the letters-and-digits-only free text (`squash`), so any syntax
@@ -296,6 +333,11 @@ TAG_IN_TEXT = re.compile(r"<\s*/?\s*([a-z0-9_.:-]+)", re.ASCII)
 # anywhere, `scenario` followed by anything, `expected` at the start of a word (not `unexpected`),
 # and the weak `verdict` anywhere unless the source contract declares it.
 STEMS_ANYWHERE = re.compile(r"groundtruth|scenario[0-9a-z]", re.ASCII)
+# Strong label words looked for the same way, but only where a word starts (`is malicious`,
+# `gt label`, `injected by`; not `this malicious`), and `expected` (not `unexpected`). Every
+# position is found (a lookahead), so one match cannot hide an overlapping one.
+WORD_START_STEMS = ("expected", *sorted(LABEL_WORDS))
+WORD_START_STEM = re.compile(f"(?=({'|'.join(WORD_START_STEMS)}))", re.ASCII)
 # A string that starts like a JSON (or Python repr) object or array of strings: `{"`, `{'`, `{}`,
 # `[{`, `[[`, `["`, `['`, `[]`. If it does not parse it is replaced whole (fail closed). A braced
 # GUID (`{213AD3D6-...}`), a script block or a `[INFO]` prefix does not start like one; it is
@@ -391,6 +433,15 @@ class RecordError(Exception):
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
+
+
+class DuplicateKeyError(RecordError):
+    """A JSON object names a key twice. Readers disagree on which value wins (Python and
+    serde_json keep the last, others the first or refuse), so a label can hide behind the value
+    this tool checks: the record is refused, or an embedded document is redacted whole (N1)."""
+
+    def __init__(self) -> None:
+        super().__init__("record-duplicate-key")
 
 
 @dataclass(frozen=True, slots=True)
@@ -617,8 +668,7 @@ def _declared(
 
 def canon(name: str) -> str:
     """The canonical form of a key: NFKC, case-folded, letters and digits only (see LABEL_*)."""
-    folded = unicodedata.normalize("NFKD", unicodedata.normalize("NFKC", name).casefold())
-    return "".join(c for c in folded.translate(_INVISIBLE_LETTERS) if c.isalnum())
+    return decompose(name).translate(_CANON)
 
 
 def label_rule(key: str) -> str | None:
@@ -830,29 +880,63 @@ def invisible(char: str) -> bool:
     return unicodedata.category(char) in _INVISIBLE_CATEGORIES or ord(char) in _INVISIBLE_EXTRA
 
 
-def fold_value(text: str, *, invisible_as: str = "") -> str:
-    """A string as label values are matched: NFKC, case-folded, invisible characters (controls,
-    format characters, combining marks; see `invisible`) dropped, every dash and `_` (also
-    percent-encoded) read as `-` (so `B02_Support_Escalation`, `b02\u2013support` and `SCN__...`
-    match). With `invisible_as=" "` invisible characters read as a space instead (`folds`)."""
-    folded = unicodedata.normalize("NFKC", text).casefold()
-    if folded.isascii():
-        folded = folded.translate(_ASCII_SPACE if invisible_as else _ASCII_DROP)
-    else:
-        decomposed = unicodedata.normalize("NFKD", folded)
-        folded = "".join(invisible_as if invisible(c) else c for c in decomposed)
-    folded = folded.translate(_DASHES)
+def _folded_as(invisible_as: int | None) -> Callable[[int], int | None]:
+    def rule(code: int) -> int | None:
+        return invisible_as if invisible(chr(code)) else _DASHES.get(code, code)
+
+    return rule
+
+
+def _canon_rule(code: int) -> int | None:
+    keep = code not in _INVISIBLE_LETTERS and chr(code).isalnum()
+    return code if keep else None
+
+
+# Invisible characters dropped (or read as a space), every dash read as `-` (see `fold_value`).
+_DROP_FOLD = _FoldTable(_folded_as(None))
+_SPACE_FOLD = _FoldTable(_folded_as(ord(" ")))
+# Letters and digits only, Hangul fillers dropped (`canon`).
+_CANON = _FoldTable(_canon_rule)
+
+
+def _bounded(text: str, folded: str) -> str:
+    if len(folded) > MAX_FOLD_GROWTH * len(text) + FOLD_GROWTH_SLACK:
+        raise RecordError("record-normalisation-expansion")
+    return folded
+
+
+def decompose(text: str) -> str:
+    """NFKC, case-folded, then NFKD (so marks stand apart from their letters). Raises RecordError
+    if that grows the text past MAX_FOLD_GROWTH; checked after NFKC too, before more work."""
+    composed = _bounded(text, unicodedata.normalize("NFKC", text))
+    return _bounded(text, unicodedata.normalize("NFKD", composed.casefold()))
+
+
+def _percent_dashes(folded: str) -> str:
     for encoded in _PERCENT_DASHES:
         folded = folded.replace(encoded, "-")
     return folded
 
 
+def fold_value(text: str) -> str:
+    """A string as label values are matched: NFKC, case-folded, invisible characters (controls,
+    format characters, combining marks; see `invisible`) dropped, every dash and `_` (also
+    percent-encoded) read as `-` (so `B02_Support_Escalation`, `b02\u2013support` and `SCN__...`
+    match)."""
+    return _percent_dashes(decompose(text).translate(_DROP_FOLD))
+
+
 def folds(text: str) -> tuple[str, ...]:
     """The folded forms a key token is looked for in: invisible characters dropped (so
-    `is_mal<NUL>icious` is one token) and, if that differs, read as a space (so
-    `ab<NUL>is_malicious` is two). Either form holding a label key is enough (fail closed)."""
-    dropped = fold_value(text)
-    spaced = fold_value(text, invisible_as=" ")
+    `is_mal<NUL>icious` is one token) and, if `text` itself holds one, read as a space (so
+    `ab<NUL>is_malicious` is two). Either form holding a label key is enough (fail closed). A mark
+    that only appears when a letter is decomposed (`é`) is not one: it adds no second form."""
+    decomposed = decompose(text)
+    dropped = decomposed.translate(_DROP_FOLD)
+    if len(dropped) == len(decomposed) or len(text.translate(_DROP_FOLD)) == len(text):
+        return (_percent_dashes(dropped),)
+    spaced = _percent_dashes(decomposed.translate(_SPACE_FOLD))
+    dropped = _percent_dashes(dropped)
     return (dropped,) if spaced == dropped else (dropped, spaced)
 
 
@@ -862,24 +946,30 @@ def squash(folded: str) -> str:
     return NOT_ALNUM.sub("", folded)
 
 
-def word_start_find(folded: str, stem: str) -> bool:
-    """Whether `stem` occurs in the squashed text starting at the start of a word of `folded`
-    (`ex pected` counts: the stem may run across words, but must start one)."""
-    pieces: list[str] = []
+def unescape_quotes(folded: str) -> str:
+    """Free text with HTML entities decoded and escaped quotes (`\\"`, `\\u0022`) read as quotes,
+    so a key written inside escaped JSON (a JSON string in a log line, HTML) is seen as a key."""
+    if "&" in folded:
+        folded = html.unescape(folded)
+    if "\\" in folded:
+        folded = ESCAPED_QUOTE.sub(lambda m: m[1] or ('"' if m[2] == "22" else "'"), folded)
+    return folded
+
+
+def word_start_stem(folded: str, squashed: str) -> bool:
+    """Whether a WORD_START_STEMS stem occurs in `squashed` (= `squash(folded)`) starting at the
+    start of a word of `folded` (`ex pected` counts: a stem may run across words, but must start
+    one)."""
+    hits = [match.start() for match in WORD_START_STEM.finditer(squashed)]
+    if not hits:
+        return False
     starts: set[int] = set()
     length = 0
     for word in NOT_ALNUM.split(folded):
         if word:
             starts.add(length)
-            pieces.append(word)
             length += len(word)
-    joined = "".join(pieces)
-    at = joined.find(stem)
-    while at != -1:
-        if at in starts:
-            return True
-        at = joined.find(stem, at + 1)
-    return False
+    return any(at in starts for at in hits)
 
 
 class Redactor:
@@ -992,23 +1082,9 @@ class Redactor:
             where = self.paths.prefix(path)
         document = text.lstrip(JSON_LEAD)
         if document[:1] in {"{", "["}:
-            try:
-                embedded = parse_json(document)
-            except ValueError:
-                embedded = None
-                if JSON_LIKE.match(document):
-                    # Starts like JSON but does not parse (trailing text, a Python repr, an
-                    # integer over 4300 digits): its keys cannot be checked, so fail closed.
-                    hits.append(("unparsed-json", self.paths.show(where)))
-                    return REDACTED
-            if isinstance(embedded, dict | list):
-                scan(embedded, len(path))  # depth counts from here: nesting stays bounded
-                inner: list[tuple[str, str]] = []
-                redacted = self.walk(embedded, path, inner, telemetry=telemetry, where=where)
-                if inner:
-                    hits.extend(inner)
-                    return dump_line(redacted)
-                return text  # keys were checked one by one, values by the walk
+            embedded = self._embedded(text, document, path, hits, telemetry=telemetry, where=where)
+            if embedded is not None:
+                return embedded
         forms = folds(text)
         if self._folded_value(forms[0]):
             hits.append(("label-value", self.paths.show(where)))
@@ -1018,7 +1094,43 @@ class Redactor:
             return REDACTED
         return text
 
+    def _embedded(
+        self,
+        text: str,
+        document: str,
+        path: list[str | int],
+        hits: list[tuple[str, str]],
+        *,
+        telemetry: Telemetry | None,
+        where: str,
+    ) -> Json | None:
+        """`text` as an embedded JSON document (`document` is it without its lead), or None if
+        it is not one and is to be checked as free text."""
+        try:
+            embedded = parse_json(document)
+        except DuplicateKeyError:
+            # Only the last value of a repeated key would be checked (N1): fail closed.
+            hits.append(("duplicate-key-json", self.paths.show(where)))
+            return REDACTED
+        except ValueError:
+            if JSON_LIKE.match(document):
+                # Starts like JSON but does not parse (trailing text, a Python repr, an integer
+                # over 4300 digits): its keys cannot be checked, so fail closed.
+                hits.append(("unparsed-json", self.paths.show(where)))
+                return REDACTED
+            return None
+        if not isinstance(embedded, dict | list):
+            return None
+        scan(embedded, len(path))  # depth counts from here: nesting stays bounded
+        inner: list[tuple[str, str]] = []
+        redacted = self.walk(embedded, path, inner, telemetry=telemetry, where=where)
+        if inner:
+            hits.extend(inner)
+            return dump_line(redacted)
+        return text  # keys were checked one by one, values by the walk
+
     def _key_in_text(self, folded: str, telemetry: Telemetry | None) -> bool:
+        folded = unescape_quotes(folded)
         tokens = (*KEY_IN_TEXT.findall(folded), *TAG_IN_TEXT.findall(folded))
         if any(self._token_rule(token, telemetry) for token in tokens):
             return True
@@ -1028,7 +1140,7 @@ class Redactor:
         declared = telemetry is not None and "verdict" in telemetry.names
         if "verdict" in squashed and not declared:
             return True
-        return "expected" in squashed and word_start_find(folded, "expected")
+        return word_start_stem(folded, squashed)
 
     def _base64(
         self, text: Json, path: list[str | int], hits: list[tuple[str, str]], telemetry: Telemetry
@@ -1060,13 +1172,18 @@ class Redactor:
         return kept
 
     def record(
-        self, record: dict[str, Any], kind: str
+        self, record: dict[str, Any], kind: str, *, conforms: bool = False
     ) -> tuple[dict[str, Any], list[tuple[str, str]]]:
+        """Redact one record. A source contract's weak words are telemetry in the source content
+        only if `conforms`: the content matches the contract of the source the record names
+        (`Checker.conforms`), so a record cannot borrow another source's exemptions (N5)."""
         hits: list[tuple[str, str]] = []
         top: dict[str, Any] = {}
         source_content = SOURCE_CONTENT.get(kind, frozenset())
         source = source_name(record, kind)
-        telemetry = self._telemetry.get(source, Telemetry()) if source else Telemetry()
+        telemetry = Telemetry()
+        if conforms and source in self._telemetry:
+            telemetry = self._telemetry[source]
         for name, child in record.items():
             key = canon(name)
             is_extension_label = key.startswith("sentinel") and key not in SENTINEL_EXTENSIONS
@@ -1082,6 +1199,32 @@ class Redactor:
             inside = telemetry if key in source_content else None
             top[name] = self.walk(child, [name], hits, telemetry=inside)
         return top, hits
+
+
+def source_document(record: dict[str, Any], kind: str) -> Json:
+    """The source's own record, as its input contract describes it: a raw record's `data` (or
+    `data_base64` decoded), an event's `raw_data` parsed. None if there is none or it cannot be
+    read; the redaction reports that separately."""
+    if kind == "raw":
+        if "data" in record or "data_base64" not in record:
+            return record.get("data")
+        text = record["data_base64"]
+        try:
+            text = base64.b64decode(str(text), validate=True).decode("utf-8")
+        except (binascii.Error, UnicodeDecodeError):
+            return None
+    elif kind == "event":
+        text = record.get("raw_data")
+    else:
+        return None
+    if not isinstance(text, str):
+        return None
+    try:
+        document = parse_json(text.lstrip(JSON_LEAD))
+        scan(document)
+    except (ValueError, RecordError):
+        return None
+    return document
 
 
 def source_name(record: dict[str, Any], kind: str) -> str | None:
@@ -1145,6 +1288,18 @@ class Checker:
         if validator is not None or len(self._sources) < MAX_FINDINGS:
             self._sources[name] = validator
         return validator
+
+    def conforms(self, name: str, document: Json) -> bool:
+        """Whether `document` (a record's source content) matches the input contract of the
+        source type `name`: only then may that contract's weak words be telemetry in it (N5).
+        False if there is no contract, or it cannot be read (fail closed)."""
+        if not isinstance(document, dict):
+            return False
+        try:
+            validator = self.source(name)
+        except RecordError:
+            return False
+        return validator is not None and validator.is_valid(document)
 
 
 def kind_of(record: dict[str, Any]) -> str:
@@ -1231,9 +1386,16 @@ def envelope_source_type(
 
 
 def check_raw(
-    record: dict[str, Any], checker: Checker, report: Report, where: str, *, strict: bool
+    record: dict[str, Any],
+    checker: Checker,
+    report: Report,
+    where: str,
+    *,
+    strict: bool,
+    known_valid: bool = False,
 ) -> bool:
-    """Normalise `time` to UTC, then check the envelope and the source data. True = keep."""
+    """Normalise `time` to UTC, then check the envelope and the source data. True = keep.
+    `known_valid`: `data` already matched its contract (`Checker.conforms`), unchanged since."""
     name, in_type, too_long = source_type_of(record)
     validator = checker.source(name) if isinstance(name, str) else None
     # The source type is input: it is printed only if it names an input contract.
@@ -1266,7 +1428,7 @@ def check_raw(
     if isinstance(data, dict) and isinstance(name, str):
         if validator is None:
             report.missing_schema(name)
-        else:
+        elif not known_valid:
             for error in validator.iter_errors(data):
                 where_in = checker.paths(["data", *error.absolute_path])
                 note(f"data-{error.validator}", "error" if strict else "inconsistency", where_in)
@@ -1373,10 +1535,24 @@ def finite_float(text: str) -> float:
     return value
 
 
+def unique_keys(pairs: list[tuple[str, Json]]) -> dict[str, Json]:
+    """An object, or DuplicateKeyError if a key appears twice (`\\u` escapes decoded first)."""
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise DuplicateKeyError
+    return obj
+
+
 def parse_json(text: str | bytes) -> Json:
-    """json.loads that raises only ValueError or RecordError (`RecursionError` included)."""
+    """json.loads that raises only ValueError or RecordError (`RecursionError` included, and
+    DuplicateKeyError for a key named twice in one object)."""
     try:
-        return json.loads(text, parse_constant=reject_constant, parse_float=finite_float)
+        return json.loads(
+            text,
+            parse_constant=reject_constant,
+            parse_float=finite_float,
+            object_pairs_hook=unique_keys,
+        )
     except RecursionError:
         raise RecordError("record-too-deep") from None
 
@@ -1745,9 +1921,13 @@ def handle_record(
     strict: bool,
 ) -> str | None:
     """Redact and check one record. The line to write, or None if it is rejected."""
-    redacted, hits = redactor.record(record, kind)
+    source = source_name(record, kind)
+    conforms = source is not None and checker.conforms(source, source_document(record, kind))
+    redacted, hits = redactor.record(record, kind, conforms=conforms)
     if kind == "raw":
-        keep = check_raw(redacted, checker, report, where, strict=strict)
+        # Nothing redacted: `data` is what was just validated, so it is not validated twice.
+        known_valid = conforms and not hits
+        keep = check_raw(redacted, checker, report, where, strict=strict, known_valid=known_valid)
     elif kind == "event":
         keep = check_event(redacted, checker, report, where)
     elif kind == "entity":
@@ -1995,10 +2175,13 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
     labels_left = args.out is None and bool(report.redaction_count)
     sys.stdout.write(
         f"{report.read} read, {report.written} clean, {report.rejected} rejected, "
-        f"{report.redaction_count} redactions; "
+        f"{report.skipped} skipped, {report.redaction_count} redactions; "
         f"report: {relative(report_path, Path.cwd())}\n"
     )
-    return 1 if report.rejected or labels_left else 0
+    # A skipped file is part of the dataset that was not checked, and a run that read nothing
+    # checked nothing: neither passes (N6).
+    unchecked = report.skipped > 0 or report.read == 0
+    return 1 if report.rejected or labels_left or unchecked else 0
 
 
 if __name__ == "__main__":

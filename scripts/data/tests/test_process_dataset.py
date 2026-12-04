@@ -1012,7 +1012,17 @@ def test_ordinary_text_near_a_name_is_kept(tmp_path: Path) -> None:
 
 
 # --- the free-text key scan stays linear (a long token run must not be quadratic) --------------
-@pytest.mark.parametrize("text", ["a" * 1_000_000, "a-" * 500_000, "a " * 500_000 + "x"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a" * 1_000_000,
+        "a-" * 500_000,
+        "a " * 500_000 + "x",
+        "\\" * 1_000_000,
+        "a" + "\\" * 1_000_000,
+        "&" * 1_000_000,
+    ],
+)
 def test_the_free_text_key_scan_is_linear(text: str) -> None:
     redactor = pd.Redactor(())
     started = time.perf_counter()
@@ -1405,7 +1415,7 @@ def test_symlinks_in_an_input_directory_are_skipped(tmp_path: Path) -> None:
     (tmp_path / "in" / "linkdir").symlink_to(outside.parent, target_is_directory=True)
     out, reports = tmp_path / "out", tmp_path / "reports"
     argv = [str(tmp_path / "in"), "--out", str(out), "--report-dir", str(reports)]
-    assert pd.main(argv, now=NOW) == 0
+    assert pd.main(argv, now=NOW) == 1  # a skipped file is a dataset not checked (N6)
     report = _report_of(tmp_path)
     assert "| Files | 1 |" in report
     assert "| Files skipped (symlinks, or outside their input directory) | 1 |" in report
@@ -1553,3 +1563,202 @@ def test_json_array_items_are_located_by_index(tmp_path: Path) -> None:
     report = _report_of(tmp_path)
     assert "#1:[0], #1:[2]" in report
     assert "#1:1" not in report
+
+
+# --- review 5 N1: duplicate keys never hide a label --------------------------------------------
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"note":"scn--00000000-0000-5000-8000-000000000000","note":"ok"}',
+        '{"a":{"is_malicious":true},"a":1}',
+        '[{"x":1,"x":2}]',
+    ],
+)
+def test_embedded_json_with_duplicate_keys_is_redacted_whole(tmp_path: Path, text: str) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"]["winlog"]["event_data"]["Message"] = text
+    event = copy.deepcopy(EVENT)
+    event["raw_data"] = text
+    code, report, clean = _run(tmp_path, [raw, event])
+    assert code == 0
+    assert clean[0]["data"]["winlog"]["event_data"]["Message"] == pd.REDACTED
+    assert clean[1]["raw_data"] == pd.REDACTED
+    assert "| duplicate-key-json |" in report
+
+
+def test_a_record_with_duplicate_keys_is_rejected(tmp_path: Path) -> None:
+    # Readers disagree on which value wins (first, last, or an error): the record is refused.
+    line = json.dumps(RAW)
+    top = '{"id":"dup-1",' + line[1:]
+    nested = line.replace('"winlog": {', '"winlog": {"channel": "x", ', 1)
+    assert nested != line
+    code, report, written = _lines(tmp_path, [top, nested, line])
+    assert (code, len(written)) == (1, 1)
+    assert "record-duplicate-key" in report
+    assert "dup-1" not in report
+
+
+# --- review 5 N2: escaped quotes, entities and strong words in any syntax -----------------------
+@pytest.mark.parametrize(
+    "text",
+    [
+        'k8s log: {\\"is_malicious\\":true}',
+        'twice escaped: {\\\\\\"is_malicious\\\\\\":true}',
+        "html: {&quot;is_malicious&quot;:true}",
+        "html: {&#34;is_malicious&#34;: true}",
+        "HTML: {&QUOT;Is_Malicious&QUOT; : true}",
+        'csv: "{""is_malicious"":true}"',
+        "unicode escaped: {\\u0022is_malicious\\u0022:true}",
+        "tag: &lt;groundtruth&gt;1&lt;/groundtruth&gt;",
+        "is malicious yes",
+        "gt label -> 1",
+        "true label benign",
+        "attack label 7",
+        "injected by made-up-cell",
+        "benign refs 42 43",
+    ],
+)
+def test_label_keys_behind_escapes_and_bare_strong_words_are_redacted(
+    tmp_path: Path, text: str
+) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"]["winlog"]["event_data"]["Message"] = text
+    code, report, clean = _run(tmp_path, [raw])
+    assert code == 0, report
+    assert clean[0]["data"]["winlog"]["event_data"]["Message"] == pd.REDACTED
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "this malicious-looking file was blocked",
+        "string label set on the widget",
+        'path=\\"C:\\Program Files\\" code=0',
+        "a &amp; b &lt; c",
+        "process injected code into a thread",
+    ],
+)
+def test_ordinary_text_near_the_escapes_and_strong_words_is_kept(tmp_path: Path, text: str) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"]["winlog"]["event_data"]["Message"] = text
+    _, _, clean = _run(tmp_path, [raw])
+    assert clean[0]["data"]["winlog"]["event_data"]["Message"] == text
+
+
+# --- review 5 N3: folding is bounded in memory and time -----------------------------------------
+def test_a_string_that_grows_too_much_under_nfkc_is_rejected(tmp_path: Path) -> None:
+    # U+FDFA is one code point and 18 under NFKC: a 4 MiB record of it would fold to ~70 MiB.
+    grows = copy.deepcopy(RAW)
+    grows["data"]["winlog"]["event_data"]["Message"] = "\ufdfa" * 10_000
+    in_a_sentence = copy.deepcopy(RAW)
+    in_a_sentence["data"]["winlog"]["event_data"]["Message"] = "a made-up note \ufdfa ends here"
+    code, report, clean = _run(tmp_path, [grows, in_a_sentence])
+    assert (code, len(clean)) == (1, 1)
+    assert "record-normalisation-expansion" in report
+    assert clean[0]["data"]["winlog"]["event_data"]["Message"].endswith("\ufdfa ends here")
+
+
+@pytest.mark.parametrize(
+    ("text", "forms"),
+    [
+        ("caf\u00e9 r\u00e9sum\u00e9 \ud55c\uae00", 1),  # marks from decomposition: one form
+        ("ab\x00cd", 2),
+        ("ae\u0301is", 2),  # a combining mark written as its own code point
+        ("a\u200bb", 2),
+    ],
+)
+def test_the_spaced_form_is_built_only_for_invisible_characters(text: str, forms: int) -> None:
+    assert len(pd.folds(text)) == forms
+
+
+def test_folding_non_ascii_text_is_bounded_in_memory() -> None:
+    text = "\ud55c" * 200_000  # a Hangul syllable: three jamo under NFKD
+    tracemalloc.start()
+    try:
+        pd.folds(text)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 30 * len(text)  # strings only: no per-character objects
+
+
+# --- review 5 N5: a record borrows no other source's exemptions --------------------------------
+_PROXY = {
+    "type": "object",
+    "required": ["url"],
+    "properties": {"url": {"type": "string"}, "verdict": {"type": "string"}},
+}
+
+
+def _as_proxy(record: dict[str, Any]) -> dict[str, Any]:
+    record["sentinelsourcetype"] = "web-proxy"
+    record["type"] = record["type"].replace(".sysmon.", ".web-proxy.")
+    return record
+
+
+def test_exemptions_apply_only_to_data_that_matches_the_contract(tmp_path: Path) -> None:
+    sources = _contracts(tmp_path, sysmon={"type": "object"}, **{"web-proxy": _PROXY})
+    borrowed = _as_proxy(copy.deepcopy(RAW))  # sysmon data claiming to be a proxy's: no `url`
+    borrowed["data"]["verdict"] = "made-up"
+    borrowed["data"]["winlog"]["event_data"]["Message"] = "action=block verdict=made-up"
+    conforming = _as_proxy(copy.deepcopy(RAW))
+    conforming["data"] = {"url": "https://www.example/", "verdict": "allowed"}
+    event = copy.deepcopy(EVENT)
+    event["metadata"]["log_provider"] = "web-proxy"
+    inner = json.loads(event["raw_data"])
+    inner["verdict"] = "made-up"
+    event["raw_data"] = json.dumps(inner)
+    _, _, clean = _run(tmp_path, [borrowed, conforming, event], "--source-schemas", str(sources))
+    assert len(clean) == 3
+    assert "verdict" not in clean[0]["data"]
+    assert clean[0]["data"]["winlog"]["event_data"]["Message"] == pd.REDACTED
+    assert clean[1]["data"] == {"url": "https://www.example/", "verdict": "allowed"}
+    assert "verdict" not in json.loads(clean[2]["raw_data"])
+
+
+# --- review 5 N6: a run that skipped files, or read nothing, does not pass ----------------------
+def test_a_dataset_of_only_symlinks_fails(tmp_path: Path) -> None:
+    outside = _write(tmp_path / "outside" / "a.ndjson", [RAW])
+    (tmp_path / "in").mkdir()
+    (tmp_path / "in" / "link.ndjson").symlink_to(outside)
+    argv = [str(tmp_path / "in"), "--report-dir", str(tmp_path / "reports")]
+    assert pd.main(argv, now=NOW) == 1
+    assert "| Records read | 0 |" in _report_of(tmp_path)
+
+
+def test_a_dataset_with_no_records_fails(tmp_path: Path) -> None:
+    empty = tmp_path / "in" / "empty.ndjson"
+    empty.parent.mkdir()
+    empty.write_text("\n", encoding="utf-8")
+    assert pd.main([str(empty), "--report-dir", str(tmp_path / "reports")], now=NOW) == 1
+
+
+def test_clean_data_is_validated_against_its_contract_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+    real = pd.Checker.source
+
+    class Counting:
+        def __init__(self, inner: Any) -> None:
+            self.inner = inner
+
+        def is_valid(self, instance: Any) -> bool:
+            calls.append("is_valid")
+            return bool(self.inner.is_valid(instance))
+
+        def iter_errors(self, instance: Any) -> Any:
+            calls.append("iter_errors")
+            return self.inner.iter_errors(instance)
+
+    def counting(self: Any, name: str) -> Any:
+        validator = real(self, name)
+        return None if validator is None else Counting(validator)
+
+    monkeypatch.setattr(pd.Checker, "source", counting)
+    labelled = copy.deepcopy(RAW)
+    labelled["data"]["scenario_id"] = "x"
+    code, _, clean = _run(tmp_path, [RAW, labelled])
+    assert (code, len(clean)) == (0, 2)
+    # Clean: one check. Redacted: its data changed, so it is checked again after redaction.
+    assert calls == ["is_valid", "is_valid", "iter_errors"]

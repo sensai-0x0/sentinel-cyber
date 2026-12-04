@@ -55,6 +55,8 @@ code and redaction kind. Note per source type:
 | `data-*` on a known source | Either the producer deviates from the vendor format (fix the producer, note the deviation in the contract description), or the vendor format really varies (extend the contract **and** its mapping **and** add a vector for the variant). |
 | `envelope-sourcetype-too-long` | The source type is longer than SourceType's 64 bytes. Fix the producer; the bound is part of the canonical model and is not raised for one dataset. |
 | `record-non-finite-number` | A number overflows to infinity (e.g. `1e400`). Fix the producer; JSON has no infinity. |
+| `record-duplicate-key` | An object names a key twice. Fix the producer: readers disagree on which value wins. |
+| `record-normalisation-expansion` | A string grows past 4 times its length under Unicode normalisation (e.g. a run of U+FDFA). Not natural text: find out what produced it. |
 | `record-source-contract-unreadable` | A file under `data-model/v1/sources/` could not be read. Fix its permissions or the file, then run again. |
 | `input-unreadable` | The input (`#<input>`) could not be read; none of its records were written. Fix the file or its permissions, then run again. |
 | `output-not-written` | That input's clean file could not be written, or a file appeared at its target during the run. Run again into a new, empty `--out`. |
@@ -91,7 +93,8 @@ uv run python scripts/data/process_dataset.py <clean dir> --strict
 `<clean dir>` must be new or empty. The tool never replaces a file: if any target already exists
 (an earlier run's output, an input, a symlink), it exits 2 before writing anything. Its report is
 always created new: if the name is taken it gets a `-<n>` suffix, and it is never written through
-a symlink. Symlinks inside an input directory are skipped and counted in the report, not read.
+a symlink. Symlinks inside an input directory are skipped and counted in the report, not read;
+a run that skipped a file, or read no record at all, exits 1.
 
 The second run is the acceptance test: **0 rejected, 0 redactions, no `error` findings**, and every
 source has a contract. Anything else goes back to step 2.
@@ -101,5 +104,9 @@ source has a contract. Anything else goes back to step 2.
   values. Never commit a report about a real export.
 - Per source type: records, findings resolved and how (producer fixed / contract extended / new
   source added), and anything left open with its owner.
-- Label redactions found in the original, and where the label came from.
+- Label redactions found in the original, and where the label came from. For a real export, say
+  which redactions fall on detection fields (command lines, scripts, process names): a hostile
+  record can blank its own evidence (e.g. `cmd.exe /c echo verdict > x`), so those redactions are
+  a detection-fidelity risk to raise, not label material to drop silently. See
+  `reports/data/README.md`, "Risk: a record can blank its own evidence".
 - What was not checked because its tooling is not built (step 3's expected OCSF and Rust tests).
