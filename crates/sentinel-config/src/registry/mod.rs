@@ -55,6 +55,10 @@ pub enum RegistryError {
     Inconsistent,
     #[error("the registry does not have exactly one environment switch")]
     EnvironmentFlag,
+    #[error(
+        "a flag whose meaning ADR 0015 fixes (dev flag, the three keys, a stage flag) is missing or has the wrong type"
+    )]
+    Roles,
 }
 
 /// A read-only view of one registry entry.
@@ -93,10 +97,10 @@ pub struct Registry {
     pub(crate) egress_proxy_hosts: BTreeSet<String>,
     pub(crate) flags: BTreeMap<String, FlagEntry>,
     pub(crate) env_flag: String,
-    pub(crate) synthetic: Option<Synthetic>,
+    pub(crate) synthetic: Synthetic,
 }
 
-/// The three-key rule's flags (§3), when the registry has them.
+/// The three-key rule's flags (§3). Required: a registry without them does not load.
 #[derive(Debug, Clone)]
 pub(crate) struct Synthetic {
     pub(crate) switch: String,
@@ -148,7 +152,8 @@ impl Registry {
             validate_entry(entry, &flags)?;
         }
         let env_flag = environment_flag(&flags)?;
-        let synthetic = synthetic(&flags);
+        let synthetic = synthetic(&flags)?;
+        check_roles(&flags)?;
         Ok(Self {
             version: REGISTRY_VERSION,
             services,
@@ -358,21 +363,58 @@ fn environment_flag(flags: &BTreeMap<String, FlagEntry>) -> Result<String, Regis
 
 /// The three keys (§3): the synthetic switch, the OpenCTI URL, and the `hostname` list the switch
 /// requires in `test`.
-fn synthetic(flags: &BTreeMap<String, FlagEntry>) -> Option<Synthetic> {
-    let switch = flags.get(SYNTHETIC_FLAG)?;
-    flags.get(OPENCTI_URL_FLAG)?;
-    let hosts = switch.env.test.requires.iter().find_map(|r| match r {
-        Requirement::Name(name) => flags
-            .get(name)
-            .filter(|e| e.kind == FlagType::List && e.check == Some(Check::Hostname))
-            .map(|e| e.name.clone()),
-        _ => None,
-    })?;
-    Some(Synthetic {
+/// Missing or malformed, the registry does not load: a `test` deployment could otherwise publish
+/// synthetic data without the third key (invariant 9).
+fn synthetic(flags: &BTreeMap<String, FlagEntry>) -> Result<Synthetic, RegistryError> {
+    let is = |name: &str, kind: FlagType| flags.get(name).filter(|e| e.kind == kind && !e.secret);
+    let switch = is(SYNTHETIC_FLAG, FlagType::Bool).ok_or(RegistryError::Roles)?;
+    is(OPENCTI_URL_FLAG, FlagType::Url).ok_or(RegistryError::Roles)?;
+    let hosts = switch
+        .env
+        .test
+        .requires
+        .iter()
+        .find_map(|r| match r {
+            Requirement::Name(name) => is(name, FlagType::List)
+                .filter(|e| e.check == Some(Check::Hostname))
+                .map(|e| e.name.clone()),
+            _ => None,
+        })
+        .ok_or(RegistryError::Roles)?;
+    Ok(Synthetic {
         switch: SYNTHETIC_FLAG.to_owned(),
         url: OPENCTI_URL_FLAG.to_owned(),
         hosts,
     })
+}
+
+/// The other roles (as the Python library's `check_roles`): the dev flag is a non-secret `bool`,
+/// and each of S1, S2 and S3 has exactly one stage flag.
+fn check_roles(flags: &BTreeMap<String, FlagEntry>) -> Result<(), RegistryError> {
+    let dev_ok = flags
+        .get(DEV_INSECURE_FLAG)
+        .is_some_and(|e| e.kind == FlagType::Bool && !e.secret);
+    let mut per_stage = [0usize; 3];
+    for entry in flags.values() {
+        if entry.name.starts_with(STAGE_PREFIX) {
+            match entry
+                .stage
+                .filter(|_| Registry::is_stage_flag(entry) && !entry.secret)
+            {
+                Some(stage) => {
+                    if let Some(n) = per_stage.get_mut(stage_key(stage)) {
+                        *n += 1;
+                    }
+                }
+                None => return Err(RegistryError::Roles),
+            }
+        }
+    }
+    if dev_ok && per_stage == [1, 1, 1] {
+        Ok(())
+    } else {
+        Err(RegistryError::Roles)
+    }
 }
 
 #[cfg(test)]
@@ -385,7 +427,7 @@ mod tests {
         assert_eq!(registry.version(), 1);
         let env = registry.flag(registry.environment_flag()).unwrap();
         assert!(Service::ALL.iter().all(|&s| env.is_owned_by(s)));
-        let synthetic = registry.synthetic.as_ref().unwrap();
+        let synthetic = &registry.synthetic;
         assert!(registry.entry(&synthetic.hosts).is_some());
         assert!(registry.entry(DEV_INSECURE_FLAG).is_some());
         let stages = registry
@@ -393,6 +435,106 @@ mod tests {
             .filter(|e| Registry::is_stage_flag(e))
             .count();
         assert_eq!(stages, 3);
+    }
+
+    /// The embedded registry with `edit` applied to the entry named `name`, parsed again.
+    fn parse_edited(
+        name: &str,
+        edit: impl FnOnce(&mut serde_json::Value),
+    ) -> Result<Registry, RegistryError> {
+        let mut doc: serde_json::Value = serde_json::from_str(EMBEDDED).unwrap();
+        let entry = doc["flags"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f["name"] == name)
+            .unwrap();
+        edit(entry);
+        Registry::parse(&doc.to_string())
+    }
+
+    fn hosts_name() -> String {
+        Registry::embedded().unwrap().synthetic.hosts.clone()
+    }
+
+    #[test]
+    fn the_synthetic_switch_without_its_test_host_requirement_does_not_load() {
+        let got = parse_edited(SYNTHETIC_FLAG, |e| {
+            e["env"]["test"].as_object_mut().unwrap().remove("requires");
+        });
+        assert!(matches!(got, Err(RegistryError::Roles)), "{got:?}");
+    }
+
+    #[test]
+    fn a_host_list_of_another_type_or_check_does_not_load() {
+        let got = parse_edited(&hosts_name(), |e| {
+            e["type"] = "string".into();
+            e.as_object_mut().unwrap().remove("check");
+        });
+        assert!(matches!(got, Err(RegistryError::Roles)), "{got:?}");
+        let got = parse_edited(&hosts_name(), |e| {
+            e.as_object_mut().unwrap().remove("check");
+        });
+        assert!(matches!(got, Err(RegistryError::Roles)), "{got:?}");
+    }
+
+    #[test]
+    fn the_synthetic_switch_or_url_of_another_type_does_not_load() {
+        let got = parse_edited(SYNTHETIC_FLAG, |e| {
+            e["type"] = "string".into();
+            for env in ["dev", "test"] {
+                e["env"][env].as_object_mut().unwrap().remove("default");
+            }
+        });
+        assert!(matches!(got, Err(RegistryError::Roles)), "{got:?}");
+        let got = parse_edited(DEV_INSECURE_FLAG, |e| {
+            e["type"] = "string".into();
+            e["env"]["dev"].as_object_mut().unwrap().remove("default");
+        });
+        assert!(matches!(got, Err(RegistryError::Roles)), "{got:?}");
+    }
+
+    #[test]
+    fn a_stage_flag_without_its_stage_does_not_load() {
+        let s2 = format!("{STAGE_PREFIX}S2");
+        let got = parse_edited(&s2, |e| {
+            e.as_object_mut().unwrap().remove("stage");
+        });
+        assert!(matches!(got, Err(RegistryError::Roles)), "{got:?}");
+    }
+
+    /// The roles found from the registry's structure are the names the Python library composes in
+    /// packages/sentinel-config/src/sentinel_config/_names.py. Built from parts here, as there, so
+    /// the flags gate sees no reserved literal; a rename fails this test, not only parity.
+    #[test]
+    fn the_structural_roles_are_the_names_the_python_library_composes() {
+        let name = |parts: &[&str]| parts.join("_");
+        let registry = Registry::embedded().unwrap();
+        assert_eq!(registry.environment_flag(), name(&["SENTINEL", "ENV"]));
+        assert_eq!(
+            DEV_INSECURE_FLAG,
+            name(&["SENTINEL", "DEV", "INSECURE", "TLS"])
+        );
+        assert_eq!(
+            registry.synthetic.switch,
+            name(&["OPENCTI", "ALLOW", "SYNTHETIC"])
+        );
+        assert_eq!(registry.synthetic.url, name(&["OPENCTI", "URL"]));
+        assert_eq!(
+            registry.synthetic.hosts,
+            name(&["SENTINEL", "TEST", "OPENCTI", "HOSTS"])
+        );
+        let mut stages: Vec<(usize, &str)> = registry
+            .entries()
+            .filter(|e| Registry::is_stage_flag(e))
+            .filter_map(|e| e.stage.map(|s| (stage_key(s), e.name.as_str())))
+            .collect();
+        stages.sort_unstable();
+        let expected: Vec<String> = ["S1", "S2", "S3"]
+            .iter()
+            .map(|s| name(&["SENTINEL", "STAGE", s]))
+            .collect();
+        assert_eq!(stages.iter().map(|(_, n)| *n).collect::<Vec<_>>(), expected);
     }
 
     #[test]

@@ -134,9 +134,7 @@ pub(crate) fn requires(ctx: &mut Ctx<'_>, states: &BTreeMap<&str, FlagState>) {
 /// The third key (§3): in `test`, with synthetic publishing on, the OpenCTI URL's host must be on
 /// the test host list. A missing list is `requires_unmet`, reported by [`requires`].
 pub(crate) fn synthetic_host(ctx: &mut Ctx<'_>, states: &BTreeMap<&str, FlagState>) {
-    let Some(keys) = ctx.registry.synthetic.clone() else {
-        return;
-    };
+    let keys = ctx.registry.synthetic.clone();
     let owned = ctx
         .registry
         .entry(&keys.switch)
