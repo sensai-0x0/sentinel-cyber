@@ -251,19 +251,34 @@ equality comparison in `pattern` when the indicator is used for atomic matching.
 `EntityType` is one of `host`, `user`, `process`, `file`, `ip`, `domain`, `url`,
 `email_address`, `cloud_resource`, `registry_key`, `service`.
 
-An observable resolves to an entity when the observable's `type_id` equals the entity's
-`observable_type_id` and its `value` equals the entity's `key`. The observable type each entity
-type uses is fixed in `EntityType::observable_type` (`crates/sentinel-core/src/udm/entity.rs`):
+Which entity type an observable names comes from
+`schemas/udm/v2/entity-observable-types.json` (ADR 0012), mirrored by `OBSERVABLE_TYPES` in
+`crates/sentinel-core/src/udm/entity.rs` and `sentinel_udm.OBSERVABLE_TYPES`; both mirrors' tests
+compare their table with the file. OCSF has no domain-specific observable type, so some `type_id`s
+are shared, and there the observable `name` decides:
 
-| Entity type | Observable `type_id` |
-|---|---|
-| `host` | 1 Hostname |
-| `ip` | 2 IP Address |
-| `user` | 4 User Name |
-| `file` | 8 Hash |
-| `service` | 10 Resource UID |
-| `process` | 25 Process |
-| `domain`, `url`, `email_address`, `cloud_resource`, `registry_key` | none yet (open question) |
+| Entity type | Observable `type_id` | `name` (only where the `type_id` is shared) |
+|---|---|---|
+| `host` | 1 Hostname | `device.hostname`, `dst_endpoint.hostname` |
+| `domain` | 1 Hostname | `query.hostname`, `http_request.url.hostname` |
+| `ip` | 2 IP Address | |
+| `user` | 4 User Name | |
+| `url` | 6 URL String | |
+| `file` | 8 Hash | |
+| `service` | 10 Resource UID | `win_service.name` |
+| `cloud_resource` | 10 Resource UID | `resources[0].uid` |
+| `process` | 25 Process | |
+| `email_address`, `registry_key` | none yet | |
+
+`entity_type_of_observable(name, type_id)` derives the type: an unshared `type_id` gives its entity
+type without reading the name; a shared one gives the type whose `names` list the name; anything else
+gives none. The table is descriptive: nothing yet enforces it on `Entity.observable_type_id`.
+
+Resolution today: an observable resolves to an entity when its `type_id` equals the entity's
+`observable_type_id` and its `value` equals the entity's `key`. Plan 0006 step C2b narrows this to
+the derived entity type as well, so a shared `type_id` cannot resolve a domain observable to a host
+entity; until C2b lands, no producer emits a `domain`, `url` or `cloud_resource` entity (plan 0006,
+Rollout).
 
 Entity keys, as the reference generator and the mappings define them: a host is the lower-cased
 host name the source vouches for (never a NetBIOS workstation name); a user is
