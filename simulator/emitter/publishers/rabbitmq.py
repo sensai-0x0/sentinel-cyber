@@ -18,6 +18,23 @@ from emitter.publishers.base import PublisherError
 LOG = logging.getLogger(__name__)
 _RECONNECT_BACKOFF_SECONDS = 0.5
 
+# The bus contract (schemas/bus-topology.v2.json; the UDM version is schemas/udm/v2 UdmVersion).
+# The pipeline dead-letters a record whose content type is not exactly this, or whose
+# x-udm-version is absent or not current. tests/test_publisher_contract.py pins all three.
+CONTENT_TYPE = "application/cloudevents+json; charset=utf-8"
+HEADER_UDM_VERSION = "x-udm-version"
+UDM_VERSION = "2"
+
+
+def publish_properties() -> pika.BasicProperties:
+    """The AMQP properties of every record: persistent, with the contract's content type and
+    UDM version header."""
+    return pika.BasicProperties(
+        content_type=CONTENT_TYPE,
+        headers={HEADER_UDM_VERSION: UDM_VERSION},
+        delivery_mode=pika.DeliveryMode.Persistent,
+    )
+
 
 class RabbitMqPublisher:
     """Publish persistent CloudEvents with publisher confirms and bounded retries.
@@ -55,10 +72,7 @@ class RabbitMqPublisher:
 
     def publish(self, event: dict[str, Any]) -> None:
         body = json.dumps(event, separators=(",", ":")).encode()
-        properties = pika.BasicProperties(
-            content_type="application/cloudevents+json",
-            delivery_mode=pika.DeliveryMode.Persistent,
-        )
+        properties = publish_properties()
         for attempt in range(self._settings.max_retries + 1):
             try:
                 if self._channel is None:
