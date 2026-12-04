@@ -48,7 +48,7 @@ reported as `output-not-written`.
 | Exit | Meaning |
 |---|---|
 | 0 | Every record was written (or, without `--out`, passed with no label material). |
-| 1 | Some records were rejected, or label material was found and no `--out` was given. |
+| 1 | Some records were rejected, files under a directory argument were skipped (symlinks, or files outside it), no record was read at all, or label material was found and no `--out` was given. |
 | 2 | Nothing was checked. The arguments are wrong, a path (or a source contract file) is under ground truth, `--out` holds an existing target, the scenario catalogue cannot be read (without `--allow-missing-catalogue`), or a format checker is missing at start-up (`date-time` needs `rfc3339-validator`; without it a date such as `2026-02-30` would pass; `uri` and `uri-reference` are the tool's own). Also 2 if the report could not be written. |
 
 ## Codes that stop a record or a file

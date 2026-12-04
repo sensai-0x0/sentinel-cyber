@@ -58,8 +58,9 @@ each input is written (to a temp file, then linked into place) under its path re
 cwd, or, outside the cwd, `<directory argument name>/<path under it>`; an input whose name is unsafe
 to print is written as `input-<n>.ndjson`. `--out` may not be or lie inside an input directory, no
 output may be an input, no two inputs may write the same file, and no existing file is ever
-replaced (use a new or empty `--out`). Exit status: 0 clean, 1 records rejected or (without
-`--out`) label material found, 2 usage error (or the report could not be written).
+replaced (use a new or empty `--out`). Exit status: 0 clean, 1 records rejected, files skipped,
+no records read or (without `--out`) label material found, 2 usage error (or the report could not
+be written).
 """
 
 from __future__ import annotations
@@ -2168,10 +2169,13 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
     labels_left = args.out is None and bool(report.redaction_count)
     sys.stdout.write(
         f"{report.read} read, {report.written} clean, {report.rejected} rejected, "
-        f"{report.redaction_count} redactions; "
+        f"{report.skipped} skipped, {report.redaction_count} redactions; "
         f"report: {relative(report_path, Path.cwd())}\n"
     )
-    return 1 if report.rejected or labels_left else 0
+    # A skipped file is part of the dataset that was not checked, and a run that read nothing
+    # checked nothing: neither passes (N6).
+    unchecked = report.skipped > 0 or report.read == 0
+    return 1 if report.rejected or labels_left or unchecked else 0
 
 
 if __name__ == "__main__":

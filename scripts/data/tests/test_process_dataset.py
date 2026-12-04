@@ -1415,7 +1415,7 @@ def test_symlinks_in_an_input_directory_are_skipped(tmp_path: Path) -> None:
     (tmp_path / "in" / "linkdir").symlink_to(outside.parent, target_is_directory=True)
     out, reports = tmp_path / "out", tmp_path / "reports"
     argv = [str(tmp_path / "in"), "--out", str(out), "--report-dir", str(reports)]
-    assert pd.main(argv, now=NOW) == 0
+    assert pd.main(argv, now=NOW) == 1  # a skipped file is a dataset not checked (N6)
     report = _report_of(tmp_path)
     assert "| Files | 1 |" in report
     assert "| Files skipped (symlinks, or outside their input directory) | 1 |" in report
@@ -1714,3 +1714,20 @@ def test_exemptions_apply_only_to_data_that_matches_the_contract(tmp_path: Path)
     assert clean[0]["data"]["winlog"]["event_data"]["Message"] == pd.REDACTED
     assert clean[1]["data"] == {"url": "https://www.example/", "verdict": "allowed"}
     assert "verdict" not in json.loads(clean[2]["raw_data"])
+
+
+# --- review 5 N6: a run that skipped files, or read nothing, does not pass ----------------------
+def test_a_dataset_of_only_symlinks_fails(tmp_path: Path) -> None:
+    outside = _write(tmp_path / "outside" / "a.ndjson", [RAW])
+    (tmp_path / "in").mkdir()
+    (tmp_path / "in" / "link.ndjson").symlink_to(outside)
+    argv = [str(tmp_path / "in"), "--report-dir", str(tmp_path / "reports")]
+    assert pd.main(argv, now=NOW) == 1
+    assert "| Records read | 0 |" in _report_of(tmp_path)
+
+
+def test_a_dataset_with_no_records_fails(tmp_path: Path) -> None:
+    empty = tmp_path / "in" / "empty.ndjson"
+    empty.parent.mkdir()
+    empty.write_text("\n", encoding="utf-8")
+    assert pd.main([str(empty), "--report-dir", str(tmp_path / "reports")], now=NOW) == 1
