@@ -2,9 +2,17 @@
 
 The handler only gathers what the record already holds: its time, level, logger name, message
 and ``extra`` fields. The Rust normaliser does the rest (UTC time, OpenTelemetry severity,
-sanitising, redaction, limits). Values that are not JSON scalars are sent as their type name,
-never as ``str(value)``, so an object that carries event content cannot leak it through a log.
-An exception contributes its type name only: messages and tracebacks can quote content.
+sanitising, redaction, limits). Object text never crosses into a log, because ``str(obj)`` can be
+event content:
+
+- ``extra`` values that are not JSON scalars are sent as ``<TypeName>``; containers become
+  ``[structured]``.
+- A message that is not a ``str`` becomes ``<TypeName>``.
+- Format arguments are mapped before ``msg % args``: ``str``, ``int``, ``float``, ``bool`` and
+  ``None`` keep their stdlib formatting (subclasses are reduced to the base value, so an overridden
+  ``__str__`` never runs); anything else becomes ``<TypeName>``. A lone mapping argument is mapped
+  value by value for ``%(name)s`` formats and is ``<TypeName>`` otherwise.
+- An exception contributes its type name only: messages and tracebacks can quote content.
 """
 
 from __future__ import annotations
@@ -15,6 +23,7 @@ import math
 import os
 import sys
 import time
+from collections.abc import Mapping
 from typing import IO, Any, Final
 
 from sentinel_log._native import Normaliser
@@ -52,13 +61,40 @@ def _value(value: object) -> object:
     return f"<{type(value).__name__}>"
 
 
+def _arg(value: object) -> object:
+    """A format argument: a scalar keeps its stdlib formatting, anything else is ``<TypeName>``.
+
+    Subclasses of ``str``, ``int`` and ``float`` (``StrEnum``, ``IntEnum``) are reduced to the base
+    value, so an overridden ``__str__`` or ``__format__`` never runs.
+    """
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return str.__str__(value)
+    if isinstance(value, int):
+        return int.__int__(value)
+    if isinstance(value, float):
+        return float.__float__(value)
+    return f"<{type(value).__name__}>"
+
+
 def _message(record: logging.LogRecord) -> str:
+    """``msg % args`` as stdlib would, without ever calling ``str()`` on an object."""
+    msg = record.msg
+    text = str.__str__(msg) if isinstance(msg, str) else f"<{type(msg).__name__}>"
+    args = record.args
+    if not args:
+        return text
     try:
-        return record.getMessage()
-    # Any failure: arguments that do not match the format (TypeError, ValueError, KeyError) or an
-    # argument whose __str__ raises. A log call must never raise at its call site.
+        if isinstance(args, Mapping):  # logging passes a lone mapping argument as ``args`` itself
+            if "%(" in text:
+                return text % {key: _arg(value) for key, value in args.items()}
+            return text % (_arg(args),)
+        return text % tuple(_arg(arg) for arg in args)
+    # Any failure: arguments that do not match the format (TypeError, ValueError, KeyError). A log
+    # call must never raise at its call site; the format string alone is kept.
     except Exception:  # noqa: BLE001
-        return str(record.msg) if isinstance(record.msg, str) else "<unformattable message>"
+        return text
 
 
 def raw_json(record: logging.LogRecord) -> str:

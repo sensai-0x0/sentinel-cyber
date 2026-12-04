@@ -199,3 +199,47 @@ def test_normaliser_failure_writes_the_fallback_line(
     [line] = stream.getvalue().splitlines()
     assert "CONTENT-MARKER" not in line
     assert json.loads(line)["severity_text"] in {"ERROR", "FATAL"}
+
+
+# --- M1: object text never reaches the body ------------------------------------------------
+
+
+class Sneaky(str):
+    """A str subclass whose __str__ is event content."""
+
+    __slots__ = ()
+
+    def __str__(self) -> str:
+        return "CONTENT-MARKER"
+
+
+def test_objects_in_the_message_become_their_type_name(
+    logged: tuple[logging.Logger, io.StringIO],
+) -> None:
+    logger, stream = logged
+    logger.info(Opaque())
+    logger.info("got %s", Opaque())
+    logger.info("got %s and %r", ["a"], Opaque())
+    logger.info("%(event)s", {"event": Opaque()})
+    logger.info("%s", {"user": "x"})
+    logger.info("%s", Sneaky("ok"))
+    logger.info(Sneaky("plain"))
+    assert "CONTENT-MARKER" not in stream.getvalue()
+    assert [r["body"] for r in lines(stream)] == [
+        "<Opaque>",
+        "got <Opaque>",
+        "got <list> and '<Opaque>'",
+        "<Opaque>",
+        "<dict>",
+        "ok",
+        "plain",
+    ]
+
+
+def test_scalar_arguments_keep_stdlib_formatting(
+    logged: tuple[logging.Logger, io.StringIO],
+) -> None:
+    logger, stream = logged
+    logger.info("n=%d f=%.1f s=%s b=%s none=%s", 3, 1.5, "x", True, None)
+    logger.info("%(count)d records", {"count": 7})
+    assert [r["body"] for r in lines(stream)] == ["n=3 f=1.5 s=x b=True none=None", "7 records"]
