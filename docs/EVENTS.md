@@ -33,6 +33,18 @@ Template:
 
 ---
 
+### 0004 · 2026-12-04 03:10Z · The simulator learns to have a day
+`feat/simulator-generators` @ `353c7d4` → [hourly record](progress/2026-12-04.md#s-0004-the-simulator-learns-to-have-a-day)
+
+> The emitter could describe a person's day, but crashed the moment it tried to have one. A cache
+> keyed on a Pydantic model is a very confident way to say "I have never run this".
+
+**Intent.** Fold the last unmerged branch into develop: the human, service and background day
+generators. Fix what stopped them running, prove them with a test, and retire the branch that
+still carried restricted ground truth.
+
+---
+
 ### 0003 · 2026-12-04 02:57Z · One develop, no forks in the timeline
 `reconcile/develop-2026-12-04` @ `18bcc78` → [hourly record](progress/2026-12-04.md#s-0003-one-develop-no-forks-in-the-timeline)
 
