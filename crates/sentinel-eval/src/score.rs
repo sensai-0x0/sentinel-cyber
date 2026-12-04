@@ -437,7 +437,6 @@ fn at_least(a: SeverityId, b: SeverityId) -> bool {
 }
 
 /// Score `predictions` against `scenarios`. Pure: same inputs, same report.
-#[allow(clippy::too_many_lines)] // one pass per metric, in report order
 #[must_use]
 pub fn score(
     scenarios: &[LoadedScenario],
@@ -445,99 +444,170 @@ pub fn score(
     baseline: Option<&Baseline>,
 ) -> Report {
     let truths = resolve(scenarios);
-    let forwarded: Vec<&IncidentBundle> = predictions.iter().filter(|p| p.is_forwarded()).collect();
-    let members: HashMap<&str, HashSet<&str>> = forwarded
-        .iter()
-        .map(|p| {
-            (
-                p.id.as_str(),
-                p.events.iter().map(|e| e.uid().as_str()).collect(),
-            )
-        })
-        .collect();
-    let empty = HashSet::new();
-    let members_of = |p: &IncidentBundle| members.get(p.id.as_str()).unwrap_or(&empty);
+    let forwarded = forwarded_predictions(predictions);
+    let matching = match_expected(&truths, &forwarded);
+    let prediction_results = judge_predictions(predictions, &matching.matched_by);
+    let metrics = metrics(
+        &matching.expected,
+        &prediction_results,
+        forwarded.len(),
+        matching.techniques,
+    );
+    let benign_leakage = benign_leakage(scenarios, &forwarded);
+    let integrity_violations = integrity_violations(&forwarded);
 
-    // Match each expected incident.
-    let mut matched_by: HashMap<&str, Vec<String>> = HashMap::new();
-    let mut expected_results = Vec::new();
-    let mut technique_counts: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-    let mut gate_recall = Vec::new();
-    let mut gate_complete = Vec::new();
-    for truth in &truths {
-        let best = forwarded
-            .iter()
-            .map(|p| {
-                let m = members_of(p);
-                (
-                    truth
-                        .events
-                        .iter()
-                        .filter(|e| m.contains(e.as_str()))
-                        .count(),
-                    *p,
+    let mut gates = vec![
+        gate(GATE_CRITICAL_RECALL, matching.critical_misses),
+        gate(GATE_COMPLETENESS, matching.incomplete),
+        gate(
+            GATE_INTEGRITY,
+            integrity_violations
+                .iter()
+                .map(|v| format!("{}: {}", v.prediction, v.violation.as_reason()))
+                .collect(),
+        ),
+        gate(
+            GATE_BENIGN_LEAKAGE,
+            benign_leakage.iter().map(Leak::reason).collect(),
+        ),
+    ];
+    if let Some(baseline) = baseline {
+        gates.push(precision_gate(
+            baseline,
+            &metrics.precision.high,
+            &prediction_results,
+        ));
+    }
+    let passed = gates.iter().all(|g| g.passed);
+
+    Report {
+        report_version: REPORT_VERSION.to_owned(),
+        udm_version: UDM_VERSION.to_owned(),
+        inputs: Inputs {
+            scenarios: scenarios.len(),
+            expected_incidents: matching.expected.len(),
+            predictions: predictions.len(),
+            forwarded_predictions: forwarded.len(),
+        },
+        metrics,
+        expected: matching.expected,
+        predictions: prediction_results,
+        benign_leakage,
+        integrity_violations,
+        gates,
+        passed,
+    }
+}
+
+/// A forwarded prediction with the IDs of its member events.
+struct Forwarded<'a> {
+    bundle: &'a IncidentBundle,
+    members: HashSet<&'a str>,
+}
+
+fn forwarded_predictions(predictions: &[IncidentBundle]) -> Vec<Forwarded<'_>> {
+    predictions
+        .iter()
+        .filter(|p| p.is_forwarded())
+        .map(|bundle| Forwarded {
+            bundle,
+            members: bundle.events.iter().map(|e| e.uid().as_str()).collect(),
+        })
+        .collect()
+}
+
+/// The forwarded prediction sharing the most events with `truth`, and how many it shares.
+/// Ties: higher severity, then the lexicographically smallest ID.
+fn best_match<'f, 'a>(
+    truth: &Truth<'_>,
+    forwarded: &'f [Forwarded<'a>],
+) -> Option<(usize, &'f Forwarded<'a>)> {
+    forwarded
+        .iter()
+        .map(|f| {
+            let overlap = truth
+                .events
+                .iter()
+                .filter(|e| f.members.contains(e.as_str()))
+                .count();
+            (overlap, f)
+        })
+        .filter(|(overlap, _)| *overlap > 0)
+        .max_by(|(oa, a), (ob, b)| {
+            oa.cmp(ob)
+                .then(
+                    a.bundle
+                        .severity_id()
+                        .rank()
+                        .cmp(&b.bundle.severity_id().rank()),
                 )
-            })
-            .filter(|(overlap, _)| *overlap > 0)
-            .max_by(|(oa, a), (ob, b)| {
-                oa.cmp(ob)
-                    .then(a.severity_id().rank().cmp(&b.severity_id().rank()))
-                    .then(b.id.cmp(&a.id))
-            });
+                .then(b.bundle.id.cmp(&a.bundle.id))
+        })
+}
+
+/// Every expected incident judged against the forwarded predictions.
+#[derive(Default)]
+struct Matching<'a> {
+    expected: Vec<ExpectedResult>,
+    /// Prediction ID → `scenario/label` of each expected incident it is the match for.
+    matched_by: HashMap<&'a str, Vec<String>>,
+    /// Technique → (expected, recalled).
+    techniques: BTreeMap<String, (usize, usize)>,
+    /// Why each undetected Critical incident was missed.
+    critical_misses: Vec<String>,
+    /// Why each detected incident is incomplete.
+    incomplete: Vec<String>,
+}
+
+fn match_expected<'a>(truths: &[Truth<'_>], forwarded: &[Forwarded<'a>]) -> Matching<'a> {
+    let mut out = Matching::default();
+    for truth in truths {
+        let best = best_match(truth, forwarded);
         let min_severity_id = truth.min_severity_id;
-        let detected = best.is_some_and(|(_, p)| at_least(p.severity_id().ocsf(), min_severity_id));
+        let detected =
+            best.is_some_and(|(_, f)| at_least(f.bundle.severity_id().ocsf(), min_severity_id));
         let chain: Vec<&str> = best
-            .map(|(_, p)| p.chain.iter().map(|s| s.technique.as_str()).collect())
+            .map(|(_, f)| {
+                f.bundle
+                    .chain
+                    .iter()
+                    .map(|s| s.technique.as_str())
+                    .collect()
+            })
             .unwrap_or_default();
         for technique in &truth.expected.techniques {
-            let entry = technique_counts.entry(technique.to_string()).or_default();
+            let entry = out.techniques.entry(technique.to_string()).or_default();
             entry.0 += 1;
             if detected && chain.contains(&technique.as_str()) {
                 entry.1 += 1;
             }
         }
-        if let Some((_, p)) = best {
-            matched_by
-                .entry(p.id.as_str())
+        if let Some((_, f)) = best {
+            out.matched_by
+                .entry(f.bundle.id.as_str())
                 .or_default()
                 .push(truth.name());
         }
         let completeness = best
             .filter(|_| detected)
-            .map(|(_, p)| completeness(truth, p, members_of(p), &chain));
-        match (best, detected) {
-            (_, true) => {}
-            (None, false) => gate_recall.push((
-                min_severity_id,
-                format!(
-                    "{}: not detected (no forwarded prediction contains any of its {} events)",
-                    truth.name(),
-                    truth.events.len()
-                ),
-            )),
-            (Some((_, p)), false) => gate_recall.push((
-                min_severity_id,
-                format!(
-                    "{}: not detected (best match {} is severity_id {}, needs {})",
-                    truth.name(),
-                    p.id,
-                    p.severity_id(),
-                    min_severity_id
-                ),
-            )),
+            .map(|(_, f)| completeness(truth, f.bundle, &f.members, &chain));
+        if !detected && min_severity_id == SeverityId::Critical {
+            out.critical_misses
+                .push(not_detected_message(truth, best.map(|(_, f)| f.bundle)));
         }
-        if let (Some((_, p)), Some(c)) = (best, &completeness)
+        if let (Some((_, f)), Some(c)) = (best, &completeness)
             && !c.complete
         {
-            gate_complete.push(incomplete_message(truth, p, c, &chain));
+            out.incomplete
+                .push(incomplete_message(truth, f.bundle, c, &chain));
         }
-        expected_results.push(ExpectedResult {
+        out.expected.push(ExpectedResult {
             scenario: truth.scenario.to_owned(),
             label: truth.expected.label.clone(),
             min_severity_id,
-            matched: best.map(|(overlap, p)| Match {
-                prediction: p.id.to_string(),
-                severity_id: p.severity_id().ocsf(),
+            matched: best.map(|(overlap, f)| Match {
+                prediction: f.bundle.id.to_string(),
+                severity_id: f.bundle.severity_id().ocsf(),
                 overlap,
                 expected_events: truth.events.len(),
             }),
@@ -545,21 +615,31 @@ pub fn score(
             completeness,
         });
     }
+    out
+}
 
-    // Recall by expected severity; precision by predicted severity.
-    let recall_at = |severity: SeverityId| {
-        let at: Vec<&ExpectedResult> = expected_results
-            .iter()
-            .filter(|r| r.min_severity_id == severity)
-            .collect();
-        let detected = at.iter().filter(|r| r.detected).count();
-        Recall {
-            expected: at.len(),
-            detected,
-            value: ratio(detected, at.len()),
-        }
-    };
-    let prediction_results: Vec<PredictionResult> = predictions
+fn not_detected_message(truth: &Truth<'_>, best: Option<&IncidentBundle>) -> String {
+    match best {
+        None => format!(
+            "{}: not detected (no forwarded prediction contains any of its {} events)",
+            truth.name(),
+            truth.events.len()
+        ),
+        Some(p) => format!(
+            "{}: not detected (best match {} is severity_id {}, needs {})",
+            truth.name(),
+            p.id,
+            p.severity_id(),
+            truth.min_severity_id
+        ),
+    }
+}
+
+fn judge_predictions(
+    predictions: &[IncidentBundle],
+    matched_by: &HashMap<&str, Vec<String>>,
+) -> Vec<PredictionResult> {
+    predictions
         .iter()
         .map(|p| {
             let matches = if p.is_forwarded() {
@@ -575,168 +655,151 @@ pub fn score(
                 matches,
             }
         })
-        .collect();
-    let precision_at = |severity: SeverityId| {
-        let at: Vec<&PredictionResult> = prediction_results
-            .iter()
-            .filter(|p| p.forwarded && p.severity_id == severity)
-            .collect();
-        let tp = at.iter().filter(|p| p.true_positive).count();
-        Precision {
-            forwarded: at.len(),
-            true_positives: tp,
-            value: ratio(tp, at.len()),
-        }
-    };
+        .collect()
+}
+
+/// Recall by expected severity; precision by predicted severity.
+fn metrics(
+    expected: &[ExpectedResult],
+    predictions: &[PredictionResult],
+    forwarded: usize,
+    technique_counts: BTreeMap<String, (usize, usize)>,
+) -> Metrics {
     let recall = BySeverity {
-        critical: recall_at(SeverityId::Critical),
-        high: recall_at(SeverityId::High),
+        critical: recall_at(expected, SeverityId::Critical),
+        high: recall_at(expected, SeverityId::High),
     };
     let precision = BySeverity {
-        critical: precision_at(SeverityId::Critical),
-        high: precision_at(SeverityId::High),
+        critical: precision_at(predictions, SeverityId::Critical),
+        high: precision_at(predictions, SeverityId::High),
     };
     let f1s = BySeverity {
         critical: f1(precision.critical.value, recall.critical.value),
         high: f1(precision.high.value, recall.high.value),
     };
-    let detected_total = expected_results.iter().filter(|r| r.detected).count();
-    let tp_total = prediction_results
-        .iter()
-        .filter(|p| p.true_positive)
-        .count();
-    let overall_recall = ratio(detected_total, expected_results.len());
-    let overall_precision = ratio(tp_total, forwarded.len());
+    let detected = expected.iter().filter(|r| r.detected).count();
+    let true_positives = predictions.iter().filter(|p| p.true_positive).count();
+    let overall_recall = ratio(detected, expected.len());
+    let overall_precision = ratio(true_positives, forwarded);
     let techniques = technique_counts
         .into_iter()
         .map(|(t, (expected, recalled))| {
-            (
-                t,
-                TechniqueRecall {
-                    expected,
-                    recalled,
-                    value: ratio(recalled, expected).unwrap_or(1.0),
-                },
-            )
+            let recall = TechniqueRecall {
+                expected,
+                recalled,
+                value: ratio(recalled, expected).unwrap_or(1.0),
+            };
+            (t, recall)
         })
         .collect();
+    Metrics {
+        recall,
+        precision,
+        f1: f1s,
+        overall: Overall {
+            recall: overall_recall,
+            precision: overall_precision,
+            f1: f1(overall_precision, overall_recall),
+        },
+        techniques,
+    }
+}
 
-    // Benign leakage and integrity, over forwarded predictions only.
-    let mut benign_leakage = Vec::new();
+fn recall_at(expected: &[ExpectedResult], severity: SeverityId) -> Recall {
+    let at: Vec<&ExpectedResult> = expected
+        .iter()
+        .filter(|r| r.min_severity_id == severity)
+        .collect();
+    let detected = at.iter().filter(|r| r.detected).count();
+    Recall {
+        expected: at.len(),
+        detected,
+        value: ratio(detected, at.len()),
+    }
+}
+
+fn precision_at(predictions: &[PredictionResult], severity: SeverityId) -> Precision {
+    let at: Vec<&PredictionResult> = predictions
+        .iter()
+        .filter(|p| p.forwarded && p.severity_id == severity)
+        .collect();
+    let tp = at.iter().filter(|p| p.true_positive).count();
+    Precision {
+        forwarded: at.len(),
+        true_positives: tp,
+        value: ratio(tp, at.len()),
+    }
+}
+
+/// Benign events that are members of a forwarded prediction.
+fn benign_leakage(scenarios: &[LoadedScenario], forwarded: &[Forwarded<'_>]) -> Vec<Leak> {
+    let mut out = Vec::new();
     for s in scenarios {
         for benign in &s.scenario.benign_refs {
             let event = benign.event_id();
-            for p in &forwarded {
-                if members_of(p).contains(event.as_str()) {
-                    benign_leakage.push(Leak {
+            for f in forwarded {
+                if f.members.contains(event.as_str()) {
+                    out.push(Leak {
                         scenario: s.scenario.name.clone(),
                         reference: benign.to_string(),
                         event: event.to_string(),
-                        prediction: p.id.to_string(),
+                        prediction: f.bundle.id.to_string(),
                     });
                 }
             }
         }
     }
-    let integrity_violations: Vec<PredictionViolation> = forwarded
+    out
+}
+
+impl Leak {
+    fn reason(&self) -> String {
+        if self.reference == self.event {
+            format!(
+                "{}: benign event {} is a member of forwarded {}",
+                self.scenario, self.event, self.prediction
+            )
+        } else {
+            format!(
+                "{}: benign event {} (from {}) is a member of forwarded {}",
+                self.scenario, self.event, self.reference, self.prediction
+            )
+        }
+    }
+}
+
+fn integrity_violations(forwarded: &[Forwarded<'_>]) -> Vec<PredictionViolation> {
+    forwarded
         .iter()
-        .flat_map(|p| {
-            check_wire(p)
+        .flat_map(|f| {
+            check_wire(f.bundle)
                 .into_iter()
                 .map(|violation| PredictionViolation {
-                    prediction: p.id.to_string(),
+                    prediction: f.bundle.id.to_string(),
                     violation,
                 })
         })
-        .collect();
+        .collect()
+}
 
-    // Gates.
-    let mut gates = vec![
-        gate(
-            GATE_CRITICAL_RECALL,
-            gate_recall
-                .into_iter()
-                .filter(|(s, _)| *s == SeverityId::Critical)
-                .map(|(_, m)| m)
-                .collect(),
-        ),
-        gate(GATE_COMPLETENESS, gate_complete),
-        gate(
-            GATE_INTEGRITY,
-            integrity_violations
+/// High precision must not fall below the baseline's. No high predictions now means no high
+/// false positives: not a regression.
+fn precision_gate(baseline: &Baseline, high: &Precision, predictions: &[PredictionResult]) -> Gate {
+    let failures = match (high.value, baseline.high_precision) {
+        (Some(now), Some(before)) if now < before => vec![format!(
+            "high precision {now:.3} ({}/{}) < baseline {before:.3}; false positives: {}",
+            high.true_positives,
+            high.forwarded,
+            predictions
                 .iter()
-                .map(|v| format!("{}: {}", v.prediction, v.violation.as_reason()))
-                .collect(),
-        ),
-        gate(
-            GATE_BENIGN_LEAKAGE,
-            benign_leakage
-                .iter()
-                .map(|l| {
-                    if l.reference == l.event {
-                        format!(
-                            "{}: benign event {} is a member of forwarded {}",
-                            l.scenario, l.event, l.prediction
-                        )
-                    } else {
-                        format!(
-                            "{}: benign event {} (from {}) is a member of forwarded {}",
-                            l.scenario, l.event, l.reference, l.prediction
-                        )
-                    }
-                })
-                .collect(),
-        ),
-    ];
-    if let Some(baseline) = baseline {
-        // No high predictions now means no high false positives: not a regression.
-        let failures = match (precision.high.value, baseline.high_precision) {
-            (Some(now), Some(before)) if now < before => vec![format!(
-                "high precision {now:.3} ({}/{}) < baseline {before:.3}; false positives: {}",
-                precision.high.true_positives,
-                precision.high.forwarded,
-                prediction_results
-                    .iter()
-                    .filter(|p| {
-                        p.forwarded && p.severity_id == SeverityId::High && !p.true_positive
-                    })
-                    .map(|p| p.id.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )],
-            _ => Vec::new(),
-        };
-        gates.push(gate(GATE_HIGH_PRECISION, failures));
-    }
-    let passed = gates.iter().all(|g| g.passed);
-
-    Report {
-        report_version: REPORT_VERSION.to_owned(),
-        udm_version: UDM_VERSION.to_owned(),
-        inputs: Inputs {
-            scenarios: scenarios.len(),
-            expected_incidents: expected_results.len(),
-            predictions: predictions.len(),
-            forwarded_predictions: forwarded.len(),
-        },
-        metrics: Metrics {
-            recall,
-            precision,
-            f1: f1s,
-            overall: Overall {
-                recall: overall_recall,
-                precision: overall_precision,
-                f1: f1(overall_precision, overall_recall),
-            },
-            techniques,
-        },
-        expected: expected_results,
-        predictions: prediction_results,
-        benign_leakage,
-        integrity_violations,
-        gates,
-        passed,
-    }
+                .filter(|p| p.forwarded && p.severity_id == SeverityId::High && !p.true_positive)
+                .map(|p| p.id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )],
+        _ => Vec::new(),
+    };
+    gate(GATE_HIGH_PRECISION, failures)
 }
 
 fn completeness(
