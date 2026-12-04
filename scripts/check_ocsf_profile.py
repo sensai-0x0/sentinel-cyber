@@ -40,6 +40,11 @@ CLASS_DEFS = {
     "ocsf.NetworkActivity": "network_activity",
     "ocsf.SmbActivity": "smb_activity",
     "ocsf.WindowsServiceActivity": "windows_service_activity",
+    "ocsf.HttpActivity": "http_activity",
+    "ocsf.DnsActivity": "dns_activity",
+    "ocsf.ApiActivity": "api_activity",
+    "ocsf.DatastoreActivity": "datastore_activity",
+    "ocsf.FileHostingActivity": "file_hosting",
     "ocsf.DetectionFinding": "detection_finding",
     "ocsf.IncidentFinding": "incident_finding",
 }
@@ -65,6 +70,22 @@ OBJECT_DEFS = {
     "ocsf.FindingInfo": "finding_info",
     "ocsf.Osint": "osint",
     "ocsf.WinService": "win_service",
+    "ocsf.Session": "session",
+    "ocsf.Location": "location",
+    "ocsf.Service": "service",
+    "ocsf.Url": "url",
+    "ocsf.HttpRequest": "http_request",
+    "ocsf.HttpResponse": "http_response",
+    "ocsf.NetworkTraffic": "network_traffic",
+    "ocsf.DnsQuery": "dns_query",
+    "ocsf.DnsAnswer": "dns_answer",
+    "ocsf.Request": "request",
+    "ocsf.Response": "response",
+    "ocsf.Api": "api",
+    "ocsf.ResourceDetails": "resource_details",
+    "ocsf.Database": "database",
+    "ocsf.Table": "table",
+    "ocsf.QueryInfo": "query_info",
 }
 
 
@@ -208,7 +229,7 @@ def check_schema(ocsf: Ocsf, schema: dict[str, Any]) -> list[str]:
                     problems.append(f"schema {def_name}.{prop}: not an attribute of OCSF {target}")
                     continue
                 allowed = None if prop in GENERATED else _enum(attrs[prop])
-                listed = spec.get("enum")
+                listed = spec.get("enum", spec.get("items", {}).get("enum"))  # or *_ids items
                 if allowed is not None and isinstance(listed, list):
                     extra = sorted(set(listed) - allowed)
                     if extra:
@@ -263,8 +284,10 @@ def check_value(
             or (k == "type_id" and where.endswith("]") and ".observables[" in where)
             else _enum(a)
         )
-        if allowed is not None and isinstance(v, int) and v not in allowed:
-            problems.append(f"{path}: {v} not in OCSF enum {sorted(allowed)}")
+        values = v if isinstance(v, list) else [v]  # *_ids attributes are arrays of enum values
+        for x in values if allowed is not None else []:
+            if isinstance(x, int) and x not in allowed:
+                problems.append(f"{path}: {x} not in OCSF enum {sorted(allowed)}")
         t = a.get("type", "")
         if t in ocsf.raw_objects and t != "object":
             items = v if isinstance(v, list) else [v]

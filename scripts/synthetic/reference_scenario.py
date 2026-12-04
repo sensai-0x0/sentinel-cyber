@@ -10,7 +10,8 @@ Writes (defaults):
       entities.ndjson    entity registry (asset/identity inventory: criticality is enrichment)
       indicators.ndjson  STIX 2.1 indicators (intel the pipeline may match on)
       scenario.json      ground truth, written last. Restricted: never an input to the system under test
-  schemas/udm/v2/examples/*.json   one example per type; incident-bundle.json is the ideal output
+  schemas/udm/v2/examples/*.json   one example per type; incident-bundle.json is the ideal output;
+                                   the classes outside this story come from class_examples.py
 
 The story: a phishing-launched PowerShell beacon on WS042 dumps LSASS, then svc_backup is reused
 over SMB/PsExec against DC01. Two benign look-alikes (an admin dumping w3wp, a scheduled backup
@@ -43,6 +44,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from class_examples import EXAMPLES as CLASS_EXAMPLES
 from udm_ids import (
     NAMESPACE,
     analysis_id,
@@ -1462,6 +1464,8 @@ def main() -> None:
     write_json(ex / "incident-bundle.json", bundle)
     write_json(ex / "incident-message.json", incident_message)
     write_json(ex / "scenario.json", scenario)
+    for name, example in CLASS_EXAMPLES.items():  # classes outside the story (plan 0006)
+        write_json(ex / name, example)
     print(
         f"{len(raw_records)} raw, {len(events)} events, {len(entities)} entities, {len(findings)} findings "
         f"→ {a.scenario_dir}"
