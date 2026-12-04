@@ -1,4 +1,4 @@
--- Sentinel observability store, schema version 2 (PRAGMA user_version = 2).
+-- Sentinel observability store, schema version 3 (PRAGMA user_version = 3).
 --
 -- Four tables, no more than the model needs:
 --   principal  who: one UUID per organisation and per user or service, a user belongs to an org
@@ -110,22 +110,31 @@ CREATE TABLE event (
     subject_type TEXT    CHECK (subject_type IS NULL OR (instr(subject_type, char(0)) = 0
                      AND subject_type IN ('incident', 'epoch', 'checkpoint', 'message',
                          'publish', 'analysis', 'dataset', 'service'))),
-    -- A Sentinel ID or a short lowercase name; never content (a path, a URL, a user).
-    subject_id   TEXT    CHECK (subject_id IS NULL OR (instr(subject_id, char(0)) = 0 AND (
-                     -- a short lowercase name: a service name, an epoch number, a UUID
-                     (length(subject_id) BETWEEN 1 AND 64 AND subject_id GLOB '[a-z0-9]*'
-                         AND NOT subject_id GLOB '*[^a-z0-9_.-]*')
-                     -- or a Sentinel ID, <prefix>--<uuid>, the prefix up to 63 characters
-                     OR (length(subject_id) BETWEEN 39 AND 101 AND subject_id GLOB '[a-z]*'
-                         AND NOT substr(subject_id, 1, length(subject_id) - 38) GLOB '*[^a-z0-9-]*'
-                         AND substr(subject_id, -38) GLOB
-                         '--[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]')))),
+    -- In the form of its subject type (table CHECK below); never content.
+    subject_id   TEXT    CHECK (subject_id IS NULL OR instr(subject_id, char(0)) = 0),
     at           INTEGER NOT NULL CHECK (at BETWEEN 0 AND 9007199254740991),
     -- IDs, counts and codes only (a flat JSON object; members checked by `event_insert`).
     detail       TEXT    NOT NULL DEFAULT '{}'
                      CHECK (instr(detail, char(0)) = 0 AND json_valid(detail)
                      AND json_type(detail) = 'object' AND length(detail) <= 4096),
-    CHECK ((subject_type IS NULL) = (subject_id IS NULL))
+    CHECK ((subject_type IS NULL) = (subject_id IS NULL)),
+    CHECK (subject_type IS NULL OR CASE subject_type
+        -- an epoch: its number
+        WHEN 'epoch' THEN length(subject_id) BETWEEN 1 AND 20
+            AND NOT subject_id GLOB '*[^0-9]*'
+        -- a message: its UUID
+        WHEN 'message' THEN length(subject_id) = 36 AND subject_id GLOB
+            '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'
+        -- a service: its name, no dots, and not a hash (16+ hex digits and nothing else)
+        WHEN 'service' THEN length(subject_id) BETWEEN 1 AND 64
+            AND subject_id GLOB '[a-z]*' AND NOT subject_id GLOB '*[^a-z0-9-]*'
+            AND (length(subject_id) < 16 OR subject_id GLOB '*[^0-9a-f]*')
+        -- everything else: a Sentinel ID, <prefix>--<uuid>, the prefix up to 63 characters
+        ELSE length(subject_id) BETWEEN 39 AND 101 AND subject_id GLOB '[a-z]*'
+            AND NOT substr(subject_id, 1, length(subject_id) - 38) GLOB '*[^a-z0-9-]*'
+            AND substr(subject_id, -38) GLOB
+            '--[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'
+    END)
 ) STRICT;
 
 CREATE INDEX event_by_org_time ON event (org_uuid, at);
@@ -141,15 +150,8 @@ CREATE TABLE state (
     subject_type    TEXT    NOT NULL CHECK (instr(subject_type, char(0)) = 0
                         AND subject_type IN ('incident', 'epoch', 'checkpoint', 'message',
                             'publish', 'analysis', 'dataset', 'service')),
-    subject_id      TEXT    NOT NULL CHECK (instr(subject_id, char(0)) = 0 AND (
-                        -- a short lowercase name: a service name, an epoch number, a UUID
-                        (length(subject_id) BETWEEN 1 AND 64 AND subject_id GLOB '[a-z0-9]*'
-                            AND NOT subject_id GLOB '*[^a-z0-9_.-]*')
-                        -- or a Sentinel ID, <prefix>--<uuid>, the prefix up to 63 characters
-                        OR (length(subject_id) BETWEEN 39 AND 101 AND subject_id GLOB '[a-z]*'
-                            AND NOT substr(subject_id, 1, length(subject_id) - 38) GLOB '*[^a-z0-9-]*'
-                            AND substr(subject_id, -38) GLOB
-                            '--[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'))),
+    -- In the form of its subject type (table CHECK below); never content.
+    subject_id      TEXT    NOT NULL CHECK (instr(subject_id, char(0)) = 0),
     -- The element's current state, a lowercase code such as `provisional`, `published`.
     state           TEXT    NOT NULL CHECK (length(state) BETWEEN 1 AND 32
                         AND instr(state, char(0)) = 0 AND NOT state GLOB '*[^a-z0-9_]*'),
@@ -159,7 +161,24 @@ CREATE TABLE state (
     last_event_uuid TEXT    NOT NULL REFERENCES event (event_uuid) ON DELETE RESTRICT
                         CHECK (instr(last_event_uuid, char(0)) = 0),
     updated_at      INTEGER NOT NULL CHECK (updated_at BETWEEN 0 AND 9007199254740991),
-    PRIMARY KEY (org_uuid, subject_type, subject_id)
+    PRIMARY KEY (org_uuid, subject_type, subject_id),
+    CHECK (subject_type IS NULL OR CASE subject_type
+        -- an epoch: its number
+        WHEN 'epoch' THEN length(subject_id) BETWEEN 1 AND 20
+            AND NOT subject_id GLOB '*[^0-9]*'
+        -- a message: its UUID
+        WHEN 'message' THEN length(subject_id) = 36 AND subject_id GLOB
+            '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'
+        -- a service: its name, no dots, and not a hash (16+ hex digits and nothing else)
+        WHEN 'service' THEN length(subject_id) BETWEEN 1 AND 64
+            AND subject_id GLOB '[a-z]*' AND NOT subject_id GLOB '*[^a-z0-9-]*'
+            AND (length(subject_id) < 16 OR subject_id GLOB '*[^0-9a-f]*')
+        -- everything else: a Sentinel ID, <prefix>--<uuid>, the prefix up to 63 characters
+        ELSE length(subject_id) BETWEEN 39 AND 101 AND subject_id GLOB '[a-z]*'
+            AND NOT substr(subject_id, 1, length(subject_id) - 38) GLOB '*[^a-z0-9-]*'
+            AND substr(subject_id, -38) GLOB
+            '--[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'
+    END)
 ) STRICT, WITHOUT ROWID;
 
 CREATE INDEX state_by_state      ON state (org_uuid, subject_type, state);
@@ -222,8 +241,8 @@ BEGIN SELECT RAISE(ABORT, 'transaction is never deleted'); END;
 CREATE TRIGGER event_insert BEFORE INSERT ON event
 BEGIN
     SELECT RAISE(IGNORE) WHERE EXISTS (SELECT 1 FROM event WHERE event_uuid = NEW.event_uuid);
-    -- detail: keys are lowercase codes; values are integers, booleans, null, or strings that are
-    -- a lowercase code, a UUID or a Sentinel ID. (CHECK cannot read JSON members; the CASE keeps
+    -- detail: keys are lowercase codes that name no secret, label or indicator; values are
+    -- integers, booleans, null, or strings that are a lowercase code, a UUID or a Sentinel ID. (CHECK cannot read JSON members; the CASE keeps
     -- json_each off text the CHECK on `detail` will refuse anyway.)
     SELECT RAISE(ABORT, 'detail must hold only ids, counts and codes')
     WHERE CASE WHEN instr(NEW.detail, char(0)) = 0 AND json_valid(NEW.detail)
@@ -231,7 +250,15 @@ BEGIN
         THEN EXISTS (SELECT 1 FROM json_each(NEW.detail) AS member WHERE NOT (
             instr(member.key, char(0)) = 0 AND length(member.key) BETWEEN 1 AND 64
             AND member.key GLOB '[a-z]*' AND NOT member.key GLOB '*[^a-z0-9_]*'
-            AND (member.type IN ('integer', 'true', 'false', 'null')
+            -- never a key that names a secret, a label (ground truth) or an indicator
+            AND instr(member.key, 'token') = 0 AND instr(member.key, 'secret') = 0 AND instr(member.key, 'passw') = 0 AND instr(member.key, 'key') = 0
+            AND instr(member.key, 'seed') = 0 AND instr(member.key, 'label') = 0 AND instr(member.key, 'truth') = 0 AND instr(member.key, 'indicator') = 0
+            AND instr(member.key, 'ioc') = 0 AND instr(member.key, 'malicious') = 0 AND instr(member.key, 'attack') = 0 AND instr(member.key, 'verdict') = 0
+            AND (member.type IN ('true', 'false', 'null')
+                -- a 64-bit integer, at most 20 characters (json_each calls a bigger one an
+                -- integer too, with a REAL atom)
+                OR (member.type = 'integer' AND typeof(member.atom) = 'integer'
+                    AND length(member.atom) <= 20)
                 OR (member.type = 'text' AND instr(member.value, char(0)) = 0 AND (
                     (length(member.value) BETWEEN 1 AND 64 AND member.value GLOB '[a-z]*'
                         AND NOT member.value GLOB '*[^a-z0-9_.]*')
@@ -242,6 +269,15 @@ BEGIN
                             GLOB '*[^a-z0-9-]*'
                         AND substr(member.value, -38) GLOB
                         '--[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'))))))
+        ELSE 0 END;
+    -- detail is canonical, minified JSON (what json() returns: no padding) with no repeated
+    -- key (json() keeps repeats, so they are counted).
+    SELECT RAISE(ABORT, 'detail must be canonical JSON without a repeated key')
+    WHERE CASE WHEN instr(NEW.detail, char(0)) = 0 AND json_valid(NEW.detail)
+            AND json_type(NEW.detail) = 'object'
+        THEN NEW.detail IS NOT json(NEW.detail)
+            OR (SELECT count(*) FROM json_each(NEW.detail))
+                <> (SELECT count(DISTINCT key) FROM json_each(NEW.detail))
         ELSE 0 END;
     SELECT RAISE(ABORT, 'event crosses organisations')
     WHERE (SELECT kind FROM principal WHERE principal_uuid = NEW.org_uuid) IS NOT 'org'
@@ -290,4 +326,4 @@ END;
 CREATE TRIGGER state_no_delete BEFORE DELETE ON state
 BEGIN SELECT RAISE(ABORT, 'state is never deleted'); END;
 
-PRAGMA user_version = 2;
+PRAGMA user_version = 3;

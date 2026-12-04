@@ -9,16 +9,17 @@ pipeline record. The hot path batches; this store records what each batch did.
 
 Nothing here holds event content. Event `detail` is a flat object whose values are integers,
 booleans, null, or strings that are a UUID, a Sentinel ID (`<prefix>--<uuid>`) or a short lowercase
-code; anything else is refused. A subject id is a Sentinel ID or a short lowercase name (a service
-name, an epoch number). Principal names and transaction keys are identities, not content: short
-tokens without spaces. The schema enforces the same forms for any writer. Error messages never echo
-a value.
+code, under keys that never name secrets or labels; anything else is refused. Each subject type
+has its own id form (`Subject`), so an indicator (an address, a hash, a domain) cannot pass as an
+id. Principal names and transaction keys are identities, not content: short tokens without spaces.
+The schema enforces the same forms for any writer. Error messages never echo a value.
 """
 
 from __future__ import annotations
 
 import errno
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -33,10 +34,11 @@ from functools import cache
 from importlib.resources import files
 from pathlib import Path
 
-SCHEMA_VERSION = 2
-# Version 1 had no migration path: its rules held only for the Python writer, and its rows were
-# never released (no service wrote to it). A version 1 file is refused, not upgraded.
-_UNMIGRATED_VERSIONS = frozenset({1})
+SCHEMA_VERSION = 3
+# No migration to version 3: version 1 enforced its rules only in the Python writer, and version 2
+# allowed subject ids and detail keys that version 3 refuses, so their rows might not meet it.
+# Neither was released (no service wrote to them). Such a file is refused, not upgraded.
+_UNMIGRATED_VERSIONS = frozenset({1, 2})
 # The highest time (epoch ms) and state version: 2**53 - 1, exact in JSON and JavaScript, and
 # far from SQLite's 2**63 - 1. A state at MAX_INT can never move again: version numbers belong to
 # the writer that owns the subject, which counts up from 1.
@@ -45,15 +47,25 @@ MAX_INT = 2**53 - 1
 # every principal, transaction and event.
 NAMESPACE = uuid.UUID("01504bfc-1fd4-4569-8b8a-332f46dfc87e")
 
+_log = logging.getLogger(__name__)
+
 # An identity (an org, user or service name) or a transaction key: a short token, no spaces. Not
 # content: it names who acted or what work it was. Stored for principals; hashed for keys.
 _NAME = re.compile(r"[A-Za-z0-9_.:/@-]{1,128}")
 _UUID_PATTERN = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 # A Sentinel ID, `<prefix>--<uuid>` (`incident--...`, `marking-definition--...`).
 _SENTINEL_ID_PATTERN = rf"[a-z][a-z0-9-]{{0,62}}--{_UUID_PATTERN}"
-# A subject id: a Sentinel ID, or a short lowercase name (`sentinel-cti`, an epoch `41`, a UUID).
-_SUBJECT_ID = re.compile(rf"[a-z0-9][a-z0-9_.-]{{0,63}}|{_SENTINEL_ID_PATTERN}")
+_UUID = re.compile(_UUID_PATTERN)
+_SENTINEL_ID = re.compile(_SENTINEL_ID_PATTERN)
+_EPOCH_ID = re.compile(r"[0-9]{1,20}")
+_SERVICE_ID = re.compile(r"[a-z][a-z0-9-]{0,63}")
+# A service id of 16 or more hex digits and nothing else looks like a hash, not a name.
+_HEX_ONLY = re.compile(r"[0-9a-f]{16,}")
 _DETAIL_KEY = re.compile(r"[a-z][a-z0-9_]{0,63}")
+# Detail keys never name secrets, labels (ground truth) or indicators.
+_DENIED_KEY = re.compile(
+    r"token|secret|passw|key|seed|label|truth|indicator|ioc|malicious|attack|verdict"
+)
 # A detail string: a UUID, a Sentinel ID, or an enum-like code (`exception.timeout`).
 _DETAIL_STRING = re.compile(rf"{_UUID_PATTERN}|{_SENTINEL_ID_PATTERN}|[a-z][a-z0-9_.]{{0,63}}")
 _INT64_MIN, _INT64_MAX = -(2**63), 2**63 - 1
@@ -63,6 +75,8 @@ _REASON = re.compile(r"[a-z0-9_.-]{1,64}")
 _TRACE = re.compile(r"[0-9a-f]{32}")
 _DETAIL_MAX_BYTES = 4096
 _BUSY_TIMEOUT_MS = 5000
+# Written by ANALYZE; the only objects the schema check ignores.
+_STATISTICS_TABLES = frozenset({"sqlite_stat1", "sqlite_stat2", "sqlite_stat3", "sqlite_stat4"})
 _FILE_MODE = 0o600
 _DIR_MODE = 0o700
 
@@ -105,16 +119,32 @@ class SubjectType(StrEnum):
     SERVICE = "service"
 
 
+# The id form of each subject type; every other type (incident, checkpoint, publish, analysis,
+# dataset) takes a Sentinel ID. schema.sql checks the same forms.
+_SUBJECT_ID_FORMS: dict[SubjectType, re.Pattern[str]] = {
+    SubjectType.EPOCH: _EPOCH_ID,
+    SubjectType.MESSAGE: _UUID,
+    SubjectType.SERVICE: _SERVICE_ID,
+}
+
+
 @dataclass(frozen=True, slots=True)
 class Subject:
-    """A tracked element: its type and its own identifier, a Sentinel ID (`incident--<uuid>`) or
-    a short lowercase name (`sentinel-cti`, an epoch number `41`, a UUID)."""
+    """A tracked element: its type and its own identifier, in the form of its type: an epoch is
+    its number (digits), a message its UUID, a service its name (`[a-z][a-z0-9-]{0,63}`, not a
+    hash), and everything else a Sentinel ID (`incident--<uuid>`)."""
 
     type: SubjectType
     id: str
 
     def __post_init__(self) -> None:
-        _check(_SUBJECT_ID, self.id, "subject id")
+        try:
+            subject_type = SubjectType(self.type)
+        except ValueError:
+            raise ObservabilityError("subject type is not known") from None
+        _check(_SUBJECT_ID_FORMS.get(subject_type, _SENTINEL_ID), self.id, f"{subject_type} id")
+        if subject_type is SubjectType.SERVICE and _HEX_ONLY.fullmatch(self.id):
+            raise ObservabilityError("service id looks like a hash, not a name")
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,6 +207,8 @@ def _detail_json(detail: Mapping[str, Scalar] | None) -> str:
     items = list((detail or {}).items())  # read once: what is checked is what is stored
     for key, value in items:
         _check(_DETAIL_KEY, key, "detail key")
+        if _DENIED_KEY.search(key):
+            raise ObservabilityError("this detail key is not allowed: it names sensitive material")
         _check_detail_value(key, value)
     flat = dict(items)
     if len(flat) != len(items):
@@ -204,15 +236,16 @@ def _schema_statements() -> list[str]:
 
 
 def _schema_of(db: sqlite3.Connection) -> tuple[tuple[str, str, str, str], ...]:
-    """Every object in `sqlite_schema`, its SQL with whitespace normalised. `sqlite_stat*` tables
-    (written by `ANALYZE`, planner hints only) are ignored."""
+    """Every object in `sqlite_schema`, its SQL with whitespace normalised. Only SQLite's own
+    statistics tables (written by `ANALYZE`, planner hints only) are ignored: a trigger, index or
+    view merely named like one is compared like everything else."""
     rows = db.execute(
         "SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name"
     ).fetchall()
     return tuple(
         (kind, name, table, " ".join((sql or "").split()))
         for kind, name, table, sql in rows
-        if not name.startswith("sqlite_stat")
+        if not (kind == "table" and name in _STATISTICS_TABLES and table == name)
     )
 
 
@@ -355,12 +388,33 @@ class _PrivateFile:
             self._dir_fd = -1
 
 
+def _event_row(r: tuple[object, ...]) -> EventRow:
+    event_uuid, event_type, actor_uuid, txn_uuid, subject_type, subject_id, at, detail = r
+    if not isinstance(detail, str) or type(at) is not int:
+        raise ObservabilityError("unreadable event row")
+    values = json.loads(detail)
+    if not isinstance(values, dict):
+        raise ObservabilityError("unreadable event row")
+    return EventRow(
+        event_uuid=str(event_uuid),
+        type=str(event_type),
+        actor_uuid=str(actor_uuid),
+        txn_uuid=None if txn_uuid is None else str(txn_uuid),
+        subject=None
+        if subject_type is None
+        else Subject(SubjectType(str(subject_type)), str(subject_id)),
+        at=at,
+        detail=values,
+    )
+
+
 class Store:
     """One connection to the store. Not thread-safe: give each thread or process its own."""
 
     def __init__(self, connection: sqlite3.Connection, *, now_ms: Callable[[], int]) -> None:
         self._db = connection
         self._now = now_ms
+        self._unreadable_events = 0
 
     # --- lifecycle -------------------------------------------------------------------------
     @classmethod
@@ -442,6 +496,14 @@ class Store:
                 raise ObservabilityError(
                     "the store schema does not match schema.sql; refusing a forged or stale file"
                 )
+            if version != 0:
+                # An existing file: its rows must still meet every CHECK, NOT NULL and type. The
+                # rules only triggers enforce (immutability, detail members) are not re-checked.
+                (verdict,) = self._db.execute("PRAGMA quick_check(1)").fetchone()
+                if verdict != "ok":
+                    raise ObservabilityError(
+                        "the store file fails its integrity check; refusing it"
+                    )
 
     @contextmanager
     def _atomic(self) -> Iterator[None]:
@@ -524,21 +586,27 @@ class Store:
             raise ObservabilityError("the transaction key is already used by different work")
         return txn_uuid
 
-    def commit(self, txn: str) -> None:
-        self._close(txn, TxnStatus.COMMITTED, None)
+    def commit(self, org: str, txn: str) -> None:
+        """Commit `org`'s transaction. Committing it again is a no-op."""
+        self._close(org, txn, TxnStatus.COMMITTED, None)
 
-    def abort(self, txn: str, reason_code: str) -> None:
+    def abort(self, org: str, txn: str, reason_code: str) -> None:
+        """Abort `org`'s transaction with a reason code. Aborting it again is a no-op."""
         _check(_REASON, reason_code, "reason code")
-        self._close(txn, TxnStatus.ABORTED, reason_code)
+        self._close(org, txn, TxnStatus.ABORTED, reason_code)
 
-    def _close(self, txn: str, status: TxnStatus, reason: str | None) -> None:
+    def _close(self, org: str, txn: str, status: TxnStatus, reason: str | None) -> None:
+        """Scoped to `org`: transaction UUIDs can be derived from (org, kind, key), so a
+        transaction of another org is "no such transaction", never closed."""
         changed = self._write(
             "UPDATE txn SET status = ?, reason_code = ?, ended_at = max(started_at, ?) "
-            "WHERE txn_uuid = ? AND status = 'open'",
-            (status.value, reason, self._clock(), txn),
+            "WHERE org_uuid = ? AND txn_uuid = ? AND status = 'open'",
+            (status.value, reason, self._clock(), org, txn),
         )
         if changed == 0:
-            row = self._db.execute("SELECT status FROM txn WHERE txn_uuid = ?", (txn,)).fetchone()
+            row = self._db.execute(
+                "SELECT status FROM txn WHERE org_uuid = ? AND txn_uuid = ?", (org, txn)
+            ).fetchone()
             if row is None:
                 raise ObservabilityError("no such transaction")
             if row[0] != status.value:
@@ -555,23 +623,25 @@ class Store:
         trace_id: str | None = None,
         parent: str | None = None,
     ) -> Iterator[str]:
-        """`with store.transaction(...) as txn:` commits on success, aborts on an exception
-        (reason code `exception.<type>`) and re-raises it. A key whose transaction is already
-        closed is refused before the body runs. If the abort itself fails (the body closed the
-        transaction), the body's exception still propagates, with a note."""
+        """`with store.transaction(...) as txn:` commits on success, aborts on any exception,
+        including KeyboardInterrupt, SystemExit and CancelledError (reason code
+        `exception.<type>`), and re-raises it, so a retry never resumes half-done work. A key
+        whose transaction is already closed is refused before the body runs. If the abort itself
+        fails (the body closed the transaction), the body's exception still propagates, with a
+        note."""
         txn = self.begin(kind, org=org, actor=actor, key=key, trace_id=trace_id, parent=parent)
         if self.txn_status(org, txn) is not TxnStatus.OPEN:
             raise ObservabilityError("transaction is already closed")
         try:
             yield txn
-        except Exception as error:
+        except BaseException as error:  # re-raised below: an interrupt must not leave it open
             reason = re.sub(r"[^a-z0-9_]", "_", type(error).__name__.lower())[:54]
             try:
-                self.abort(txn, f"exception.{reason}")
+                self.abort(org, txn, f"exception.{reason}")
             except (ObservabilityError, sqlite3.Error):
                 error.add_note("observability: the transaction could not be marked aborted")
             raise
-        self.commit(txn)
+        self.commit(org, txn)
 
     # --- events and state --------------------------------------------------------------------
     def record(
@@ -686,19 +756,23 @@ class Store:
         if txn is not None:
             sql += " AND txn_uuid = ?"
             params.append(txn)
-        rows = self._db.execute(f"{sql} ORDER BY at, event_uuid", params).fetchall()
-        return [
-            EventRow(
-                event_uuid=r[0],
-                type=r[1],
-                actor_uuid=r[2],
-                txn_uuid=r[3],
-                subject=Subject(SubjectType(r[4]), r[5]) if r[4] is not None else None,
-                at=r[6],
-                detail=json.loads(r[7]),
-            )
-            for r in rows
-        ]
+        events: list[EventRow] = []
+        skipped = 0
+        for r in self._db.execute(f"{sql} ORDER BY at, event_uuid", params):
+            try:
+                events.append(_event_row(r))
+            except (ValueError, TypeError):  # ObservabilityError and JSONDecodeError included
+                skipped += 1  # written by a writer that broke the rules after this store opened
+        if skipped:
+            self._unreadable_events += skipped
+            _log.warning("skipped unreadable event rows", extra={"skipped": skipped})
+        return events
+
+    @property
+    def unreadable_events(self) -> int:
+        """How many event rows `events()` has skipped since this store opened, because they do not
+        meet the forms the store writes (only a writer that broke the rules can leave one)."""
+        return self._unreadable_events
 
     def txn_status(self, org: str, txn: str) -> TxnStatus | None:
         """The status of a transaction of `org`; None if `org` has no such transaction."""
