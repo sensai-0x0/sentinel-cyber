@@ -57,6 +57,15 @@ because nothing outside this repository consumes v2 yet.
   `NaiveZone::Reject` otherwise). An offset or a UTC zone name is converted; a missing zone is never
   guessed and dead-letters as `timestamp has no time zone`. Output `time` is epoch milliseconds and
   `time_dt` is RFC 3339 with `Z`.
+- **Rollout order.** Consumers before producers: `sentinel_udm` (analysis, connector) and
+  `sentinel-core` (correlate, eval) must carry the new classes before any normaliser emits 4002,
+  4003, 6003, 6005, 6006 or the new Authentication attributes.
+- **Before step C emits a new class** (contract review M1): the Rust mirror keeps some OCSF `*_id`
+  attributes (`status_id`, `action_id`, `disposition_id`, `rcode_id`, `opcode_id`, `role_id`,
+  `type_id`, `category_ids`) as plain integers where the schema and Python use the OCSF enum. A value
+  outside the enum would pass Rust and be rejected downstream, dead-lettering a whole bundle. Either
+  give them closed Rust types, or make step D's gate (every vector's output validates against
+  `schemas/udm/v2` in `cargo test`) a precondition of step C. Step C does not merge without one.
 - Invariants hold for every source:
   - `raw_data` is kept;
   - every unconsumed field goes to `unmapped`;

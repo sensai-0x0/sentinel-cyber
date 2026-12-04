@@ -37,6 +37,12 @@
 | System 7045 | Windows Service Activity 201004 / Create 1 | `win_service` (name, cmd_line, start/type ids) |
 
 ## Known gaps (follow-ups, not blockers)
+- OCSF `*_id` enums kept as plain integers in Rust (`logon_type_id`, and since plan 0006 step A
+  `status_id`, `action_id`, `disposition_id`, `rcode_id`, `opcode_id`, `role_id`, `type_id`,
+  `category_ids`); the schema and Python reject values outside the enum. Plan 0006 makes closing
+  this, or the vector gate, a precondition of step C.
+- JSON Schema accepts integral floats (`2.0`) for integer fields and enums; both mirrors reject
+  them, and `sentinel-eval validate` reports the drift. Only a third-party producer could hit it.
 - Invariant 3: fields outside `winlog.event_data` (e.g. `winlog.provider_name`, `host.*`) survive only in
   `raw_data`, not in `unmapped`. Decide whether `unmapped` should carry them.
 - Resolved in review: 4624 `IpAddress`/`IpPort` of `-` means absent; digit-string process IDs are accepted;

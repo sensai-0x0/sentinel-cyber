@@ -1,6 +1,7 @@
 ---
 paths:
   - "crates/sentinel-ingest/**"
+  - "crates/sentinel-pipeline/**"
   - "crates/sentinel-normalise/**"
   - "crates/sentinel-fingerprint/**"
   - "crates/sentinel-triage/**"

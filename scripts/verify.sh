@@ -44,6 +44,7 @@ if [[ "$scope" == all || "$scope" == python ]]; then
   # The simulator is its own project (not a workspace member yet): run its tests in isolation.
   run "pytest simulator" bash -c 'cd simulator && uv run --quiet --isolated --no-project \
     --with pytest --with pyyaml --with "pydantic>=2.8" --with pydantic-settings --with tzdata \
+    --with "jsonschema>=4.26" \
     -- python -m pytest -q -p no:cacheprovider tests'
 fi
 
@@ -86,6 +87,11 @@ if [[ "$scope" == all || "$scope" == data ]]; then
     return $rc
   }
   run "dataset tools"    dataset
+  # data-model/v1 (plan 0006): every vector matches its source contract, and every mapping path,
+  # enum and caption exists in the pinned OCSF 1.10.0.
+  run "data-model vectors"  python3 -I scripts/data_model/check_vectors.py
+  run "data-model mappings" uv run --quiet --isolated --no-project --with "pyyaml==6.0.3" \
+    -- python -I scripts/data_model/check_mappings.py
 fi
 
 if ((${#failed[@]})); then
