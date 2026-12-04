@@ -82,7 +82,14 @@ The working log (`docs/EVENTS.md`, `docs/progress/`), this ADR and the gate's ow
 
 ## Status
 - Built: this vocabulary, the gate, and the doc changes that use it.
-- Not built: no code has a `DetectionLoop` type yet. Nothing needs one until S2 or S3 lands.
+- Built (2026-12-04): the canonical model carries the loops. `schemas/udm/v2` has `$defs.DetectionLoop`
+  and an optional `AnalysisNote.detection_loop` limited to `inner` and `middle` (additive, udm_version
+  stays `"2"`). Rust `sentinel_core::udm::DetectionLoop` and Python `sentinel_udm.DetectionLoop` mirror
+  it, both refuse `outer` on a note, and both test parity with the schema. The analysis runner
+  (`sentinel_analysis.runner.run_analyst`) takes the loop from deterministic code, refuses an
+  outer-loop run, rejects a note that names another loop (`loop_mismatch`) and stamps a note that
+  names none.
+- Not built: nothing produces middle-loop runs yet, and no outer-loop object carries the field.
 - **Gap:** the requirements pack gave the middle loop history retrieval from OpenSearch (related
   events by indicator, entity, time and behaviour). No plan covers it. Today's middle loop is
   correlation state in the pipeline and S2 chain reasoning, which only see what the pipeline has
