@@ -529,7 +529,8 @@ mod tests {
         assert_eq!(spans("t=eyJa.eyJb.sig;"), [(2, 15)]);
         assert_eq!(spans("k -----begin x\ny"), [(2, 16)]);
         assert_eq!(spans("Bearer a Bearer b"), [(0, 8), (9, 17)]);
-        assert!(spans("nothing to see").is_empty());
+        let unexpected = spans("nothing to see");
+        assert!(unexpected.is_empty(), "expected none, got {unexpected:?}");
     }
 
     /// Review M-2: secrets named in the text, header schemes after `:`, `=` or `%20`, URLs with

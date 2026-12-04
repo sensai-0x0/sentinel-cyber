@@ -90,7 +90,8 @@ async fn an_unpublishable_fallback_stops_the_run_with_a_fault() {
     // Records before the bad one's epoch committed; the bad one and everything after did not.
     let end = report.source.committed_end();
     assert!(end <= 150, "committed through {end}");
-    assert!(report.sink.dead_letters().is_empty());
+    let unexpected = report.sink.dead_letters();
+    assert!(unexpected.is_empty(), "expected none, got {unexpected:?}");
 }
 
 /// A sink that can never publish one message.
@@ -99,15 +100,18 @@ struct RefusesMessage(u64);
 impl Sink for RefusesMessage {
     type Message = u64;
 
-    async fn publish_dead_letters(&mut self, _: &[DeadLetter]) -> Result<(), SinkError> {
-        Ok(())
+    fn publish_dead_letters(
+        &mut self,
+        _: &[DeadLetter],
+    ) -> impl Future<Output = Result<(), SinkError>> + Send {
+        std::future::ready(Ok(()))
     }
 
-    async fn publish(&mut self, messages: &[u64]) -> Result<(), SinkError> {
-        match messages.iter().position(|m| *m == self.0) {
+    fn publish(&mut self, messages: &[u64]) -> impl Future<Output = Result<(), SinkError>> + Send {
+        std::future::ready(match messages.iter().position(|m| *m == self.0) {
             Some(index) => Err(SinkError::Unpublishable { index }),
             None => Ok(()),
-        }
+        })
     }
 
     fn health(&self) -> SinkHealth {
