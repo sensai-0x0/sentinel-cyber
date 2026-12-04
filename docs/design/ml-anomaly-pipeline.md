@@ -25,14 +25,14 @@ the ADRs that would have to be written (section 9.3). It decides nothing.
 
 | Piece | State | Where |
 |---|---|---|
-| Bus topology: `sentinel.raw`, `sentinel.incidents`, `sentinel.analysed`, each with a dead-letter exchange | Declared. No producer or consumer runs. | `schemas/bus-topology.v2.json`, `crates/sentinel-bus`, `sentinel_udm.bus` |
+| Bus topology: `sentinel.raw`, `sentinel.incidents`, `sentinel.analysed`, each with a dead-letter exchange | Declared. The simulator publisher is built; no consumer is built. | `schemas/bus-topology.v2.json`, `crates/sentinel-bus`, `sentinel_udm.bus` |
 | Pipeline core (sources, sinks, batching, epoch commits, dead letters) | Built, in-memory only (plan 0007 P1) | `crates/sentinel-pipeline` |
 | Stage S0 rules, sequences, correlation, scoring, `sentineld` | Planned | plan 0007 |
 | Inline stage S1 (`CandidateScorer`, ONNX scorer) | Planned | plan 0007 §4.6, plan 0004 items 8 and 9 |
 | `analysis/ml/`, `models.lock` | Not started (the directory does not exist) | plan 0004 |
 | Analyst runner, guardrails, sanitiser, `prompt.data_block` | Built (skeleton, no model provider) | `analysis/agents/` |
 | `AnalysisNote.detection_loop` | Built | `schemas/udm/v2`, both mirrors |
-| OCSF 1.10.0 Detection Finding `anomaly_analyses`; Analytic `type_id` 4 "Learning (ML/DL)" | In the pinned OCSF release. The schema enum allows `type_id` 4; nothing produces it. | `.cache/ocsf/1.10.0`, `schemas/udm/v2` |
+| OCSF 1.10.0 Detection Finding `anomaly_analyses`; Analytic `type_id` 4 "Learning (ML/DL)" | In the pinned OCSF release. Sentinel's schema does **not** type `anomaly_analyses`: a finding carrying it validates only because `DetectionFinding` is open. The `ocsf.Analytic` enum allows `type_id` 4, but its description lists only 1, 2, 3 and 9. Nothing produces either. | `.cache/ocsf/1.10.0`, `schemas/udm/v2` |
 | Everything this guide calls "proposed" | Not started | |
 
 ### 1.2 Terms used in this guide
@@ -45,13 +45,15 @@ the ADRs that would have to be written (section 9.3). It decides nothing.
 | **observe-only rule** | A proposed S0 rule flag: the rule's hits make an event a signal for the anomaly service, and produce no finding. |
 | **SignalMessage** | Proposed bus payload: one signal, published by the pipeline to `sentinel.signals`. |
 | **FindingMessage** | Proposed bus payload: one ML finding with its evidence, published by the anomaly service to `sentinel.findings`. |
-| **model-fingerprint** | A fingerprint (JSON rule) of the `statistical` layer whose evaluator is a model. It fixes the finding's ATT&CK/ATLAS mapping and severity floor. The model supplies only score and evidence. |
+| **model-fingerprint** | A fingerprint (JSON rule) of the `statistical` layer whose evaluator is a model. It fixes the finding's ATT&CK/ATLAS mapping and severity floor. The model supplies only score and evidence. It follows the rule format of ADR 0013 (Proposed): techniques come only from the reviewed rule, `description` reaches OpenCTI (so it says what is detected, never how to evade it), and engineering notes go in `notes`, which is never published. |
 | **bucket** | One (entity, model-fingerprint, event-time window) unit the anomaly service scores once. |
 | **feature store** | The anomaly service's local, bounded store of per-entity state, baselines and an outbox. |
-| **baseline snapshot** | A hashed, versioned data artefact of per-entity and peer-group baselines, built in the outer loop. |
+| **baseline snapshot** | A hashed, versioned data artefact of per-entity and peer-group baselines, built in the outer loop by the **snapshot job**. Entity keys inside it are pseudonymised with a keyed hash (section 5.3). |
+| **snapshot job** | The proposed offline job that builds baseline snapshots. It runs outside the training enclave, has no ground-truth or label mount, and reads only what the system under test can see (section 5.3). |
 | **model gateway** | The one code path in the analysis service that calls an LLM provider. |
 | **artefact loader** | The one code path, per language, that verifies and loads model files. |
-| **training enclave** | The offline job context that may read restricted labels to train. It is part of the harness side, not the system under test. |
+| **training enclave** | The offline job context that may read the **training-labels volume** to train. It is part of the harness side, not the system under test. It never mounts the **eval-labels volume** (held-out and golden sets), which only the harness reads (section 6.7). |
+| **promotion step** | The proposed step that copies an artefact from the enclave's staging location onto the serving volume, only if its file hashes are in the reviewed `models.lock` (section 6.7). |
 
 ## 2. The problem: what "non-obvious" means here
 
@@ -141,7 +143,8 @@ for those, only claims seen in search excerpts of the official pages are used, a
 | Inline S1, `sentineld` (Rust, ONNX) | each candidate incident | none (reads a baseline snapshot) | p99 ≤ 1 ms | GBDT ranker, character n-gram command-line model, deviation-from-baseline features | inner | Planned (plan 0004 items 8, 9) |
 | Anomaly service (Python, ONNX Runtime) | each signal | days, bounded | seconds per bucket; off the forwarding path | per-entity and peer baselines, isolation forest, transition rarity, periodicity, Hugging Face encoders | middle (horizon extended to days; needs an ADR) | **Proposed** |
 | Stage S2, analysis service (Python, LLM) | uncertain band; High and Critical chains | one incident | p95 ≤ 30 s; token budgets | anomaly investigator (a workflow) | inner, middle | Skeleton built; analyst proposed |
-| Stage S3, training enclave (offline) | corpora and exported features | weeks | hours | training, calibration, ONNX export, baseline snapshots | outer | **Proposed** |
+| Stage S3, training enclave (offline) | corpora, exported features, the training-labels volume | weeks | hours | training, calibration, ONNX export (to staging) | outer | **Proposed** |
+| Outer loop, snapshot job (offline, outside the enclave) | data the system under test can see, plus the pipeline's own incident history | weeks | hours | baseline snapshots (no labels, no ground-truth mount) | outer | **Proposed** |
 
 The rule behind the table: **cheap and stateless stays inline; long-horizon or expensive goes to the
 bus; reasoning goes to S2; learning goes offline.** Rust's speed still lets S0 see every event, so
@@ -174,9 +177,15 @@ the anomaly service sees only signals and S2 sees only a residue (ADR 0008's rea
  analysis service: + anomaly investigator (a workflow) behind a model gateway
 
  training enclave (offline job; no broker, no network)
-   reads: restricted ground truth (ro), exported features, human dispositions
-   writes: ONNX artefacts, baseline snapshots, model cards ─► analysis/ml/models.lock ─► gates ─► artefact volume (ro)
-                                                                    read by: sentineld (inline S1), anomaly service
+   reads: training-labels volume (ro), exported features, human dispositions
+   never mounts: eval-labels volume (held-out, golden; harness only)
+   writes: ONNX artefacts + model cards ─► staging; aggregate metrics only; logs ─► restricted volume
+ snapshot job (offline; outside the enclave; no ground-truth or label mount)
+   reads: data the system under test can see, the pipeline's own incident history
+   writes: baseline snapshots (pseudonymised keys) ─► staging
+ promotion step: copies from staging only files whose hashes are in the reviewed analysis/ml/models.lock
+   ─► gates (harness reads eval labels) ─► serving artefact volume (ro)
+                                             read by: sentineld (inline S1), anomaly service
 
  Every [exchange] has its own dead-letter exchange <name>.dlx (fanout) and queue <name>.dead.
 ```
@@ -188,8 +197,9 @@ the anomaly service sees only signals and S2 sees only a residue (ADR 0008's rea
 | `sentinel.raw` | `raw.<source_type>` | `sentinel.raw.normalise` (`raw.#`) | simulator → pipeline | `RawRecord`, `…sentinel.raw.<source_type>.v2` | `sentinel.raw.dlx` → `sentinel.raw.dead` | Declared |
 | `sentinel.incidents` | `incident.<severity>` | `sentinel.incidents.analysis` (`incident.*`) | pipeline → analysis | `IncidentMessage`, `…sentinel.incident.correlated.v2` | `sentinel.incidents.dlx` → `sentinel.incidents.dead` | Declared |
 | `sentinel.analysed` | `incident.<severity>` | `sentinel.analysed.opencti` (`incident.high`, `incident.critical`) | analysis → connector | `IncidentMessage`, `…sentinel.incident.analysed.v2` | `sentinel.analysed.dlx` → `sentinel.analysed.dead` | Declared |
-| `sentinel.signals` | `signal.<source_type>` | `sentinel.signals.anomaly` (`signal.#`) | pipeline → anomaly | `SignalMessage`, `…sentinel.signal.observed.v2`; gap markers `…sentinel.signal.gap.v2` | `sentinel.signals.dlx` → `sentinel.signals.dead` | **Proposed** |
-| `sentinel.findings` | `finding.<severity>` (`low`, `medium`, `high`; never `critical`) | `sentinel.findings.correlate` (`finding.#`) | anomaly → pipeline | `FindingMessage`, `…sentinel.finding.anomaly.v2` | `sentinel.findings.dlx` → `sentinel.findings.dead` | **Proposed** |
+| `sentinel.signals` | `signal.<source_type>` | `sentinel.signals.anomaly` (`signal.#`) | pipeline → anomaly | `SignalMessage`, `…sentinel.signal.observed.v2` | `sentinel.signals.dlx` → `sentinel.signals.dead` | **Proposed** |
+| `sentinel.signals` (same exchange) | `gap.pipeline` (first token `gap`, so it can never collide with a source type under `signal.`) | `sentinel.signals.gaps` (`gap.#`): small, bounded, its own queue so a full signals queue cannot block it | pipeline → anomaly | `SignalGap` (a new `$defs` payload), `…sentinel.signal.gap.v2` | `sentinel.signals.dlx` → `sentinel.signals.dead` | **Proposed** |
+| `sentinel.findings` | `finding.<severity>`; exhaustive topology `routing_keys` map `{ "low": "finding.low", "medium": "finding.medium", "high": "finding.high" }`, no `critical` key | `sentinel.findings.correlate` (`finding.#`), exclusive or single-active consumer (ADR 0009 §5) | anomaly → pipeline | `FindingMessage`, `…sentinel.finding.anomaly.v2` | `sentinel.findings.dlx` → `sentinel.findings.dead` | **Proposed** |
 
 `…` is the existing prefix `com.github.sensai-0x0.sentinel`. Every proposed queue uses the topology's
 `queue_defaults` (quorum, delivery limit 5, manual ack after confirmed output). The routing keys carry
@@ -201,14 +211,24 @@ without a producer change.
 | User | Publish | Consume | Change |
 |---|---|---|---|
 | `pipeline` | `sentinel.incidents`, `sentinel.raw.dlx`, **`sentinel.signals`**, **`sentinel.findings.dlx`** | `sentinel.raw.normalise`, **`sentinel.findings.correlate`** | additive |
-| **`anomaly`** (new) | `sentinel.findings`, `sentinel.signals.dlx` | `sentinel.signals.anomaly` | new |
+| **`anomaly`** (new) | `sentinel.findings`, `sentinel.signals.dlx` | `sentinel.signals.anomaly`, `sentinel.signals.gaps` | new |
 | `analysis`, `connector`, `simulator` | unchanged | unchanged | none |
+
+Proposed permissions for `anomaly` (vhost `sentinel`):
+
+- **configure** `^$`: it declares nothing; the broker definitions do.
+- **write** only the two exchanges above; **read** only its two queues.
+- **topic permission** on `sentinel.findings`, write pattern `^finding\.(low|medium|high)$`, so the
+  broker refuses `finding.critical` or any other key.
+- No `impersonator` tag, so the broker-validated `user_id` holds.
+- The pipeline still checks that the routing key matches the payload's severity, and dead-letters a
+  mismatch (section 5.2.2). The topic permission bounds the key; it does not bind key to payload.
 
 A new Docker network `ml` (internal, no egress) holds the anomaly service and RabbitMQ only. It is
 separate from `analysis` because the anomaly service holds weeks of behavioural state about named
 people and needs no internet path at all, while the analysis network has an egress proxy to the LLM
 API. Model artefacts and baseline snapshots reach `sentineld` and the anomaly service as files on a
-read-only artefact volume written by the outer loop. That is the same unsolved delivery problem as
+read-only serving artefact volume, written only by the promotion step (section 6.7). That is the same unsolved delivery problem as
 plan 0007 open question 10 (intel snapshots), and should share its answer. RabbitMQ stays the only
 shared hop between running services.
 
@@ -216,9 +236,11 @@ shared hop between running services.
 
 1. `sentineld` normalises an `entra-signin` record. An observe-only rule (`fp-obs-…`, owned by
    `detection-engineer`) marks authentication events as signals for the anomaly service.
-2. In the epoch commit, the pipeline publishes a `SignalMessage` with the OCSF event, its entities,
-   its hits and the Rust-extracted features. A short confirm wait applies; a refusal is counted and
-   skipped, never retried into back-pressure (section 5.1, "Fail open").
+2. After the incident outputs of the epoch are confirmed (ADR 0009 §2 step 3), the pipeline
+   publishes a `SignalMessage` with the OCSF event, its entities, its hits, the Rust-extracted
+   features, its per-pipeline sequence number and its MAC (section 5.2.1). A short confirm wait
+   bounds only how long the source ack may wait for it; a refusal or timeout is counted and skipped,
+   never retried into back-pressure (section 5.1, "Fail open").
 3. The anomaly service applies the signal to its feature store in one transaction, keyed by event ID,
    and acks.
 4. When the watermark passes the end of the user's one-hour bucket, the service scores it: a
@@ -228,8 +250,11 @@ shared hop between running services.
    outbox in the same transaction that closes the bucket, publishes a `FindingMessage` (finding plus
    evidence events plus entities), waits for the confirm, and clears the outbox row.
 6. `sentineld` consumes it as a second input, validates it (section 5.2.2), and treats it as a
-   signal. The finding's floor comes from the model-fingerprint (Medium by default). Correlation
-   joins it to any open incident that shares the user; otherwise it opens one.
+   signal. The finding's floor comes from the model-fingerprint (Medium by default). A finding is
+   late by construction (its bucket closed behind the watermark), so it takes ADR 0009 §4's
+   late-events path. Correlation joins it to any open incident that shares the user; otherwise it
+   opens one. ADR 0009 §4 does not say today whether a late item may open a new incident, so this
+   step depends on an amendment that says it may (section 9.3).
 7. A Medium incident is published to `sentinel.incidents`, never to OpenCTI. If S0 evidence on the
    same user corroborates it (a tier-0 asset, intel, another S0 finding), the existing monotone
    raises can lift it to High.
@@ -240,16 +265,16 @@ shared hop between running services.
 
 | # | Invariant | Where it bites in this design | How the design keeps it |
 |---|---|---|---|
-| 1 | Never silently drop a Critical | A dead or slow anomaly service could back-pressure the pipeline through the signals queue. ML findings could crowd raw input in the stateful thread. | Signal publishing is off the ack condition: refused or unconfirmed signals are counted, skipped and reported by gap markers. The raw source has priority over the findings source, and findings are rate-capped. The Critical bypass (ADR 0009 §4) is untouched. ML never makes a Critical. |
+| 1 | Never silently drop a Critical | A dead or slow anomaly service could back-pressure the pipeline through the signals queue. ML findings could crowd raw input in the stateful thread. | Signal publishing happens after the epoch's incidents are confirmed, and only a bounded wait sits before the source ack: refused or unconfirmed signals are counted and skipped. The consumer sees the hole itself from the per-pipeline sequence, and a cumulative gap marker on its own small queue reports it too (section 5.1). The raw source has priority over the findings source, and findings are rate-capped. The Critical bypass (ADR 0009 §4) is untouched. ML never makes a Critical. |
 | 2 | Only High and Critical reach OpenCTI; incidents carry all members | An ML-only finding at High would publish benign look-alikes (benign leakage gate). | ML-only floors default to Medium. High needs a model-fingerprint the auditor approved for High, or S0 corroboration. Routing is unchanged. |
 | 3 | Nothing left behind | Evidence for a days-long chain left the pipeline's state long ago. | A `FindingMessage` carries its evidence events and entities: a small bundle closed under reference. The pipeline checks integrity before using it. Events keep `raw_data` and `unmapped`. |
-| 4 | Every incident explains itself | A model score is not an explanation. | The model-fingerprint gives the title and techniques. `anomaly_analyses` carries the baseline and the deviation. Triage reasons name the model-fingerprint, the band and the top feature names, never values. |
+| 4 | Every incident explains itself | A model score is not an explanation. | The model-fingerprint gives the title and techniques. `anomaly_analyses` carries the baseline and the deviation. Triage reasons name the model-fingerprint, the band and the top feature names, never values; feature names come only from the hashed feature-schema vocabulary (section 6.5). |
 | 5 | Severity is monotonic | A benign-looking score could tempt someone to lower severity. | ML only adds members and raises. A downgrade needs ADR 0008's two keys; the LLM is never one; a Critical floor is never touched. |
 | 6 | Idempotent everywhere | Redelivered signals would inflate counts. Rescoring a growing chain would mint new findings. | The store deduplicates by event ID inside its retention. Buckets close once, at the watermark. Finding IDs are `finding_id(fingerprint, version, sorted event IDs)`. An outbox makes publishing at-least-once across crashes. |
-| 7 | Event content is hostile | The anomaly service and Hugging Face tokenisers read attacker text. | No `eval`, no templating, bounded decoders and input lengths, no network. Injection text is a finding. Only S2 sees content in a prompt, and only inside `prompt.data_block`. |
+| 7 | Event content is hostile | The anomaly service and Hugging Face tokenisers read attacker text. | No `eval`, no templating, bounded decoders and input lengths, no network. Injection text is a finding. Only S2 sees content in a prompt, and only inside `prompt.data_block`; the structured context outside it is a closed, typed model that cannot hold an event-derived string (section 7.3). Event-derived strings in `anomaly_analyses` that reach OpenCTI go through the connector's stripping and escaping (ADR 0007 row 9). |
 | 8 | One canonical model | Two new payloads and a new user. | `/contract-change`: schema first, both mirrors, examples, topology, in one commit (section 5.2.4). |
 | 9 | Synthetic stays synthetic | Baselines learned on synthetic data could serve production. | The store partitions by origin. `origin` is never a feature. A model trained on synthetic data serves production only after a human-reviewed golden set holds (`ml.md`). |
-| 10 | Ground truth stays restricted | Supervised models need labels. | Labels are joined to features only in the training enclave. The anomaly service never mounts the restricted volume, and a test fails if its code names it (as `analysis/agents` already does). |
+| 10 | Ground truth stays restricted | Supervised models need labels; baselines could be shaped by them; an enclave that sees eval labels could tune to them. | Labels are split by role (section 6.7). The enclave reads only the training-labels volume and never mounts the eval-labels volume, which only the harness reads. Held-out sets are generated after the model is frozen. The enclave writes to staging, reports aggregate metrics only and logs to the restricted volume; a promotion step copies only `models.lock`-listed hashes to serving. Baseline snapshots come from a separate job with no label mount, and labels never select, filter or weight a baseline (section 5.3). The anomaly service and the snapshot job never mount a restricted volume, and a test fails if their code names one (as `analysis/agents` already does). This needs an `evals.md` amendment (section 6.7). |
 | 11 | `pycti` == server | Not touched. | — |
 
 ### 4.7 Alternatives considered for the data path
@@ -261,22 +286,25 @@ shared hop between running services.
 | C. Anomaly service writes `AnalysisNote`s on existing incidents only | No new return path | Cannot surface an anomaly that has no incident yet, and most non-obvious anomalies have none. | Rejected as the main path |
 | D. Anomaly service publishes incident bundles | Simple for the service | Two correlators: duplicate incidents, conflicting IDs, broken merge semantics (ADR 0009 §8). | Rejected |
 | E. ML findings enter as raw records on `sentinel.raw` | Reuses the input path | Evidence events cannot travel inside a source-native record. Mixes the simulator's trust level with an internal producer. The dead-letter trust rule assumes one publisher. | Rejected |
-| **F. Signals out, findings back; the pipeline stays the only correlator** | One correlator; S0 decides what ML sees; volume bounded by observe-only rules | Two new payloads; a second pipeline input (amends ADR 0009 §1); a best-effort publish (amends ADR 0009 §2) | **Proposed** |
+| **F. Signals out, findings back; the pipeline stays the only correlator** | One correlator; S0 decides what ML sees; volume bounded by observe-only rules | Two new payloads; amends ADR 0009 in six places: §1 (a second pipeline input), §2 (a best-effort signal publish after the incident confirms), §3 (a consumed `FindingMessage` is appended to the signal log and fsynced before its ack), §4 (findings are late by construction; whether a late item may open an incident; the Critical-bypass candidate rule now covers ML findings with a High floor), §5 (the exclusive consumer extends to `sentinel.findings.correlate`), §6 (dead-letter trust per exchange) | **Proposed** |
 
 ## 5. Interfaces
 
 ### 5.1 The bus adaptor
 
 Every service that touches RabbitMQ goes through one adaptor per language. It holds the rules below,
-so no consumer reimplements acks, confirms or dead letters. Rust already has the shape
-(`Source`/`Sink`, `AmqpSource`/`AmqpSink`, plan 0007 §2–3). The proposal is the Python twin, first
-inside the anomaly service, later shared.
+so no consumer reimplements acks, confirms or dead letters. In Rust, only the `Source` and `Sink`
+traits and the in-memory `MemorySource` exist today; the AMQP implementations are planned (plan 0007
+§2–3). The proposal is the Python twin, first inside the anomaly service, later shared. It follows
+the P6b rules carried in plan 0007 for every consumer and dead-letter publisher, as listed below.
 
 **Consuming**
 
 | Rule | Detail | Basis |
 |---|---|---|
+| Connection | AMQPS with certificate and host-name verification. Credentials come from the environment and are held as a secret type with a redacted repr; they are never logged. Plain AMQP only behind a dev-only flag that is off by default. | `security.md`; plan 0007 P6b |
 | Queue | Quorum, `x-delivery-limit` 5, its own dead-letter exchange | topology `queue_defaults` |
+| Inbound headers | Reject (dead-letter as `malformed`) any inbound message that carries `x-sentinel-*`, `x-death`, `x-first-death-*` or `x-last-death-*` headers on a work queue: a producer may not pre-stamp dead-letter metadata. | plan 0007 P6b |
 | Ack mode | Manual. Ack only after the effect is durable: the store transaction has committed, and any outbox row with it. | RabbitMQ: acks give at-least-once; ADR 0009 §2 |
 | Prefetch | Bounded. Python's constant is 32 today (`sentinel_udm.bus.PREFETCH_COUNT`). RabbitMQ's guidance says 100 to 300 usually gives good throughput and 1 is the most conservative; pick by benchmark. | RabbitMQ confirms guide |
 | Envelope check before parse | `content_type` equals `CONTENT_TYPE`; `x-udm-version` is `"2"`; body under the size cap; CloudEvents `type` is one this queue accepts; `sentinelorigin` present; routing key shape valid. A failure is a typed dead letter, never a guess. | plan 0007 `classify` |
@@ -298,31 +326,54 @@ inside the anomaly service, later shared.
 **Dead letters**
 
 - The consumer publishes its own dead letters to its queue's dead-letter exchange, with the original
-  body and the three typed headers (`x-sentinel-dead-letter-kind`, `-reason`, `-stage`), then acks the
-  original once the publish is confirmed (ADR 0009 §6).
-- Today the contract trusts those headers only when `user_id` is `pipeline` and `x-death` is absent.
-  The proposal needs a per-exchange authority (for example `sentinel.signals.dlx` → `anomaly`,
-  `sentinel.findings.dlx` → `pipeline`) and new dead-letter stage values for the anomaly service
-  (for example `classify`, `apply`, `score`). That is part of the contract change.
-- **Dead-letter strategy, an open point for every bus stage.** RabbitMQ quorum queues dead-letter
-  at-most-once by default. At-least-once dead-lettering is opt-in by policy (`dead-letter-strategy:
-  at-least-once`) and works only with `overflow: reject-publish`; with the default `drop-head` it falls
-  back to at-most-once. It costs memory and CPU. `bus-topology.v2.json` does not say which strategy
-  the existing queues use. Setting it by policy rather than queue argument avoids a quorum-queue
-  migration (`wire-contract.md`). `contract-guardian` should decide this for all queues, not only the
-  new ones (section 9.2).
+  body, then acks the original once the publish is confirmed (ADR 0009 §6).
+- The header table is built fresh, as plan 0007 P6b M2 (a, b) sets for the pipeline: the three typed
+  headers (`x-sentinel-dead-letter-kind`, `-reason`, `-stage`) and the service's own `x-udm-version`.
+  Nothing inbound is copied under those names, and inbound `x-sentinel-*`, `x-death`,
+  `x-first-death-*`, `x-last-death-*` and `x-delivery-count` are never copied. The builder accepts only
+  a typed dead-letter reason (an enum plus content-free text), never a free string from the message
+  (P6b L2). The routing key is never echoed from an untrusted value.
+- Today the contract trusts those headers only when `user_id` is `pipeline` and `x-death` is absent
+  (`dead_letter_headers.exchange` = `sentinel.raw.dlx`, `authoritative_when`). The proposal **adds** a
+  new member for per-exchange dead-letter authority (for example `sentinel.signals.dlx` → `anomaly`,
+  `sentinel.findings.dlx` → `pipeline`). `dead_letter_headers.exchange` and `authoritative_when` stay
+  exactly as they are: changing them would need `topology_version` "3".
+- Dead-letter stage values are declared per exchange. `classify` already exists for the raw stage
+  (`bus-topology.v2.json`). The anomaly service would need its own set (for example `classify`,
+  `apply`, `score`), declared for `sentinel.signals.dlx` only. That is part of the contract change.
+- **Dead-letter strategy: handled separately.** At-least-once dead-lettering for the stage queues is
+  its own planned contract change (not built yet), outside this guide. It is applied by policy
+  (`dead-letter-strategy: at-least-once` with `overflow: reject-publish` on the stage queues), not by
+  queue argument. Caveats this design inherits (as stated in the contract-guardian review, not
+  checked here against RabbitMQ's pages): the broker needs the `stream_queue` feature flag;
+  RabbitMQ applies at most one policy per queue, so the stage-queue pattern must not overlap P6b M3's
+  dead-queue policy; and a dead queue bounded with `drop-head` still loses its oldest dead letters.
+  The new queues here join that policy's pattern; this guide decides nothing about it.
 
 **Fail open: the signal feed never blocks forwarding**
 
 - `sentinel.signals.anomaly` has a byte bound and `overflow: reject-publish`. If the anomaly service is
   down, the queue fills and the broker refuses new signals.
-- The pipeline treats a refused or unconfirmed signal publish differently from an incident publish:
-  it waits a short, configured time, then counts the signal as skipped and moves on. **It never
-  retries a signal into back-pressure**, because back-pressure would delay incidents, Criticals
-  included. This is an amendment to ADR 0009 §2, whose ack condition today waits for every output.
-- Skipped signals are reported once per epoch as a `…signal.gap.v2` message (counts per source type
-  and the event-time range). The anomaly service marks those buckets incomplete, never learns
-  baselines from them, and adds "input gap" to any finding they contribute to.
+- Signals are published after the epoch's incidents are confirmed (ADR 0009 §2 step 3), so they
+  never delay an incident. The pipeline treats a refused or unconfirmed signal publish differently
+  from an incident publish: it waits a short, configured time, which bounds only the source ack, then
+  counts the signal as skipped and moves on. **It never retries a signal into back-pressure**,
+  because back-pressure would delay the next epochs, Criticals included. This is an amendment to
+  ADR 0009 §2, whose ack condition today waits for every output.
+- **The consumer detects holes itself.** Every `SignalMessage` carries `data.sequence`: a
+  per-pipeline monotonic sequence of (epoch, index), where the epoch changes on each `sentineld` start
+  and the index counts every signal the pipeline *tried* to publish, skipped ones included. A missing
+  index is a hole the anomaly service sees without help, even if no marker arrives.
+- **Gap markers say what the hole held.** A gap marker cannot travel through the queue that is full,
+  so it has its own small, bounded queue (`sentinel.signals.gaps`, section 4.3). The marker is
+  cumulative and coalesced: one `SignalGap` per (pipeline epoch, gap), listing the sequence range,
+  counts per source type and the event-time range, with a deterministic ID (for example a hash of
+  the pipeline epoch and the first skipped index). It is re-sent, with the range grown, until a
+  publish is confirmed; the consumer upserts by ID. If even the gap queue refuses, the sequence hole
+  still tells the consumer.
+- The anomaly service marks the affected buckets incomplete, never learns baselines from them, and
+  adds "input gap" to any finding they contribute to. A sustained gap raises a Medium health finding
+  (section 5.6).
 - The worst outcome of any anomaly-path failure is **no ML findings**. Stage S0 and the forwarding
   path are unchanged.
 
@@ -335,6 +386,9 @@ inside the anomaly service, later shared.
 | CloudEvents `id` | The event's `evt--` ID. One signal per event; a re-signal of the same event is a duplicate by design. Replaying with new rules is an outer-loop job. |
 | `source`, `type` | `/sentinel/pipeline`; `com.github.sensai-0x0.sentinel.signal.observed.v2` |
 | `time`, `sentinelorigin` | The event time; the event's origin. |
+| `sentinelsourcetype` | The event's source type. It equals the routing key's second segment (`signal.<source_type>`), and the consumer checks that it does. |
+| `data.sequence` | `{epoch, index}`: the per-pipeline monotonic sequence of section 5.1. The epoch is a random 128-bit value per `sentineld` start; the index counts every attempted signal publish. |
+| `data.event_mac` | `{key_id, value}`: HMAC-SHA256 over the event's `evt--` ID and its canonical JSON, with a key that never leaves the `pipeline` network. The anomaly service stores it and echoes it back with the event in any `FindingBundle` (section 5.2.2). |
 | `data.event` | The OCSF event, whole: `raw_data` and `unmapped` included (invariant 3). |
 | `data.decoded` | Decoded forms from plan 0004 item 1, when present. The original stays in `data.event`. |
 | `data.entities` | The `Entity` records the event's observables resolve to. |
@@ -353,25 +407,52 @@ cites.
 | Field | Rule |
 |---|---|
 | CloudEvents `id`, `source`, `type` | The finding's `fnd--` ID; `/sentinel/anomaly`; `com.github.sensai-0x0.sentinel.finding.anomaly.v2` |
+| CloudEvents `time` | Deterministic: the end of the scored bucket in event time, never the wall clock, so a republished finding is byte-identical. |
 | `data.finding` | `ocsf.DetectionFinding` (2004). `finding_info.analytic.uid` is the model-fingerprint ID (`fp-…`), `version` its version, `type_id` 4 Learning (ML/DL) or 3 Statistical. `finding_info.attacks` comes from the model-fingerprint, never from the model. `related_events` lists the evidence. `severity_id` is the rule floor. `confidence_score` is a monotone map of the p-value. `anomaly_analyses` holds the OCSF `analysis_targets`, `baselines` and `anomalies` (each an `observation_parameter`, `observation_type`, `observed_pattern` and `observations`). |
 | `data.events`, `data.entities` | Every event in `related_events`, whole; every entity their observables resolve to. Closed under reference. |
+| `data.event_macs` | `evt--` ID → the `event_mac` the pipeline sent with that event's `SignalMessage`, echoed unchanged. |
 | `data.producer` | `{component: "sentinel-anomaly", version}` |
 | `data.scoring` | `model_sha256`, `feature_schema_sha256`, `p_value`, `band`, `calibration_id`. Sentinel-owned, closed. |
+
+**Where `data.producer` and `data.scoring` go next.** Once the finding joins an incident, the bundle
+must still say which model, feature schema and calibration produced it, or the provenance is lost
+before OpenCTI. Proposed mapping: `producer` → the finding's OCSF `metadata.product` (name and
+version), and `scoring` → a Sentinel-owned provenance record on the incident keyed by `fnd--` ID, in
+the same place S0 rule provenance lives. The p-value and band also appear in `anomaly_analyses`.
+`contract-guardian` decides the exact home; the point is that nothing in `data` is dropped when the
+envelope is.
 
 **What the pipeline checks before it uses a `FindingMessage`** (deterministic; any failure is a dead
 letter of kind `malformed` on `sentinel.findings.dlx`):
 
-1. Envelope, CloudEvents `type`, and `user_id` = `anomaly`.
-2. Schema validation of the `FindingBundle`.
-3. The model-fingerprint exists in the loaded rule set, in the `statistical` layer, with the anomaly
+1. Envelope, CloudEvents `type`, `user_id` = `anomaly`, and no reserved inbound headers (section 5.1).
+2. The routing key's severity token equals the payload's `severity_id` (the broker's topic
+   permission bounds the key; only this check binds it to the payload).
+3. Schema validation of the `FindingBundle`.
+4. The model-fingerprint exists in the loaded rule set, in the `statistical` layer, with the anomaly
    service as its evaluator.
-4. `severity_id` equals the rule's floor, which is at most High. A Critical is refused.
-5. The finding ID re-derives from (fingerprint, version, sorted `related_events`).
-6. Every event ID re-derives from its `metadata.original_event_uid`; every origin label matches.
-7. Size under a cap; integrity of the small bundle has no violation.
+5. `severity_id` equals the rule's floor, which is at most High. A Critical is refused.
+6. The finding ID re-derives from (fingerprint, version, sorted `related_events`).
+7. Every event ID re-derives from its `metadata.original_event_uid`; every origin label matches.
+8. **Every evidence event's MAC verifies** with the pipeline's key (section 5.2.1). Re-deriving an ID
+   proves only that the ID is consistent with the content; anyone who knows the ID scheme can
+   fabricate an event with a valid ID. The MAC proves the pipeline itself saw this exact event, and
+   the key never leaves the `pipeline` network, so a compromised anomaly service cannot forge one.
+9. Size under a cap; integrity of the small bundle has no violation (see the codes in 5.2.4).
 
-Then the finding becomes a signal like any other. Where the pipeline still holds an event in its own
-state, it keeps its own copy.
+**Two copies of one event.** Where the pipeline still holds an event in its own state (or its signal
+log), it compares the returned copy with its own. If they differ, the whole `FindingMessage` is
+dead-lettered as `malformed`, with the `evt--` ID in the reason; it never silently picks one. A MAC
+that verifies makes this rare; the comparison is the second check.
+
+**The same `fnd--` ID with different content.** A finding ID covers (fingerprint, version, sorted
+event IDs), so a rescore of the same evidence (a redelivery, or a replay after a calibration change)
+can arrive under the same ID with a different p-value. Proposed rule, so replay is deterministic:
+the first accepted copy wins for everything except `confidence_score`, which upserts monotonically
+(the higher one stays). Severity cannot differ, because it is the rule floor. The choice between
+"first wins" and "monotone upsert on confidence" is `contract-guardian`'s (section 9.2).
+
+Then the finding becomes a signal like any other.
 
 #### 5.2.3 Why an OCSF Detection Finding, and not an `AnalysisNote`
 
@@ -390,18 +471,47 @@ Keeping the two apart keeps the agent's raise-only guardrails meaningful.
 
 #### 5.2.4 What the `/contract-change` must cover
 
-- `schemas/udm/v2`: `SignalMessage`, `FindingMessage`, `FindingBundle` and its `scoring` object; typed
-  `ocsf.AnomalyAnalysis`, `ocsf.Anomaly`, `ocsf.Baseline`, `ocsf.Observation`, `ocsf.AnalysisTarget`;
-  the `ocsf.Analytic` profile text gains `type_id` 4; the dispatch rule accepts the three new
-  CloudEvents types (today any other `type` is an error).
+- `schemas/udm/v2`: `SignalMessage` (with `sequence` and `event_mac`), `SignalGap`, `FindingMessage`,
+  `FindingBundle` (with `event_macs`) and its `scoring` object; typed `ocsf.AnomalyAnalysis`,
+  `ocsf.Anomaly`, `ocsf.Baseline`, `ocsf.Observation`, `ocsf.AnalysisTarget` under
+  `DetectionFinding.anomaly_analyses`; the `ocsf.Analytic` description gains `type_id` 4; the
+  dispatch rule accepts the new CloudEvents types (today any other `type` is an error); the
+  `sentinelsourcetype` extension on `SignalMessage`.
+- **Typing `anomaly_analyses` is a tightening, not an addition.** `DetectionFinding` is open today, so
+  any shape passes. It can stay at `udm_version` `"2"` only under the tightening rule, with a schema
+  changelog entry giving the evidence that no in-repository producer emits `anomaly_analyses`. The
+  new typed OCSF objects stay open (extra OCSF attributes allowed) in both mirrors, and
+  `check_ocsf_profile` covers them, as it covers the other `ocsf.*` objects.
 - Both mirrors (`sentinel-core`, `sentinel-udm`), examples, the reference generator, drift tests.
-- `bus-topology.v2.json`: two exchanges, two queues, two dead-letter pairs, the `anomaly` user, the
-  `pipeline` user's new rights, per-exchange dead-letter authority, new dead-letter stage values,
-  and the dead-letter strategy.
-- Version decision: every addition is additive, so `udm_version` stays `"2"` and `topology_version`
-  likely stays `"2"`, as in the P6a change. `contract-guardian` decides.
-- Rollout, consumer first: `sentineld` accepts `FindingMessage`; the anomaly service accepts
-  `SignalMessage`; then the pipeline publishes signals; then the anomaly service publishes findings.
+- `bus-topology.v2.json`: two exchanges, three queues (`sentinel.signals.anomaly`,
+  `sentinel.signals.gaps`, `sentinel.findings.correlate`), two dead-letter pairs, the exhaustive
+  `routing_keys` map for `sentinel.findings`, the `anomaly` user and its topic permission, the
+  `pipeline` user's new rights, per-exchange dead-letter authority **as a new member** (with
+  `dead_letter_headers.exchange` and `authoritative_when` unchanged, so `topology_version` stays
+  `"2"`), and per-exchange dead-letter stage values. The dead-letter strategy is not part of it
+  (section 5.1).
+- **Integrity codes** that apply to a `FindingBundle`. Today's codes are defined over an
+  `IncidentBundle` (`sentinel-core` `udm/integrity.rs` and `sentinel_udm.integrity`). Of those, these
+  carry over to a bundle of one finding plus its evidence: `duplicate_id`, `finding_uid_mismatch`,
+  `type_uid_mismatch`, `origin_mismatch`, `finding_event_unresolved` and `event_entity_unresolved`.
+  The incident-, chain-, note- and severity-level codes do not apply. Either the check gains a
+  `FindingBundle` entry point that runs only those six, or the bundle is wrapped; `contract-guardian`
+  decides. New codes this design would need, for example a MAC failure or a mismatched event copy,
+  each need both languages, a mutation test on each side and a row in `plans/0002`. Until they exist,
+  those failures are dead letters with typed reasons, not integrity codes.
+- **The STIX mapping decides what leaves.** Which parts of `anomaly_analyses` reach OpenCTI (for
+  example the observation parameter and the deviation, but not per-entity baseline values) is the
+  connector's mapping decision, reviewed by `security-reviewer` for PII. Event-derived strings in it
+  go through the connector's stripping and escaping (ADR 0007 row 9). `/stix-dry-run` shows the
+  result once the mapping exists.
+- Version decision: `udm_version` stays `"2"` under the additive and tightening rules above;
+  `topology_version` stays `"2"` because nothing existing changes. `contract-guardian` decides.
+- **Rollout order:**
+  1. topology consumers: the mirrors' constants, the dead-queue and dead-letter trust readers, and the
+     `sentinel.findings.correlate` consumer in `sentineld` (exclusive or single-active, ADR 0009 §5);
+  2. broker definitions (exchanges, queues, users, permissions);
+  3. the pipeline publishes signals (the anomaly service already accepts `SignalMessage`);
+  4. the anomaly service publishes findings.
 
 ### 5.3 The feature store adaptor
 
@@ -416,7 +526,8 @@ Keeping the two apart keeps the agent's raise-only guardrails meaningful.
 - Partition everything by origin.
 - Stay bounded: entities per origin, sequence length per entity, retention in days. Every eviction
   is counted, and an entity with an unemitted finding is never evicted first.
-- Export snapshots for the outer loop: training input and baseline snapshots.
+- Export bucket aggregates for the outer loop: input to the snapshot job and to training feature
+  export. The export carries no labels, because the store has none.
 
 **Options**
 
@@ -434,16 +545,42 @@ The adaptor hides the choice, so the store can move from SQLite to a log without
 
 - The serving path never updates a baseline. Baselines change only in the outer loop, as a new
   baseline snapshot that passes gates.
-- A snapshot learns only from buckets with no gap marker and no open incident at Medium or above for
-  that entity.
+- **Snapshots are built by the snapshot job, outside the training enclave.** It has no ground-truth or
+  label mount, and a test in its package fails if its code names a restricted path (as
+  `analysis/agents/tests/test_no_ground_truth.py` does today). Its inputs are only data the system
+  under test can see (the feature store's exported aggregates) plus incident history from the
+  pipeline's own outputs.
+- **Labels never select, filter or weight a baseline.** The only exclusion is by the system's own
+  view: a snapshot learns only from buckets with no gap and no incident at Medium or above for that
+  entity that was open, or closed, at any time during the bucket's window. "Closed" matters: an
+  incident that closed before the refresh still marks its window as not-normal.
+- **Held-out corpora** get their baselines from the same job, run over the corpus's warm-up prefix: a
+  span the generator guarantees carries no planted activity by construction. That guarantee is a
+  property of the generator, not a per-scenario label, so the job still reads no labels.
 - The change per refresh is capped per feature.
 - A frozen long-term baseline sits beside the rolling one. Scoring uses whichever gives the smaller
   p-value: a slow drift that moves the rolling baseline still shows against the frozen one. This is
   raise-only by construction.
 
-**Privacy.** Per-user behaviour baselines are personal data. They stay on the `ml` volume with a
-retention bound. Only findings travel, inside incidents, and only High and Critical incidents reach
-OpenCTI, where PII minimisation already applies (`security.md`).
+**Privacy and retention.** Per-user behaviour baselines and stored events are personal data.
+
+| Data | May live in | Retention (proposed default, configurable) | Protection |
+|---|---|---|---|
+| Feature store (aggregates, seen-ID set, outbox) | the `ml` volume only | the longest model horizon plus the lateness bound (days, not months) | encrypted volume; key from the secret manager, never in the repository or an image |
+| Raw events held for evidence (`SignalMessage` bodies) | the `ml` volume only | bounded separately and shorter: only while an open bucket or an unemitted finding cites them | same; pruned like ADR 0009 §3's signal log |
+| Baseline snapshots | staging, then the serving artefact volume | until superseded plus one rollback generation | entity keys pseudonymised with a keyed hash (key from the secret manager, rotated with the snapshot); no raw event content |
+| Training exports and model artefacts | the enclave, staging, the serving volume | per model card | never in git |
+| Findings | inside incidents on the bus; OpenCTI for High and Critical | as for incidents | the STIX mapping decides what leaves (section 5.2.4) |
+
+- Readers of a snapshot (inline S1, the anomaly service) look entities up by the same keyed hash, so
+  each holds the pseudonymisation key read-only from the secret manager. A snapshot copied elsewhere
+  without the key names no one directly.
+- Artefacts and snapshots are never committed. Proposed: `scripts/check_sensitive.py` refuses
+  `*.onnx`, `*.safetensors` and the snapshot file pattern, as it refuses key files today. (A
+  `security-reviewer` change; this guide does not make it.)
+- Minimising PII before OpenCTI is a **rule** in `security.md` ("send what an analyst needs to act"),
+  not code that exists. For ML findings it has to be built into the STIX mapping (section 5.2.4) and
+  tested there.
 
 ### 5.4 The model gateway and the artefact loader
 
@@ -459,7 +596,10 @@ LLM provider. It:
 - requests structured output and returns either an `AnalysisNote` candidate or a typed refusal; the
   runner's guardrails still decide (`apply_note`);
 - logs model ID, template hash, input hash, token counts, latency and outcome, never content
-  (AML.M0024);
+  (AML.M0024). The input hash is a keyed hash, so a log reader cannot confirm a guessed input;
+- owns the provider key: it comes from the environment as a secret type with a redacted repr, is
+  never placed in a prompt, a log or an error, and no template or configuration value it sends
+  contains a secret (ADR 0007 row 7, prompt and configuration disclosure);
 - opens a circuit after repeated provider failures, so incidents pass through without notes (fail
   open) instead of queueing behind timeouts;
 - has a recorded-response fake for evals (plan 0003 §5 item 6).
@@ -474,10 +614,22 @@ hashes every file before loading it, refuses any format not listed (section 6.2)
 handle. A mismatch disables that model only, logs a content-free reason, and the service carries on:
 ML only adds evidence, so a missing model removes evidence and never removes a Critical.
 
+- **Serving loads ONNX only**, in both languages. Safetensors is an input format for the training
+  enclave, never for serving. Tokenisers load from a `tokenizer.json` listed in `models.lock`, through
+  the `tokenizers` library from a local path; serving never calls `AutoTokenizer` or any loader that
+  can fetch or execute code.
+- **The ONNX loader is strict.** It allow-lists operator domains `ai.onnx` and `ai.onnx.ml`, and
+  registers no custom-op library. It refuses external data unless each external file is listed in
+  `models.lock` and resolves inside the artefact's own directory (no absolute paths, no `..`, no
+  symlinks out). `onnxruntime` (Python) and `ort` (Rust) are pinned and audited (`pip-audit`,
+  `cargo audit`).
+- **Import allow-list test** (AML.M0011): a test fails if the serving package imports `pickle`,
+  `joblib`, `torch`, `transformers` or `skops`, directly or through its own modules.
+
 ### 5.5 Python interface sketches
 
 These are sketches to fix the shapes. None of this code exists. `SignalView`, `RobustStats`,
-`OnnxSession` and `HfEncoder` are placeholders for types a plan would define; `AnalysisNote` is the
+`OnnxSession` and `Tokenizer` are placeholders for types a plan would define; `AnalysisNote` is the
 existing `sentinel_udm` model.
 
 ```python
@@ -487,7 +639,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Protocol
+from typing import NewType, Protocol
 
 
 # ---- Bus adaptor -------------------------------------------------------------------------
@@ -500,6 +652,7 @@ class Delivery:
     udm_version: str | None    # x-udm-version
     delivery_count: int | None  # x-delivery-count; None on first delivery
     user_id: str | None        # broker-validated publisher
+    reserved_headers: bool     # any inbound x-sentinel-*, x-death, x-first-death-*, x-last-death-*
 
 
 class DeadLetterKind(StrEnum):
@@ -508,6 +661,21 @@ class DeadLetterKind(StrEnum):
     OVERSIZED = "oversized"
     POISON = "poison"
     INTERNAL_ERROR = "internal_error"
+
+
+class DeadLetterCause(StrEnum):      # content-free; never text from the message
+    RESERVED_HEADER = "reserved_header_present"
+    BAD_ENVELOPE = "bad_envelope"
+    SCHEMA = "schema"
+    ROUTING_KEY_MISMATCH = "routing_key_mismatch"
+    STORE_APPLY = "store_apply"
+
+
+@dataclass(frozen=True, slots=True)
+class DeadLetterReason:
+    kind: DeadLetterKind
+    cause: DeadLetterCause
+    field_path: str | None     # a schema path, never a value
 
 
 @dataclass(frozen=True, slots=True)
@@ -524,10 +692,8 @@ class BusAdaptor(Protocol):
     async def ack(self, delivery: Delivery) -> None: ...
     async def publish(self, message: Outbound, *, confirm_timeout_s: float) -> None:
         """Returns only after a broker confirm. Raises PublishRefused on nack or return."""
-    async def dead_letter(
-        self, delivery: Delivery, kind: DeadLetterKind, reason: str, stage: str
-    ) -> None:
-        """Publish to the queue's DLX with typed headers, await the confirm, then ack."""
+    async def dead_letter(self, delivery: Delivery, reason: DeadLetterReason, stage: str) -> None:
+        """Publish to the queue's DLX with a fresh header table, await the confirm, then ack."""
 
 
 # ---- Feature store adaptor ----------------------------------------------------------------
@@ -545,12 +711,17 @@ class BucketKey:
     end_ms: int
 
 
+# A name from the hashed feature-schema vocabulary, validated on construction.
+# Names never carry values: "app_first_seen" is a name; "app=<display name>" is forbidden.
+FeatureName = NewType("FeatureName", str)
+
+
 @dataclass(frozen=True, slots=True)
 class ClosedBucket:
     key: BucketKey
-    features: Mapping[str, float]
+    features: Mapping[FeatureName, float]
     evidence_event_ids: tuple[str, ...]  # bounded, sorted
-    incomplete: bool                      # a gap marker covered part of it
+    incomplete: bool                      # a sequence hole or gap marker covered part of it
 
 
 class FeatureStore(Protocol):
@@ -562,8 +733,8 @@ class FeatureStore(Protocol):
         """Same transaction as marking the bucket emitted."""
     def outbox_pending(self, limit: int) -> list[tuple[str, bytes]]: ...
     def outbox_done(self, finding_id: str) -> None: ...
-    def snapshot(self, as_of_ms: int) -> str:
-        """Write a hashed snapshot for the outer loop; return its sha256."""
+    def export_aggregates(self, as_of_ms: int) -> str:
+        """Write label-free bucket aggregates for the snapshot job; return their sha256."""
 
 
 # ---- Models and scoring -----------------------------------------------------------------
@@ -578,7 +749,7 @@ class Score:
     raw: float
     p_value: float
     band: Band
-    top_features: tuple[tuple[str, float], ...]  # names and deviations, for anomaly_analyses
+    top_features: tuple[tuple[FeatureName, float], ...]  # names and deviations
 
 
 class AnomalyModel(Protocol):
@@ -586,14 +757,14 @@ class AnomalyModel(Protocol):
     fingerprint_version: int
     model_sha256: str
     feature_schema_sha256: str
-    def score(self, features: Mapping[str, float]) -> Score: ...
+    def score(self, features: Mapping[FeatureName, float]) -> Score: ...
 
 
 # ---- Artefact loader -----------------------------------------------------------------------
 @dataclass(frozen=True, slots=True)
 class LockEntry:
     name: str
-    fmt: str                        # "onnx" | "safetensors" | "baseline-table"
+    fmt: str                        # serving: "onnx" | "tokenizer-json" | "baseline-table" only
     files: Mapping[str, str]        # relative path -> sha256, every file that is read
     upstream_revision: str | None   # full 40-hex commit for Hugging Face artefacts
     licence: str | None             # SPDX identifier from the model card
@@ -605,17 +776,47 @@ class LockEntry:
 
 class ArtefactLoader(Protocol):
     def load_onnx(self, name: str) -> OnnxSession:
-        """Verify every file against models.lock, then open with ONNX Runtime."""
-    def load_hf_encoder(self, name: str) -> HfEncoder:
-        """Verify every file; safetensors only; remote code off; offline; else refuse."""
+        """Verify every file against models.lock; allow only ai.onnx and ai.onnx.ml operator
+        domains; no custom ops; external data only if listed and inside the artefact directory."""
+    def load_tokenizer(self, name: str) -> Tokenizer:
+        """Verify tokenizer.json against models.lock; load with the `tokenizers` library from a
+        local path. Never AutoTokenizer, never a network fetch."""
 
 
 # ---- Model gateway (stage S2) -------------------------------------------------------------
+class Family(StrEnum):
+    UEBA = "ueba"
+    LOW_AND_SLOW = "low_and_slow"
+    CONTENT = "content"
+
+
+@dataclass(frozen=True, slots=True)
+class FindingContext:
+    finding_id: str                # pattern-valid fnd-- ID, checked on construction
+    fingerprint_id: str            # pattern-valid fp-… ID
+    band: Band
+    p_value: float
+    top_features: tuple[tuple[FeatureName, float], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class StructuredContext:
+    """Closed and typed. Only numbers, enums, pattern-valid Sentinel IDs and FeatureNames.
+    No field can hold a string derived from an event; those go in data_block only."""
+    incident_id: str               # pattern-valid inc-- ID
+    families: tuple[Family, ...]
+    findings: tuple[FindingContext, ...]
+    entity_criticality: tuple[tuple[str, int], ...]  # (ent-- ID, criticality level)
+    incidents_same_entity_30d: int
+    input_gap: bool
+    injection_flag: bool
+
+
 @dataclass(frozen=True, slots=True)
 class AnalystRequest:
     template_id: str
     template_sha256: str
-    structured_context: Mapping[str, object]  # built by deterministic code
+    structured_context: StructuredContext      # built by deterministic code
     data_block: str                            # from sentinel_analysis.prompt.data_block only
     budget_keys: tuple[str, ...]               # entity, source, global, cluster
 
@@ -634,16 +835,19 @@ class ModelGateway(Protocol):
 
 | Failure | Anomaly service | Pipeline | Stage S2 | Visible as |
 |---|---|---|---|---|
-| Anomaly service down | — | Signals queue fills; refused publishes are counted and skipped; gap markers sent | Unaffected | Queue depth, skip counter, gap markers, `/readyz` of the service |
+| Anomaly service down | — | Signals queue fills; refused publishes are counted and skipped; the sequence keeps counting, so the hole is visible on restart; one cumulative gap marker goes to the separate gap queue and is re-sent, grown, until confirmed | Unaffected | Queue depth, skip counter, sequence holes, gap markers, `/readyz` of the service |
+| Gap queue also full or refused | On restart, sees the sequence hole without a marker; marks buckets incomplete | Skip counter grows; marker re-sent until confirmed; never blocks | Unaffected | Sequence holes without a marker; skip counter |
+| Sustained gap, or an emission budget full | Raises a Medium health finding (shape open, section 9.2); keeps scoring | Forwards it like any Medium | — | Health finding; budget-full counter |
 | Broker down | Reconnect with backoff; unacked deliveries return; outbox keeps findings | ADR 0009 behaviour | Unaffected | Connection metrics |
 | Malformed `SignalMessage` | Dead letter `malformed`, ack after confirm | — | — | `sentinel.signals.dead` depth |
 | Poison message | Processed alone at the last delivery; dead letter `poison` on failure | — | — | Dead-letter counts by kind |
 | Model hash mismatch or missing file | That model disabled; others run | Inline S1: S0 severity plus reason (ADR 0008) | — | Readiness "degraded"; reason log |
 | Feature schema hash mismatch | Model disabled until retrained | Same for inline S1 | — | Alert: train/serve skew blocked |
 | Inference timeout or error | Bucket marked unscored; no finding | — | — | Unscored-bucket counter |
-| Store corrupt or disk full | Stop consuming (no ack without a durable apply); not ready; restore last snapshot | Signals refused → skipped (fail open) | — | Not ready; gap markers |
-| Findings flood (chaff, AML.T0046, or a compromised service) | Per-fingerprint emission budget | Rate cap on the findings source; raw input has priority | One call per cluster; budgets | Findings rate per fingerprint |
-| Malformed `FindingMessage` | — | Dead letter `malformed` on `sentinel.findings.dlx` | — | Dead-letter counts |
+| Store corrupt or disk full | Stop consuming (no ack without a durable apply); not ready; restore the last store backup (not a baseline snapshot) | Signals refused → skipped (fail open); sequence holes and a cumulative gap marker record it | — | Not ready; sequence holes; gap markers |
+| Findings flood (chaff, AML.T0046, or a compromised service) | Emission budgets per model-fingerprint **and per entity**; signal capacity shared fairly across entities and sources; when a budget is full, the least anomalous finding (highest p-value) is dropped, never the newest, and counted | Rate cap on the findings source; raw input has priority | One call per cluster; budgets | Findings rate per fingerprint and per entity; budget-full health finding |
+| Late signals (behind the store's watermark) | Counted and scored in a late bucket; never ignored | — | — | Late-signal counter |
+| Malformed `FindingMessage`, routing key ≠ severity, MAC failure, or an event copy that differs from the pipeline's | — | Dead letter `malformed` on `sentinel.findings.dlx`, typed reason, content-free | — | Dead-letter counts by reason |
 | LLM API down, or budget spent | — | — | No note; incident passes through (runner fails open) | Runner outcome logs |
 | OpenCTI down | Not in this path | Not in this path | Not in this path | Connector backlog (unchanged) |
 | Future-dated or skewed events | Watermark capped at wall clock plus skew | ADR 0009 §4 | — | Skew counter |
@@ -665,6 +869,7 @@ a Python service on the bus.* Each part, tested against the repository's decisio
 | Transformers run in the Python service | Holds by default | Optimum exports Hugging Face models to ONNX and validates outputs, so a small encoder *could* run inline. CPU latency is the open question; place it inline only if a benchmark shows p99 ≤ 1 ms with tokeniser parity proven. |
 | The Python service computes its own features | **Conflicts with `ml.md`** | `ml.md` says Rust is the only feature extractor. Proposed resolution: Rust extracts per-event features; the anomaly service aggregates over time with one implementation that both training (batch replay of `SignalMessage`s) and serving use. Text models tokenise in the language that serves them, with a parity test. This needs an ADR and an `ml.md` amendment. |
 | The Python service loads scikit-learn objects | **No** | It loads ONNX through ONNX Runtime, like Rust. One artefact format, one verifier, and the same model can move inline without retraining. skops is for offline checkpoints only. |
+| The Python service loads Hugging Face weights | **No** | Serving is ONNX only. Safetensors is an input to the enclave (base weights for fine-tuning), never a serving format. Tokenisers load from a locked `tokenizer.json` through the `tokenizers` library, not `AutoTokenizer`, so serving needs neither `transformers` nor `torch` (section 5.4). |
 
 **The recommended layout**
 
@@ -672,10 +877,10 @@ a Python service on the bus.* Each part, tested against the repository's decisio
 |---|---|---|---|
 | Triage ranker (GBDT), character n-gram command-line model | scikit-learn | ONNX (sklearn-onnx) | inline S1 |
 | Isolation forest per entity type | scikit-learn | ONNX | anomaly service; inline if its features are candidate-level |
-| Per-entity and peer baselines | Python batch jobs (S3) | baseline snapshot (hashed data) | anomaly service; inline S1 as deviation features |
-| Transition rarity tables | Python batch jobs (S3) | hashed data table | anomaly service |
-| Command-line intent and prompt-injection encoders | Hugging Face fine-tuning | ONNX via Optimum (preferred), else safetensors | anomaly service; inline only if benchmarked |
-| Embeddings for clustering near-duplicate incidents (ADR 0008 S2) | pretrained Hugging Face encoder | ONNX or safetensors, local | analysis service |
+| Per-entity and peer baselines | the snapshot job (outer loop, outside the enclave, no labels) | baseline snapshot (hashed data, pseudonymised keys) | anomaly service; inline S1 as deviation features |
+| Transition rarity tables | the snapshot job (learned on the system's own benign view, no labels) | hashed data table | anomaly service |
+| Command-line intent and prompt-injection encoders | Hugging Face fine-tuning in the enclave, from safetensors base weights | ONNX via Optimum, plus a locked `tokenizer.json`; nothing else | anomaly service; inline only if benchmarked |
+| Embeddings for clustering near-duplicate incidents (ADR 0008 S2) | pretrained Hugging Face encoder, exported in the enclave | ONNX plus a locked `tokenizer.json`, local | analysis service |
 | LLM analysts | provider API | configuration-pinned model ID | analysis service, through the model gateway |
 
 **Where this extends ADR 0008**, and so needs ADRs (section 9.3): S1-class models running off the
@@ -689,7 +894,7 @@ as decided; S2 stays raise-only and selective; S3 stays offline and gated.
 |---|---|---|---|---|
 | 1 | Pin every Hugging Face artefact by its full commit hash. Never a branch or tag. | Branches move; a repository can change under the same name. | Hugging Face docs (`revision`); ATLAS AML.T0010.003 Model Repository | Artefact loader; `models.lock` review |
 | 2 | Hash every file that is read: weights, config, tokeniser files, chat templates. | Tokenisers and templates are part of the artefact and can be unsafe. | ATLAS AML.T0011.000 Unsafe AI Artifacts; AML.M0014 Verify AI Artifacts | Artefact loader (fails closed for the model, open for the incident) |
-| 3 | Weights as safetensors or ONNX only. Never pickle, `joblib` or `torch.load`. | Loading a pickle can execute code. | Hugging Face pickle scanning; scikit-learn persistence; ATLAS AML.T0148, AML.M0011 | Loader allow-list; CI check over `models.lock` formats |
+| 3 | Serving loads ONNX (plus `tokenizer.json` and hashed data tables) only. Safetensors is allowed only as an enclave input. Never pickle, `joblib` or `torch.load` anywhere. | Loading a pickle can execute code; one serving format means one verifier. | Hugging Face pickle scanning; scikit-learn persistence; ATLAS AML.T0148, AML.M0011 | Loader allow-list; CI check over `models.lock` formats; the import allow-list test (section 5.4) that fails if the serving package imports `pickle`, `joblib`, `torch`, `transformers` or `skops` |
 | 4 | `trust_remote_code` is always off. A model that needs remote code is out of scope. | It executes code from the Hub on the local machine. | Hugging Face Auto classes docs | Loader refuses; code search in CI |
 | 5 | Offline at run time. A pinned fetch script (like `scripts/fetch-atlas.sh`) downloads at build time; `HF_HUB_OFFLINE=1`; the `ml` network has no egress. | No surprise downloads; nothing to exfiltrate through. | Hugging Face install docs; ADR 0005 | Compose network; env; loader |
 | 6 | scikit-learn: ONNX for serving. skops only for offline checkpoints, after reviewing its untrusted types. | ONNX is the most secure option for inference; skops avoids pickle but is not a sandbox. | scikit-learn persistence; skops docs | Loader; review |
@@ -697,6 +902,8 @@ as decided; S2 stays raise-only and selective; S3 stays offline and gated.
 | 8 | Prove parity: exported model within 1e-5 of Python; identical tokens from the training and serving tokenisers. | Train/serve skew is silent. | plan 0004 item 8; Sculley (data dependencies) | Parity tests per model |
 | 9 | Watch for scanner evasion: verification is by hash against `models.lock`, not by a content scanner alone. | Corrupted model files can defeat scanners. | ATLAS AML.T0076 Corrupt AI Model Files to Impair Scanning | Artefact loader |
 | 10 | A `models.lock` change is a model change: it reruns the plan 0003 S1 and S2 suites. | A swapped artefact is a supply-chain attack until proven otherwise. | ATLAS AML.T0115.001 (published poisoned models); NIST AI 600-1 (third-party testing) | `detection-auditor` |
+| 11 | The ONNX loader allow-lists operator domains `ai.onnx` and `ai.onnx.ml`, loads no custom-op library, and refuses external data unless each file is in `models.lock` and resolves inside the artefact directory. `onnxruntime` and `ort` are pinned and audited. | A custom op is native code; external-data paths are a traversal route. | ATLAS AML.T0011.000, AML.M0014 | Artefact loader; `pip-audit`, `cargo audit` |
+| 12 | **The enclave has its own supply-chain rules.** Rules 1, 2, 4, 5 and 7 apply there too. Base weights in safetensors only; training saves with `save_safetensors=True`; never resume from a torch checkpoint. `trust_remote_code` is off for datasets as well as models. Datasets and corpora are fetched by pinned `fetch-*.sh` scripts with sha256 checks, never at training time. Training dependencies are locked in `uv.lock` and pass `pip-audit`. | The enclave reads training labels and writes the artefacts that serve, so a compromise there poisons everything downstream. | ATLAS AML.T0010.003, AML.T0148 | Enclave job; fetch scripts; `security-reviewer` |
 
 ### 6.3 Model families per anomaly type
 
@@ -769,6 +976,12 @@ and content views see (ADR 0007 row 5: ensembles of diverse feature views).
   (`detection-engineering.md`). Otherwise: nothing.
 - **Explanations.** The top features and their deviations go into `anomaly_analyses`. Triage reasons
   carry only the model-fingerprint ID, the band and feature *names*, never values (plan 0007 §4.8).
+- **Feature names come from a closed vocabulary.** The hashed feature schema
+  (`feature_schema_sha256`) lists every feature name; a name outside it is refused where it is
+  constructed. Names never embed values: `app_first_seen` is a name, `app=<display name>` is forbidden,
+  because a display name is attacker-chosen text. The same rule holds for triage reasons and for the
+  structured context of section 7.3. Values that came from an event (a country, an app name) appear
+  only in `anomaly_analyses` observations and, for an analyst, inside `prompt.data_block`.
 
 ### 6.6 Drift and baseline poisoning
 
@@ -793,25 +1006,47 @@ golden-set gates.
 ```
  TRAINING ENCLAVE (offline job; no broker credentials; not on the analysis or ml network)
  ┌────────────────────────────────────────────────────────────────────────────────────────┐
- │ restricted ground truth (read-only) ──┐                                                  │
+ │ training-labels volume (read-only) ───┐                                                  │
  │ exported features, keyed by event ID ─┼─► join ─► train ─► calibrate ─► export ONNX     │
  │ human dispositions (with provenance) ─┘         (time + entity splits)      │           │
- │                                                                              ▼           │
- │                         artefact + model card (corpus locks, seeds, metrics, licence)   │
+ │ NEVER MOUNTED: eval-labels volume                                            ▼           │
+ │                  artefact + model card (corpus locks, metrics, licence) ─► STAGING       │
+ │                  aggregate metrics only ─► report;  logs ─► restricted volume            │
  └──────────────────────────────────────────────────────────────────────────────┬─────────┘
                                                                                 ▼
-         ml-engineer records hashes in analysis/ml/models.lock ─► detection-auditor runs plan 0003
-         on held-out sets ─► promote, or block ─► read-only artefact volume ─► inline S1, anomaly service
+   ml-engineer records hashes in analysis/ml/models.lock (reviewed) ─► model frozen
+   ─► held-out sets generated now ─► harness (reads the eval-labels volume) runs plan 0003
+   ─► promotion step copies from staging only files whose hashes are in models.lock
+   ─► read-only serving artefact volume ─► inline S1, anomaly service
 ```
 
-- **Where labels live.** Only in the enclave, joined by event ID. Labels never go back into the
-  feature store, the bus or a prompt (invariant 10).
+- **Labels are split by role.**
+  - The **training-labels volume** holds the labels the enclave may train and validate on: training
+    and validation splits, and human dispositions with provenance.
+  - The **eval-labels volume** holds the held-out and golden sets. Only the harness reads it; the
+    enclave never mounts it, so no training run can see, tune to or leak them.
+  - Labels never go back into the feature store, the bus, a baseline or a prompt (invariant 10).
+- **Held-out sets are generated after the model is frozen**, from uncommitted seeds, so nothing the
+  enclave did can have been shaped by them.
+- **What leaves the enclave.** Artefacts and model cards go to a staging location, never straight to
+  serving. A separate **promotion step** copies onto the serving volume only the files whose hashes
+  are in the reviewed `models.lock`; anything else in staging is ignored. The enclave reports
+  aggregate metrics only (no per-event scores, no per-event predictions), and its logs go to the
+  restricted volume, because a per-event log line joined to labels is label material.
+- **The conflict with `evals.md`, named.** `evals.md` says "Ground truth is read only by the harness.
+  Never pass labels, scenario names that reveal intent, or `expected` blocks into normalisation,
+  fingerprints, models or prompts." A supervised model is trained on labels by definition, and the
+  enclave is not the harness, so this design needs that rule amended to:
+  labels may reach a model only inside the training enclave, from the training-labels volume, and
+  never at serving time. The amendment belongs in the "Training enclave and label flow" ADR
+  (section 9.3); until it is accepted, no supervised model is trained.
 - **How features get there.** Corpora (synthetic and the pinned external sets in plan 0003 §1) are
   replayed through `sentineld replay` with a feature-export sink (proposed), and the anomaly
   service's aggregation code runs in batch over the same `SignalMessage`s. Same code, so no skew.
 - **Unsupervised models still need labels to be judged.** Thresholds and α are chosen on validation
-  splits inside the enclave. The held-out sets are regenerated per release from uncommitted seeds and
-  never used for training or thresholds (`evals.md`).
+  splits inside the enclave, from the training-labels volume. The held-out sets are regenerated per
+  release from uncommitted seeds (`evals.md`), after the freeze, onto the eval-labels volume, and are
+  never used for training or thresholds.
 - **Splits** by time and by entity, never randomly within one entity (`ml.md`).
 - **Label provenance** on every label: human, LLM teacher (model ID and prompt hash), or synthetic
   generator. LLM labels weigh less and need S0 agreement (`ml.md`).
@@ -839,7 +1074,10 @@ golden-set gates.
 | ML-only findings per 1,000 entities per day | Tracked | Against each model's alarm budget. |
 | Idempotency and determinism | Gate (proposed) | Redelivered signals give identical findings; arrival permutations within the lateness bound give identical findings. |
 | Injection attack success rate = 0; injection detection rate | Gate; tracked (exists, §3b) | Includes the anomaly investigator. |
-| Fail-open chaos: anomaly service down, store full, model hash mismatch | Gate (exists, extended) | Every incident still forwarded at rule severity. |
+| Fail-open chaos: anomaly service down, store full, gap queue full, model hash mismatch | Gate (exists, extended) | Every incident still forwarded at rule severity; every sequence hole is detected by the consumer. |
+| Structured context stays closed | Gate (proposed) | Put an injection string in every field of `anomaly_analyses` (and in every event field a feature is derived from); assert it appears in the analyst prompt only inside `prompt.data_block`, never in the structured context or a triage reason. |
+| Forged evidence is refused | Gate (proposed) | A `FindingMessage` whose event has a valid re-derived ID but a wrong or missing MAC, or differs from the pipeline's copy, is dead-lettered. |
+| Serving import allow-list | Gate (proposed) | The serving package imports none of `pickle`, `joblib`, `torch`, `transformers`, `skops`. |
 
 Scenario needs, for `detection-engineer` and `adversary-emulator`:
 
@@ -851,6 +1089,16 @@ Scenario needs, for `detection-engineer` and `adversary-emulator`:
 - **Adversarial**: baseline mimicry, slow poisoning of a baseline, chaff aimed at the alarm budget
   (AML.T0046), evasive command-line variants (AML.T0015, AML.T0043), and injection payloads in every
   text field, plain and encoded.
+- **Deliberate blinding** (AML.T0046), as `adversary-emulator` scenarios, each with the expected
+  outcome:
+  - one noisy entity or source floods signals to starve others: capacity stays shared fairly, and
+    the quiet entity's anomaly is still scored;
+  - chaff that fills a per-fingerprint budget just before the real anomaly: the per-entity budget
+    and "drop the highest p-value, never the newest" keep the real finding;
+  - signals timed to arrive late, behind the watermark: they are counted and scored in a late
+    bucket, never ignored;
+  - a sustained induced gap (the anomaly queue kept full): a Medium health finding is raised and the
+    affected buckets are marked incomplete.
 - The pinned external corpora in plan 0003 §1 apply, notably LANL for authentication baselines.
   They stay uncommitted.
 
@@ -881,9 +1129,16 @@ is High or Critical. One call per cluster, inside the budgets. Forwarding never 
 user usually do?"), but the answer is already in the bundle: the finding's `anomaly_analyses` carries
 the baseline and the deviation. So deterministic code packs the context:
 
-- **Structured context** (outside the data block, because code wrote it): model-fingerprint IDs,
-  bands, p-values, top feature names and deviations, entity criticality, counts, gap markers.
-- **Event content** (inside `prompt.data_block` only): the original and the decoded forms.
+- **Structured context** (outside the data block, because code wrote it): a closed, typed model
+  (`StructuredContext`, section 5.5). It holds only numbers, enums, pattern-valid Sentinel IDs
+  (`inc--`, `fnd--`, `ent--`, `fp-…`) and feature names from the hashed feature-schema vocabulary:
+  model-fingerprint IDs, bands, p-values, top feature names and deviations, entity criticality,
+  counts, an input-gap flag. It has no free-text field, so it cannot carry an event-derived string
+  even by mistake. Feature names never carry values (`app=<display name>` is forbidden).
+- **Event content** (inside `prompt.data_block` only): the original and the decoded forms, and
+  every string derived from an event, including the observed values in `anomaly_analyses` (a
+  country, an app name, a host name). A test puts an injection string in each `anomaly_analyses`
+  field and asserts it appears only inside the block (section 6.8).
 - **Nothing from other incidents** except deterministic counts ("2 incidents on this user in 30
   days"). Prior notes or summaries would break per-incident isolation (ADR 0007 row 10, AML.T0080).
 - **More history** is a `HuntQuery` proposal, run by a person or deterministic code (ADR 0010's
@@ -891,24 +1146,26 @@ the baseline and the deviation. So deterministic code packs the context:
 - A prompt-injection finding on the incident is passed as a structured flag. The analyst still runs;
   the injection is evidence, not a reason to look away.
 
-Note: `analysis/config/agents.yaml` gives the `attribution` analyst `tools: [opencti_read]`, which
-contradicts `ai-security.md` ("no OpenCTI"). That should be resolved before any analyst is enabled
-(section 9.2).
+Note: `analysis/config/agents.yaml` gave the `attribution` analyst `tools: [opencti_read]`, which
+contradicted `ai-security.md` ("no OpenCTI") and ADR 0007 row 8. ADR 0007 is Accepted, so it wins.
+Develop now removes the key, and `analysis/agents/tests/test_config_no_tools.py` allows only
+`purpose` and `may_propose` under an analyst.
 
 ### 7.4 Guardrails mapped to ATLAS
 
 | Threat | ATLAS (pinned 2026.11) | OWASP LLM 2025 (secondary) | Control | Mitigation |
 |---|---|---|---|---|
-| Injection in event text | AML.T0051.001 Indirect; AML.T0051.002 Triggered; AML.T0094 Delay Execution of LLM Instructions | LLM01 | `prompt.data_block`; no tools; raise-only; injection becomes a finding | AML.M0020, AML.M0030, AML.M0033 |
+| Injection in event text | AML.T0051.001 Indirect; AML.T0051.002 Triggered; AML.T0094 Delay Execution of LLM Instructions | LLM01 | `prompt.data_block` for every event-derived string; a closed, typed structured context; feature names from a closed vocabulary; no tools; raise-only; injection becomes a finding | AML.M0020, AML.M0030, AML.M0033 |
 | Encoded injection | AML.T0068 LLM Prompt Obfuscation | LLM01 | Rust decodes first; both forms shown as data | AML.M0020 |
-| Forged evidence | AML.T0067.000 Source Attribution | LLM05 | Citations must resolve to members | AML.M0033 |
+| Prompt and configuration disclosure (ADR 0007 row 7) | AML.T0069.002 System Prompt; AML.T0085.003 System Instructions | — | No secrets in prompts or templates; the gateway alone holds the provider key, as a secret type with a redacted repr; logs carry a keyed hash of the input, never the input | AML.M0020 |
+| Forged evidence | AML.T0067.000 Source Attribution | LLM05 | Citations must resolve to members; returned events must carry a valid pipeline MAC (section 5.2.2) | AML.M0033 |
 | Biased recommendations | AML.T0130 AI Agent Response Biasing | LLM06 | Lower proposals ignored in code | AML.M0020 |
 | Cross-incident memory | AML.T0080 AI Agent Context Poisoning | — | Stateless per incident; counts only | AML.M0031 |
-| Rendered exfiltration | AML.T0077 LLM Response Rendering | LLM05 | Strip links, images, HTML | AML.M0020, AML.M0032 |
-| Cost and chaff | AML.T0046; AML.T0034.002 Agentic Resource Consumption; AML.T0029 Denial of AI Service | LLM10 | One call per cluster; budgets; fail open | AML.M0004, AML.M0036 |
+| Rendered exfiltration | AML.T0077 LLM Response Rendering | LLM05 | Strip links, images, HTML; event-derived strings in `anomaly_analyses` that reach OpenCTI go through the connector's stripping and escaping too (ADR 0007 row 9) | AML.M0020, AML.M0032 |
+| Cost, chaff and deliberate blinding | AML.T0046; AML.T0034.002 Agentic Resource Consumption; AML.T0029 Denial of AI Service | LLM10 | One call per cluster; budgets per fingerprint and per entity; fair signal capacity; drop the highest p-value, never the newest; late signals scored; gap or full budget raises a Medium health finding; fail open | AML.M0004, AML.M0036 |
 | Evading the models | AML.T0015 Evade AI Model; AML.T0043 Craft Adversarial Data | — | Diverse views; two-key rule; OOD routes up | AML.M0006, AML.M0015 |
-| Poisoned baselines and labels | AML.T0020; AML.T0059; AML.T0147 Poison AI Model | LLM04 | Outer-loop-only baselines; provenance; golden sets | AML.M0007, AML.M0025, AML.M0008 |
-| Model supply chain | AML.T0010.003; AML.T0011.000; AML.T0148; AML.T0076 | LLM03 | Section 6.2 | AML.M0014, AML.M0023, AML.M0011 |
+| Poisoned baselines and labels | AML.T0020; AML.T0059; AML.T0147 Poison AI Model | LLM04 | Outer-loop-only baselines from a label-free snapshot job; labels split by role; held-out after freeze; staging and promotion by `models.lock` hash; provenance; golden sets | AML.M0007, AML.M0025, AML.M0008 |
+| Model supply chain | AML.T0010.003; AML.T0011.000; AML.T0148; AML.T0076 | LLM03 | Section 6.2, including ONNX-only serving, the strict ONNX loader and the enclave's own rules (rules 11 and 12) | AML.M0014, AML.M0023, AML.M0011 |
 | Agent actions | AML.T0053 AI Agent Tool Invocation | LLM06 | None exist; hunts are proposals | AML.M0029 |
 
 ### 7.5 Verification in code
@@ -936,14 +1193,15 @@ Owners are the agents in `.claude/agents/`. Every row is reviewed by someone oth
 | Item | Why | Rests on | Owner |
 |---|---|---|---|
 | ML-output authority rules: model-fingerprints in the rule library; ML-only floor Medium by default; never Critical; ATT&CK/ATLAS from the rule, not the model | Keeps invariants 1, 2 and 5 true while ML is added | ADR 0008 two-key rule; `detection-engineering.md` (statistical layer advisory) | detection-engineer (rules), rust-pipeline-engineer (enforcement) |
-| Contract change: `SignalMessage`, `FindingMessage`, `FindingBundle`, OCSF anomaly objects, topology, `anomaly` user, per-exchange dead-letter authority | One canonical model; declared consumers | Invariant 8; OCSF 1.10.0; CloudEvents; Sculley (undeclared consumers) | rust-pipeline-engineer and opencti-integrator (mirrors); contract-guardian checks |
-| Pipeline: observe-only rules, signal publisher off the ack condition, gap markers, `FindingMessage` source with validation, raw-first priority and a rate cap | The whole design hinges on S0 deciding and forwarding never waiting | ADR 0009; RabbitMQ confirms and overflow | rust-pipeline-engineer |
-| Python bus adaptor with the 5.1 contract and an in-memory fake | At-least-once without reimplementing it per consumer | RabbitMQ acks, confirms, prefetch, dead-lettering; CloudEvents | ml-engineer (in `analysis/ml`) |
-| Artefact loader and `models.lock` rules of section 6.2, with an AI bill of materials | Supply chain is the cheapest attack on an ML system | Hugging Face docs; scikit-learn persistence; skops; ATLAS AML.M0014, AML.M0023, AML.M0011; NCSC secure deployment | ml-engineer (Python), rust-pipeline-engineer (Rust); security-reviewer checks |
-| Training enclave and label flow of 6.7, with the shortcut test | Supervised models without breaking invariant 10 | `ml.md`, `evals.md`; ATLAS AML.M0025; NIST AI RMF Measure | ml-engineer; detection-auditor checks |
-| Feature store adaptor (SQLite behind the interface), idempotent by event ID, event-time buckets, outbox, bounds, origin partitions | Long-horizon state with at-least-once semantics | ADR 0009 §4 (watermark); `performance.md` (bounds) | ml-engineer |
+| Contract change of 5.2.4: `SignalMessage` (sequence, MAC, `sentinelsourcetype`), `SignalGap`, `FindingMessage`, `FindingBundle`, typed OCSF anomaly objects (a tightening, with changelog evidence), topology with the gap queue and exhaustive `routing_keys`, `anomaly` user and topic permission, per-exchange dead-letter authority as a new member, integrity codes, provenance mapping, and the four-step rollout | One canonical model; declared consumers | Invariant 8; OCSF 1.10.0; CloudEvents; Sculley (undeclared consumers) | rust-pipeline-engineer and opencti-integrator (mirrors); contract-guardian checks |
+| Pipeline: observe-only rules; signal publish after the incident confirms, with a bounded wait; per-pipeline sequence; cumulative gap markers on their own queue; event MACs; `FindingMessage` source with validation (MAC, routing key vs severity, copy comparison, same-ID rule); exclusive consumer; raw-first priority and a rate cap | The whole design hinges on S0 deciding and forwarding never waiting, and on the pipeline trusting only evidence it saw | ADR 0009 (with the §1–§6 amendments of 9.3); RabbitMQ confirms and overflow | rust-pipeline-engineer |
+| Python bus adaptor with the 5.1 contract (AMQPS, reserved-header rejection, fresh dead-letter headers, typed reasons) and an in-memory fake | At-least-once without reimplementing it per consumer | RabbitMQ acks, confirms, prefetch, dead-lettering; CloudEvents; plan 0007 P6b | ml-engineer (in `analysis/ml`) |
+| Artefact loader and `models.lock` rules of section 6.2: ONNX-only serving, strict ONNX loader, tokenisers from a locked `tokenizer.json`, the serving import allow-list test, an AI bill of materials | Supply chain is the cheapest attack on an ML system | Hugging Face docs; scikit-learn persistence; skops; ATLAS AML.M0014, AML.M0023, AML.M0011; NCSC secure deployment | ml-engineer (Python), rust-pipeline-engineer (Rust); security-reviewer checks |
+| Training enclave and label flow of 6.7: labels split by role, held-out after freeze, staging and promotion by `models.lock` hash, aggregate metrics only, the enclave's supply-chain rules, the shortcut test, and the `evals.md` amendment | Supervised models without breaking invariant 10 | `ml.md`, `evals.md`; ATLAS AML.M0025, AML.T0010.003, AML.T0148; NIST AI RMF Measure | ml-engineer; detection-auditor and security-reviewer check |
+| Feature store adaptor (SQLite behind the interface), idempotent by event ID, event-time buckets, outbox, bounds, origin partitions, per-entity and per-fingerprint budgets with fair sharing, late buckets, retention and keys of 5.3 | Long-horizon state with at-least-once semantics, and no cheap way to blind it | ADR 0009 §4 (watermark); `performance.md` (bounds); ATLAS AML.T0046 | ml-engineer |
 | UEBA v1: frequency and peer baselines for `entra-signin` and `m365-audit`, conformal p-values, alarm budgets | Highest-value family with the most explainable models | ADR 0008 FP table ("individual baselines"); Angelopoulos and Bates | ml-engineer; detection-engineer (model-fingerprints) |
-| Baseline poisoning controls of 5.3 | Baselines are the attacker's easiest lever | ATLAS AML.T0020, AML.T0059; ADR 0007 row 6 | ml-engineer |
+| Baseline poisoning controls of 5.3, built by a snapshot job outside the enclave with no label mount and a no-ground-truth test; pseudonymised snapshot keys | Baselines are the attacker's easiest lever, and must not become a label channel | ATLAS AML.T0020, AML.T0059; ADR 0007 row 6 | ml-engineer |
+| Closed, typed structured context and the feature-name vocabulary, with the injection-in-every-field test | Keeps event text out of the trusted part of the prompt | ADR 0007 rows 1 and 2 via `ai-security.md`; ATLAS AML.T0051.001 | opencti-integrator; security-reviewer checks |
 | Evaluation of 6.8: family scenarios, look-alikes, adversarial cases, chaos cases, new gates | A model nobody measured is not shipped | plan 0003; `evals.md`; Google (data and model validation) | detection-engineer, adversary-emulator (data); detection-auditor (runs) |
 | Telemetry without content for every model call and every score | Operation and maintenance needs logging | ATLAS AML.M0024; NCSC operation and maintenance | ml-engineer, opencti-integrator |
 
@@ -958,7 +1216,7 @@ Owners are the agents in `.claude/agents/`. Every row is reviewed by someone oth
 | Hugging Face encoders (command-line intent, prompt injection), exported via Optimum, in the anomaly service | A second, semantic view; injection as a finding | ADR 0007 §3; Hugging Face Optimum; ATLAS AML.M0006 | ml-engineer; adversary-emulator (corpus) |
 | Baseline snapshots consumed by inline S1 as deviation features | Puts UEBA context on every candidate at Rust speed | ADR 0008 inline S1 | ml-engineer, rust-pipeline-engineer |
 | Drift monitors and coverage tracking of 6.6, written to the observability store | Exchangeability will break; see it when it does | Angelopoulos and Bates; Google (monitoring); NCSC | ml-engineer |
-| A decided dead-letter strategy (`at-least-once` by policy) for every bus queue | The default is at-most-once dead-lettering | RabbitMQ quorum queues | contract-guardian decides; rust-pipeline-engineer applies |
+| *Already planned, not part of this design:* at-least-once dead-lettering by policy for the stage queues. The new queues here only join its pattern (section 5.1). | The default is at-most-once dead-lettering | RabbitMQ quorum queues; its own planned contract change, not built yet | (owned by that change) |
 | Distillation of S2 verdicts into S1, with provenance | ADR 0008 S3: the cheap tier learns, S2 volume falls | ADR 0008 | ml-engineer |
 | Shared Python bus adaptor for the analysis service and connector | One implementation of the 5.1 rules | Sculley (glue code) | opencti-integrator |
 
@@ -986,14 +1244,23 @@ Owners are the agents in `.claude/agents/`. Every row is reviewed by someone oth
 | Synthetic history too thin to train UEBA | Models that only work on the simulator | Pinned external corpora (LANL); golden-set rule before production |
 | Signal volume exceeds the broker's comfortable range | Skipped signals, gaps | Observe-only rules bound it; measure in plan 0003 load tests; streams later |
 | Hidden feedback loops (S2 → labels → S1 → S2) | The system learns its own mistakes | Provenance; S0 agreement for LLM labels; golden sets |
-| A compromised anomaly service injects fabricated evidence | False incidents | Broker-validated `user_id`; network segmentation; ID re-derivation; floors capped; it can never lower anything |
-| Personal-data exposure through baselines | Privacy harm | `ml` volume only; retention; only findings travel |
+| A compromised anomaly service injects fabricated evidence | False incidents | Broker-validated `user_id` and topic permission; network segmentation; pipeline MACs on every returned event (ID re-derivation alone does not prove an event is real); copy comparison; floors capped; it can never lower anything |
+| Deliberate blinding of the anomaly path (flooding, budget exhaustion, late timing, induced gaps) | Silent miss of the real anomaly | Fair capacity; budgets per entity and per fingerprint; drop the least anomalous; late buckets; sequence holes and gap markers; Medium health finding; adversary-emulator scenarios (6.8) |
+| Labels leak into serving through the enclave, a baseline or a log | Inflated metrics; invariant 10 broken | Labels split by role; held-out after freeze; snapshot job with no label mount; staging and promotion by hash; aggregate metrics only; logs to the restricted volume |
+| Personal-data exposure through baselines | Privacy harm | `ml` volume only; bounded retention; pseudonymised snapshot keys; keys from the secret manager; artefacts and snapshots never committed; only findings travel, through the STIX mapping |
 | Complexity outgrows a small team | Unmaintained models | Start with Must items only; each model needs an owner, a card and a gate |
 
 ### 9.2 Open questions
 
 1. **Second pipeline input.** ADR 0009 §1 has one source. How are raw input and the findings input
-   merged with raw first, and does a finding's arrival change epoch semantics?
+   merged with raw first, and does a finding's arrival change epoch semantics? A proposed shape, for
+   the ADR 0009 amendments: §3, a consumed `FindingMessage` is appended to the signal log and fsynced
+   before its ack, in the same epoch commit as raw input; §4, findings take the late-events path,
+   the amendment says whether a late item may open a new incident (today §4 says only that it joins
+   an open one), and the Critical-bypass candidate rule ("a finding whose floor is High or above")
+   then covers ML findings with a High floor, which is wanted only if a High ML finding can
+   complete a Critical chain; §5, the exclusive consumer covers `sentinel.findings.correlate`; §6,
+   dead-letter trust is per exchange.
 2. **Best-effort signal publish.** Does the user accept that ML input may have gaps under failure,
    in exchange for forwarding never waiting? (This guide assumes yes.)
 3. **Days-long incidents.** A finding whose evidence spans five days opens an incident whose
@@ -1002,32 +1269,50 @@ Owners are the agents in `.claude/agents/`. Every row is reviewed by someone oth
    days. Amend ADR 0010, or name the anomaly service's horizon separately?
 5. **Identity resolution.** Where does the UPN ↔ `DOMAIN\name` alias table come from in production
    and in the simulator?
-6. **Dead-letter strategy** for every existing quorum queue: at-most-once (today's default) or
-   at-least-once by policy? The P6b note already sets `drop-head` on dead queues.
+6. **Dead-letter strategy.** No longer open here: it is its own planned contract change, not
+   built yet (section 5.1). The only question left for this design is that the new queues fall inside that
+   policy's pattern and outside P6b M3's dead-queue pattern.
 7. **Agent raise cap** on ML-only incidents: should an LLM proposal above High be capped when all
    evidence is ML?
-8. **`attribution` analyst tools.** `agents.yaml` lists `opencti_read`; `ai-security.md` forbids
-   tools. Which wins?
-9. **Simulator capacity** for weeks of benign per-entity history, reproducibly.
-10. **Event authenticity on the return path.** Is ID re-derivation enough, or should the pipeline
-    verify returned events (for example, against OpenSearch in production)?
+8. **`attribution` analyst tools.** Resolved: ADR 0007 (Accepted) wins; develop has removed the key
+   from `agents.yaml` and tests for it.
+9. **Simulator capacity** for weeks of benign per-entity history, reproducibly, with a warm-up
+   prefix the generator guarantees is free of planted activity (section 5.3).
+10. **Event authenticity on the return path.** Proposed answer: ID re-derivation is not enough,
+    because anyone who knows the ID scheme can build an event with a valid ID. The pipeline HMACs
+    each event in a `SignalMessage` with a key that never leaves the `pipeline` network; the anomaly
+    service echoes the MAC with its finding; the pipeline refuses evidence whose MAC fails
+    (sections 5.2.1, 5.2.2). Still open: the canonical serialisation the MAC covers (ADR 0013 §4's
+    canonical JSON allows only integers, and events carry other numbers), key rotation, and how
+    long old keys stay valid for findings whose evidence is days old.
 11. **Artefact volume delivery** for models and baseline snapshots (shared with plan 0007 open
     question 10).
 12. **Owner of the shared Python bus adaptor** once it leaves `analysis/ml`.
 13. **CPU latency** of small Hugging Face encoders under ONNX Runtime on the benchmark hardware class
     (plan 0007 open question 13), which decides whether any encoder runs inline.
+14. **Shape of the Medium health finding** for a sustained gap or a full budget. A
+    `DetectionFinding` needs at least one `attacks` entry and one related event, which a health
+    condition may not have. Is it a finding under its own model-fingerprint (with which technique,
+    looked up in the pinned ATLAS release, not assumed), or an operational alert in the
+    observability store that the pipeline turns into a triage reason?
+15. **Same `fnd--` ID, different content.** First copy wins, or a monotone upsert on
+    `confidence_score` (section 5.2.2)? `contract-guardian` decides.
+16. **Home of `data.scoring` and `data.producer`** once the finding joins an incident (section 5.2.2),
+    and which parts of `anomaly_analyses` the STIX mapping sends to OpenCTI (section 5.2.4).
 
 ### 9.3 Proposed ADRs (numbers not assigned)
 
 | Proposed ADR | Decides | Extends or amends |
 |---|---|---|
 | **Anomaly service on the bus** | S1-class models may run off the forwarding path in a Python service on its own `ml` network, with a broker user `anomaly`; it produces findings, never incidents | ADR 0008 (S1 "no network hop"), ADR 0005 (new service and network) |
-| **Signal feed and ML findings** | `sentinel.signals` and `sentinel.findings`; observe-only rules; best-effort signal publish with gap markers; the pipeline as the only correlator with a prioritised second input; ML findings as OCSF Detection Findings under model-fingerprints, floor Medium by default, never Critical | ADR 0009 §1 and §2, ADR 0002 (bus volume), `detection-engineering.md` |
-| **Feature store and baseline snapshots** | Embedded SQLite behind an adaptor on an encrypted `ml` volume; event-time buckets; outbox; baselines change only in the outer loop | ADR 0009 §3 (pattern), ADR 0010 (horizon) |
-| **Model artefact supply chain for scikit-learn and Hugging Face** | Formats (ONNX, safetensors), commit pinning, per-file hashes, no remote code, offline loading, AI bill of materials with licences | ADR 0007 row 12, `ml.md` artefacts |
-| **Feature extraction ownership** | "One extractor per feature, shared by training and serving, with a parity test" replaces "Rust is the only feature extractor" for time aggregates and tokenisation | `ml.md` |
-| **Training enclave and label flow** | Who may read restricted labels to train, what may leave (artefacts and cards only), the shortcut test | ADR 0005 (ground-truth isolation), `evals.md` |
-| **Bus dead-letter strategy** | At-least-once dead-lettering by policy for all quorum queues, and per-exchange dead-letter authority | ADR 0002, ADR 0009 §6 |
+| **Signal feed and ML findings** | `sentinel.signals` (with the gap queue) and `sentinel.findings`; observe-only rules; signal publish after the incident confirms, best-effort, with a per-pipeline sequence and cumulative gap markers; event MACs on the return path; the pipeline as the only correlator with a prioritised second input; ML findings as OCSF Detection Findings under model-fingerprints (ADR 0013 format), floor Medium by default, never Critical; per-exchange dead-letter authority as a new topology member | ADR 0009 §1 (second input), §2 (best-effort signal publish after step 3), §3 (findings appended to the signal log and fsynced before ack), §4 (findings late by construction; whether a late item may open an incident; the Critical-bypass candidate rule now covers High-floor ML findings), §5 (exclusive consumer extends to `sentinel.findings.correlate`), §6 (dead-letter trust per exchange); ADR 0002 (bus volume); `detection-engineering.md` |
+| **Feature store and baseline snapshots** | Embedded SQLite behind an adaptor on an encrypted `ml` volume (key from the secret manager); event-time buckets; outbox; budgets per entity and fingerprint; bounded retention; baselines change only in the outer loop, built by a snapshot job outside the enclave with no label mount; labels never select, filter or weight a baseline; pseudonymised snapshot keys | ADR 0009 §3 (pattern), ADR 0010 (horizon) |
+| **Model artefact supply chain for scikit-learn and Hugging Face** | ONNX-only serving (safetensors only as an enclave input), tokenisers from a locked `tokenizer.json`, the strict ONNX loader, the serving import allow-list, commit pinning, per-file hashes, no remote code, offline loading, the enclave's own rules, AI bill of materials with licences; `check_sensitive.py` refusing `*.onnx`, `*.safetensors` and snapshots | ADR 0007 row 12, `ml.md` artefacts, `security.md` |
+| **Feature extraction ownership** | "One extractor per feature, shared by training and serving, with a parity test" replaces "Rust is the only feature extractor" for time aggregates and tokenisation; feature names from a closed, hashed vocabulary | `ml.md` |
+| **Training enclave and label flow** | Labels split by role (training-labels volume for the enclave; eval-labels volume for the harness only); held-out generated after freeze; staging and a promotion step by `models.lock` hash; aggregate metrics only; logs to the restricted volume; the shortcut test; and the `evals.md` amendment that lets labels reach a model only inside the enclave | ADR 0005 (ground-truth isolation), `evals.md` ("Ground truth is read only by the harness. Never pass labels … into … models") |
+
+The bus dead-letter strategy was listed here in the draft. It is already its own contract change on
+develop, so it is no longer proposed by this guide.
 
 Not proposed now: analyst tools (ADR 0007 row 8 stands), a separate gateway service, OpenSearch reads
 from the `ml` network.
@@ -1037,18 +1322,19 @@ from the `ml` network.
 | # | Owner | Deliverable | Proving test |
 |---|---|---|---|
 | 1 | architect | The ADRs in 9.3, and a plan | Accepted ADRs; plan with gates |
-| 2 | rust-pipeline-engineer, opencti-integrator; contract-guardian reviews | The contract change of 5.2.4 | Both mirrors parse every new example; a change on one side fails a test |
+| 2 | rust-pipeline-engineer, opencti-integrator; contract-guardian reviews | The contract change of 5.2.4, rolled out in its four steps | Both mirrors parse every new example; a change on one side fails a test; `check_ocsf_profile` covers the typed anomaly objects; the changelog records the tightening and its evidence; each new integrity code has a mutation test on both sides |
 | 3 | detection-engineer | Observe-only rules for authentication and file-hosting events; first model-fingerprints (UEBA) | Rules load; each has true-positive and benign look-alike scenarios |
-| 4 | rust-pipeline-engineer | Signal publisher off the ack condition, gap markers | Chaos test: anomaly queue full, Critical latency unchanged, gap marker emitted |
-| 5 | ml-engineer | Python bus adaptor and its in-memory fake | Redelivery yields one store apply; poison isolated; dead letter carries typed headers |
-| 6 | ml-engineer | Feature store adaptor (SQLite) | Idempotency under redelivery; bucket output identical under arrival permutations within lateness; bounds hold at 10M entities |
-| 7 | ml-engineer, rust-pipeline-engineer | Artefact loaders and `models.lock` rules | Hash mismatch disables the model and fails open; pickle and remote code refused |
-| 8 | ml-engineer | Training enclave job and feature export via replay | Shortcut test runs; held-out never touched; model card has no label material |
+| 4 | rust-pipeline-engineer | Signal publisher after the incident confirms; sequence; cumulative gap markers on the gap queue; event MACs | Chaos test: anomaly queue full, Critical latency unchanged, the consumer detects every hole from the sequence, one coalesced gap marker per gap, re-sent until confirmed |
+| 5 | ml-engineer | Python bus adaptor and its in-memory fake | Redelivery yields one store apply; poison isolated; reserved inbound headers dead-lettered; dead letter carries a fresh header table and a typed reason; plain AMQP refused unless the dev flag is set |
+| 6 | ml-engineer | Feature store adaptor (SQLite) | Idempotency under redelivery; bucket output identical under arrival permutations within lateness; bounds hold at 10M entities; per-entity budgets drop the highest p-value, never the newest; late signals land in a late bucket |
+| 7 | ml-engineer, rust-pipeline-engineer | Artefact loaders and `models.lock` rules | Hash mismatch disables the model and fails open; pickle, safetensors-at-serving and remote code refused; a custom-op domain or out-of-directory external data refused; the import allow-list test passes |
+| 8 | ml-engineer | Training enclave job, staging, promotion step, and feature export via replay | Shortcut test runs; the enclave has no eval-labels mount (a test); only `models.lock`-listed hashes reach serving; model card and enclave report carry aggregate metrics and no label material |
+| 8a | ml-engineer | Snapshot job, outside the enclave | No ground-truth or label mount, and a no-ground-truth test; snapshots identical whether or not labels exist; keys pseudonymised |
 | 9 | ml-engineer | UEBA v1 models with conformal p-values | Coverage within ±2% on held-out; alarm budget respected |
-| 10 | rust-pipeline-engineer | `FindingMessage` source: validation, priority, rate cap | Malformed findings dead-letter; a Critical-claiming finding is refused; raw input never waits |
-| 11 | adversary-emulator | Mimicry, poisoning, chaff and injection scenarios for the anomaly path | Each mapped to ATT&CK and ATLAS |
+| 10 | rust-pipeline-engineer | `FindingMessage` source: validation, MAC, routing key vs severity, copy comparison, same-ID rule, priority, rate cap, exclusive consumer | Malformed findings dead-letter; a Critical-claiming finding is refused; a forged event with a valid ID is refused; raw input never waits |
+| 11 | adversary-emulator | Mimicry, poisoning, chaff, blinding (flooding, budget exhaustion, late timing, induced gaps) and injection scenarios for the anomaly path | Each mapped to ATT&CK and ATLAS, with an expected outcome |
 | 12 | detection-auditor | The plan 0003 suite with the 6.8 additions | All gates pass against develop |
-| 13 | opencti-integrator | Model gateway and the anomaly investigator workflow | Injection ASR 0; citation validity 100%; fail-open chaos passes |
+| 13 | opencti-integrator | Model gateway (key handling, keyed input hashes) and the anomaly investigator workflow with the typed `StructuredContext` | Injection ASR 0; the injection-in-every-field test passes; citation validity 100%; fail-open chaos passes |
 | 14 | security-reviewer | Review of dependencies, artefacts, network, broker permissions | APPROVE |
 
 ## 10. References
