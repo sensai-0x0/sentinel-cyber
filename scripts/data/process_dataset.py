@@ -204,7 +204,9 @@ LABEL_ENTRY_JOIN = re.compile(r"[,;|]")
 # A key-like token inside free text (`is_malicious=true`, `{"expected_severity":...}` after a
 # syslog prefix, `--verdict-label:x`). Matched on the folded string (see `fold_value`), so case,
 # width and invisible characters do not hide it. A string holding a label key is redacted whole.
-KEY_IN_TEXT = re.compile(r"([a-z_][a-z0-9_.-]*)[\"']?\s*[:=]", re.ASCII)
+# A token starts only where the previous character cannot extend it: without the lookbehind, a
+# long run of token characters is re-scanned from every position (quadratic, a ReDoS).
+KEY_IN_TEXT = re.compile(r"(?<![a-z0-9_.-])([a-z0-9_.-]+)[\"']?\s*[:=]", re.ASCII)
 # Characters before an embedded JSON document that do not stop it being one.
 JSON_LEAD = "\ufeff \t\r\n"
 LABEL_ENTRY_WORDS = (

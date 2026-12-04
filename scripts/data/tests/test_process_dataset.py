@@ -10,6 +10,7 @@ import copy
 import importlib.util
 import json
 import sys
+import time
 import tracemalloc
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
@@ -1007,3 +1008,12 @@ def test_ordinary_text_near_a_name_is_kept(tmp_path: Path) -> None:
     raw["data"]["winlog"]["event_data"]["Comment"] = "B02 support ticket escalated"
     _, _, clean = _run(tmp_path, [raw])
     assert clean[0]["data"]["winlog"]["event_data"]["Comment"] == "B02 support ticket escalated"
+
+
+# --- the free-text key scan stays linear (a long token run must not be quadratic) --------------
+@pytest.mark.parametrize("text", ["a" * 1_000_000, "a-" * 500_000, "a " * 500_000 + "x"])
+def test_the_free_text_key_scan_is_linear(text: str) -> None:
+    redactor = pd.Redactor(())
+    started = time.perf_counter()
+    assert redactor.walk(text, ["x"], [], in_source=True) == text
+    assert time.perf_counter() - started < 2.0
