@@ -17,7 +17,7 @@ import pytest
 
 from emitter import envelope
 from emitter.config import BrokerSettings
-from emitter.publishers import RabbitMqPublisher
+from emitter.publishers import RabbitMqPublisher, rabbitmq
 
 pytestmark = pytest.mark.integration
 URL_ENV = "SENTINEL_EMITTER_AMQP_URL"
@@ -73,5 +73,6 @@ def test_publisher_confirms_and_preserves_the_event(topic: tuple[str, str, str])
     assert body is not None
     assert properties is not None
     assert json.loads(body) == event
-    assert properties.content_type == "application/cloudevents+json"
+    assert properties.content_type == rabbitmq.CONTENT_TYPE
+    assert properties.headers == {rabbitmq.HEADER_UDM_VERSION: rabbitmq.UDM_VERSION}
     assert properties.delivery_mode == pika.DeliveryMode.Persistent
