@@ -55,6 +55,20 @@ pub struct RecordMeta {
     pub redelivered: bool,
 }
 
+impl RecordMeta {
+    /// The source type the routing key names: what follows its last `.` (`raw.sysmon` →
+    /// `sysmon`). `None` without a routing key or a `.`. Only meaningful once
+    /// [`crate::classify`] has checked the key's shape; still attacker-chosen, so compare it,
+    /// never echo it.
+    #[must_use]
+    pub fn routed_source_type(&self) -> Option<&str> {
+        self.routing_key
+            .as_deref()
+            .and_then(|key| key.rsplit_once('.'))
+            .map(|(_, source_type)| source_type)
+    }
+}
+
 impl fmt::Debug for RecordMeta {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let len = |v: &Option<String>| v.as_ref().map(String::len);

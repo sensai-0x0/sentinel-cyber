@@ -78,13 +78,16 @@ pub fn process_record<F: EventFn>(
 /// The pipeline's view of the normaliser (plan 0007 §4.1). Plan 0006's dispatch change touches
 /// only the `Registry` impl.
 pub trait Normalise: Send + Sync {
-    /// Normalise one structured-mode `CloudEvent` body.
-    fn normalise(&self, body: &[u8]) -> Result<OcsfEvent, NormaliseError>;
+    /// Normalise one structured-mode `CloudEvent` body that the transport routed as source type
+    /// `routed_as` (`None` for source-built records). A body whose `sentinelsourcetype` is not
+    /// `routed_as` must be refused before any normaliser runs
+    /// ([`NormaliseError::SourceTypeMismatch`]).
+    fn normalise(&self, body: &[u8], routed_as: Option<&str>) -> Result<OcsfEvent, NormaliseError>;
 }
 
 impl Normalise for Registry {
-    fn normalise(&self, body: &[u8]) -> Result<OcsfEvent, NormaliseError> {
-        self.normalise_slice(body)
+    fn normalise(&self, body: &[u8], routed_as: Option<&str>) -> Result<OcsfEvent, NormaliseError> {
+        self.normalise_slice_routed(body, routed_as)
     }
 }
 
@@ -98,7 +101,7 @@ impl<N: Normalise + 'static> EventFn for NormaliseStage<N> {
 
     fn apply(&self, record: &InputRecord) -> Result<Option<OcsfEvent>, DeadLetterReason> {
         self.0
-            .normalise(&record.body)
+            .normalise(&record.body, record.meta.routed_source_type())
             .map(Some)
             .map_err(DeadLetterReason::Normalise)
     }
@@ -113,12 +116,13 @@ mod tests {
     const RAW: &str = "siem/incoming/synthetic/scenarios/ws-to-dc-credential-theft/raw.ndjson";
 
     fn policy() -> ClassifyPolicy {
-        ClassifyPolicy::bus("ct", 1 << 20, 5)
+        ClassifyPolicy::bus("ct", "raw.", 1 << 20, 5)
     }
 
     fn record(body: &[u8], delivery_count: Option<u32>) -> InputRecord {
+        // Every reference record is Sysmon or Windows Security; the routing key is set per test.
         InputRecord::new(body.to_vec()).with_meta(RecordMeta {
-            routing_key: None,
+            routing_key: Some(format!("raw.{}", source_type_of(body))),
             udm_version: Some("2".to_owned()),
             content_type: Some("ct".to_owned()),
             delivery_count,
@@ -177,6 +181,57 @@ mod tests {
         ));
     }
 
+    /// The record's `sentinelsourcetype`, or `sysmon` when the body is not a record.
+    fn source_type_of(body: &[u8]) -> String {
+        serde_json::from_slice::<serde_json::Value>(body)
+            .ok()
+            .and_then(|v| v["sentinelsourcetype"].as_str().map(str::to_owned))
+            .unwrap_or_else(|| "sysmon".to_owned())
+    }
+
+    /// H2 (5): a body whose source type is not the one it was routed as is malformed, before
+    /// the normaliser runs.
+    #[test]
+    fn normalise_stage_checks_the_routed_source_type() {
+        struct Routed;
+        impl Normalise for Routed {
+            fn normalise(
+                &self,
+                body: &[u8],
+                routed_as: Option<&str>,
+            ) -> Result<OcsfEvent, NormaliseError> {
+                Registry::with_defaults().normalise_slice_routed(body, routed_as)
+            }
+        }
+        let text = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(RAW),
+        )
+        .unwrap();
+        let line = text.lines().next().unwrap().as_bytes();
+        let mut r = record(line, None);
+        assert!(matches!(
+            process_record(&NormaliseStage(Routed), &policy(), r.clone()),
+            RecordOutcome::Output(_)
+        ));
+        let other = if source_type_of(line) == "sysmon" {
+            "windows-security"
+        } else {
+            "sysmon"
+        };
+        r.meta.routing_key = Some(format!("raw.{other}"));
+        let outcome = process_record(&NormaliseStage(Routed), &policy(), r);
+        let RecordOutcome::DeadLetter(d) = outcome else {
+            panic!("expected a dead letter");
+        };
+        assert_eq!(d.kind(), DeadLetterKind::Malformed);
+        assert_eq!(
+            d.reason.text(),
+            "malformed: routing key does not match source type"
+        );
+    }
+
     #[test]
     fn normalise_stage_maps_the_registry() {
         let text = std::fs::read_to_string(
@@ -198,7 +253,7 @@ mod tests {
     fn a_panicking_normaliser_is_internal_error() {
         struct Panics;
         impl Normalise for Panics {
-            fn normalise(&self, _: &[u8]) -> Result<OcsfEvent, NormaliseError> {
+            fn normalise(&self, _: &[u8], _: Option<&str>) -> Result<OcsfEvent, NormaliseError> {
                 panic!("normaliser bug")
             }
         }

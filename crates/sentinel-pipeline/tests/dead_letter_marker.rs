@@ -18,8 +18,8 @@ use common::{bus_meta, fast_config, policy, quiet_panics};
 use sentinel_core::udm::OcsfEvent;
 use sentinel_normalise::{NormaliseError, Registry};
 use sentinel_pipeline::{
-    Channel, DeadLetterKind, InputRecord, MemorySink, MemorySource, Normalise, NormaliseStage,
-    Outcome, Pipeline, RunEnd, ShutdownSignal, Stage,
+    Channel, DeadLetterKind, InputRecord, MAX_REASON_BYTES, MemorySink, MemorySource, Normalise,
+    NormaliseStage, Outcome, Pipeline, RunEnd, ShutdownSignal, Stage,
 };
 
 const RAW: &str = "siem/incoming/synthetic/scenarios/ws-to-dc-credential-theft/raw.ndjson";
@@ -187,10 +187,10 @@ fn marked_bodies() -> Vec<Vec<u8>> {
 struct PanicsOnRequest(Registry);
 
 impl Normalise for PanicsOnRequest {
-    fn normalise(&self, body: &[u8]) -> Result<OcsfEvent, NormaliseError> {
+    fn normalise(&self, body: &[u8], routed_as: Option<&str>) -> Result<OcsfEvent, NormaliseError> {
         let text = String::from_utf8_lossy(body);
         assert!(!text.contains("PANIC-HERE"), "normaliser bug on {text}");
-        self.0.normalise_slice(body)
+        self.0.normalise_slice_routed(body, routed_as)
     }
 }
 
@@ -200,8 +200,8 @@ fn records() -> Vec<InputRecord> {
         .map(|b| InputRecord::new(b).with_meta(bus_meta()))
         .collect();
     let good = body(&reference_record());
-    // The marker in each header: version and content type are refused; the routing key is
-    // checked only after parse (phase P6b), so that record normalises.
+    // The marker in each header: version, content type and routing key are all refused before
+    // the body is parsed.
     for header in 0..3 {
         let mut meta = bus_meta();
         match header {
@@ -294,4 +294,82 @@ async fn dead_letters_never_echo_content() {
     assert_eq!(outcomes, n);
     assert_eq!(metrics.records(Outcome::DeadLetter), dead.len() as u64);
     assert!(logs.lock().unwrap().contains("record dead-lettered"));
+}
+/// Security review of plan 0007 P1, H2 (6): an attacker-chosen ~200 KB source type that matches
+/// the key alphabet `[a-z0-9-]`. Before the fix its `unsupported` reason echoed all of it, no
+/// AMQP header frame could carry it, and publishing retried forever. Now every such record is a
+/// short, content-free dead letter, and the run commits everything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn attacker_chosen_long_source_types_are_short_dead_letters() {
+    const LONG_NEEDLE: &str = "attacker-chosen";
+    let logs = logs();
+    let long = format!("{}x", "attacker-chosen-".repeat(200_000 / 16));
+    assert!(long.len() > 200_000);
+    let base = reference_record();
+    let routed = |source_type: &str| {
+        let mut meta = bus_meta();
+        meta.routing_key = Some(format!("raw.{source_type}"));
+        meta
+    };
+    let with_source_type = |source_type: &str| {
+        let mut v = base.clone();
+        v["sentinelsourcetype"] = Value::from(source_type);
+        body(&v)
+    };
+    let good_source = base["sentinelsourcetype"].as_str().unwrap().to_owned();
+    let other_source = if good_source == "sysmon" {
+        "windows-security"
+    } else {
+        "sysmon"
+    };
+    let records = vec![
+        // The long key in the body, routed as a real source type.
+        InputRecord::new(with_source_type(&long)).with_meta(routed(&good_source)),
+        // The long key in the body and in the routing key.
+        InputRecord::new(with_source_type(&long)).with_meta(routed(&long)),
+        // A well-formed record routed as another source type: refused before normalise.
+        InputRecord::new(body(&base)).with_meta(routed(other_source)),
+        // A good record, so the run is seen to carry on.
+        InputRecord::new(body(&base)).with_meta(routed(&good_source)),
+    ];
+    let n = records.len() as u64;
+    // Bodies are over 200 KB: let them through the size checks.
+    let max_bytes = 1 << 20;
+    let stage = NormaliseStage(Registry::with_defaults().with_max_record_bytes(max_bytes));
+    let pipeline = Pipeline::new(fast_config(2, 8), policy(max_bytes), stage).unwrap();
+    let report = pipeline
+        .run(
+            MemorySource::from_records(records),
+            MemorySink::new(),
+            ShutdownSignal::never(),
+        )
+        .await;
+    assert_eq!(report.end, RunEnd::EndOfStream);
+    assert_eq!(report.source.committed_end(), n);
+    assert_eq!(
+        report.sink.confirmed().len(),
+        1,
+        "the good record normalised"
+    );
+    let dead = report.sink.dead_letters();
+    assert_eq!(dead.len(), 3);
+    for d in dead {
+        assert_eq!(d.kind, DeadLetterKind::Malformed, "{}", d.reason);
+        assert!(
+            d.reason.len() <= MAX_REASON_BYTES,
+            "{} bytes",
+            d.reason.len()
+        );
+        assert!(!d.reason.contains(LONG_NEEDLE), "{}", d.reason);
+    }
+    let reasons: Vec<&str> = dead.iter().map(|d| d.reason.as_str()).collect();
+    assert_eq!(
+        reasons
+            .iter()
+            .filter(|r| **r == "malformed: routing key does not match source type")
+            .count(),
+        2,
+        "{reasons:?}"
+    );
+    assert!(!logs.lock().unwrap().contains(LONG_NEEDLE));
 }

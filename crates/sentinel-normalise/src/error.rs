@@ -112,6 +112,10 @@ pub enum NormaliseError {
         source_type: SourceType,
         event_id: u32,
     },
+    /// The source type the transport routed the record as (its routing key) is not the
+    /// record's `sentinelsourcetype`: a spoofing or bug signal. Neither key is echoed.
+    #[error("routing key does not match source type")]
+    SourceTypeMismatch,
     #[error("field {path}: {problem}")]
     Field {
         path: FieldPath,
@@ -171,6 +175,7 @@ impl NormaliseError {
             Self::TooLarge { .. } => DeadLetterKind::Oversized,
             Self::Envelope(_)
             | Self::EmptyEnvelopeField { .. }
+            | Self::SourceTypeMismatch
             | Self::Field { .. }
             | Self::Data(_)
             | Self::UnterminatedString => DeadLetterKind::Malformed,

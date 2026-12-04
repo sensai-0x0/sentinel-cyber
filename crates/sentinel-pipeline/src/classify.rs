@@ -3,7 +3,7 @@
 //! Pure: no I/O, no clock. The wire constants (content type, delivery limit) come in through
 //! [`ClassifyPolicy`] because they live in `sentinel-bus`, which depends on this crate.
 
-use sentinel_core::udm::UDM_VERSION;
+use sentinel_core::udm::{SourceType, UDM_VERSION};
 
 use crate::dead_letter::DeadLetterReason;
 use crate::record::RecordMeta;
@@ -12,9 +12,13 @@ use crate::record::RecordMeta;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum HeaderPolicy {
-    /// Bus records: `x-udm-version` must be present and current, and the content type must be
-    /// exactly `content_type` (`sentinel_bus::CONTENT_TYPE`).
-    Bus { content_type: &'static str },
+    /// Bus records: `x-udm-version` must be present and current, the content type must be
+    /// exactly `content_type` (`sentinel_bus::CONTENT_TYPE`), and the routing key must be
+    /// `routing_prefix` (`sentinel_bus::RAW_ROUTING_PREFIX`) followed by a valid source type.
+    Bus {
+        content_type: &'static str,
+        routing_prefix: &'static str,
+    },
     /// The source builds the envelope itself (OpenSearch, replay files), so there are no
     /// transport headers to check.
     SourceBuilt,
@@ -36,11 +40,15 @@ impl ClassifyPolicy {
     #[must_use]
     pub const fn bus(
         content_type: &'static str,
+        routing_prefix: &'static str,
         max_record_bytes: usize,
         delivery_limit: u32,
     ) -> Self {
         Self {
-            headers: HeaderPolicy::Bus { content_type },
+            headers: HeaderPolicy::Bus {
+                content_type,
+                routing_prefix,
+            },
             max_record_bytes,
             delivery_limit: Some(delivery_limit),
         }
@@ -68,14 +76,22 @@ pub enum Admission {
     },
 }
 
-/// Check a record's headers and size, in this order: UDM version, content type, size, delivery
-/// count. Never reads the body, never echoes a header value.
+/// Check a record's headers and size, in this order: UDM version, content type, routing key,
+/// size, delivery count. Never reads the body, never echoes a header value.
+///
+/// The routing key is checked here only for its shape (`raw.<source type>`, so at most
+/// `SourceType::MAX_LEN` bytes of key); [`crate::NormaliseStage`] then checks that it names the
+/// body's `sentinelsourcetype` right after the envelope parse, before any normaliser runs.
 pub fn classify(
     policy: &ClassifyPolicy,
     meta: &RecordMeta,
     body_len: usize,
 ) -> Result<Admission, DeadLetterReason> {
-    if let HeaderPolicy::Bus { content_type } = policy.headers {
+    if let HeaderPolicy::Bus {
+        content_type,
+        routing_prefix,
+    } = policy.headers
+    {
         match meta.udm_version.as_deref() {
             None => return Err(DeadLetterReason::MissingUdmVersion),
             Some(v) if v != UDM_VERSION => {
@@ -93,6 +109,13 @@ pub fn classify(
                 });
             }
             Some(_) => {}
+        }
+        let routed = meta
+            .routing_key
+            .as_deref()
+            .and_then(|key| key.strip_prefix(routing_prefix));
+        if !routed.is_some_and(SourceType::is_valid) {
+            return Err(DeadLetterReason::RoutingKeyMismatch);
         }
     }
     if body_len > policy.max_record_bytes {
@@ -117,7 +140,7 @@ mod tests {
     use crate::dead_letter::DeadLetterKind;
 
     const CT: &str = "application/cloudevents+json; charset=utf-8";
-    const BUS: ClassifyPolicy = ClassifyPolicy::bus(CT, 100, 5);
+    const BUS: ClassifyPolicy = ClassifyPolicy::bus(CT, "raw.", 100, 5);
 
     fn good() -> RecordMeta {
         RecordMeta {
@@ -192,6 +215,50 @@ mod tests {
             "record is 101 bytes, over the 100-byte limit"
         );
         assert_eq!(classify(&BUS, &good(), 100).unwrap(), Admission::Normal);
+    }
+
+    /// H2 (5): a bus record's routing key must be `raw.<source type>` before anything parses
+    /// the body; anything else is malformed, and the reason never quotes the key.
+    #[test]
+    fn routing_key_must_be_raw_dot_a_source_type() {
+        let mut meta = good();
+        for ok in [
+            "raw.sysmon",
+            "raw.windows-security",
+            &format!("raw.{}", "a".repeat(64)),
+        ] {
+            meta.routing_key = Some(ok.to_owned());
+            assert_eq!(classify(&BUS, &meta, 1).unwrap(), Admission::Normal, "{ok}");
+        }
+        let long = format!("raw.{}", "a".repeat(65));
+        let huge = format!("raw.{}", "a-".repeat(100_000) + "a");
+        for bad in [
+            None,
+            Some(""),
+            Some("raw."),
+            Some("raw"),
+            Some("sysmon"),
+            Some("incident.high"),
+            Some("raw.Sysmon"),
+            Some("raw.sysmon.extra"),
+            Some("raw.#"),
+            Some(long.as_str()),
+            Some(huge.as_str()),
+        ] {
+            meta.routing_key = bad.map(str::to_owned);
+            let reason = classify(&BUS, &meta, 1).unwrap_err();
+            assert_eq!(reason.kind(), DeadLetterKind::Malformed, "{bad:?}");
+            assert_eq!(
+                reason.text(),
+                "malformed: routing key does not match source type"
+            );
+        }
+        // Source-built records have no routing key to check.
+        let built = ClassifyPolicy::source_built(10);
+        assert_eq!(
+            classify(&built, &RecordMeta::default(), 1).unwrap(),
+            Admission::Normal
+        );
     }
 
     #[test]

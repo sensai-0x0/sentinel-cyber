@@ -13,7 +13,7 @@ use sentinel_pipeline::{
 pub(crate) const CONTENT_TYPE: &str = "application/cloudevents+json; charset=utf-8";
 
 pub(crate) fn policy(max_record_bytes: usize) -> ClassifyPolicy {
-    ClassifyPolicy::bus(CONTENT_TYPE, max_record_bytes, 5)
+    ClassifyPolicy::bus(CONTENT_TYPE, "raw.", max_record_bytes, 5)
 }
 
 /// Headers of a well-formed bus record.
