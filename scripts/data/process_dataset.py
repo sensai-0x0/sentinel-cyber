@@ -542,6 +542,22 @@ def schema_keys(node: Json) -> set[str]:
     return keys
 
 
+def canonical_classes(node: Json) -> frozenset[int]:
+    """The OCSF classes the canonical schema defines: every `const`/`enum` integer of a
+    `class_uid` property. The report names a class only if it is one of these."""
+    found: set[int] = set()
+    if isinstance(node, dict):
+        for name, child in node.items():
+            if name == "class_uid" and isinstance(child, dict):
+                values = [child.get("const"), *(child.get("enum") or [])]
+                found.update(v for v in values if type(v) is int)
+            found |= canonical_classes(child)
+    elif isinstance(node, list):
+        for child in node:
+            found |= canonical_classes(child)
+    return frozenset(found)
+
+
 def contract_keys(source_dir: Path) -> frozenset[str]:
     """Canonical forms of the properties the source input contracts declare."""
     keys: set[str] = set()
@@ -880,6 +896,7 @@ class Checker:
         self.event = validator("ocsf.Event")
         self.entity = validator("Entity")
         self.indicator = validator("stix.Indicator")
+        self.classes = canonical_classes(canonical)
         self._source_dir = source_dir
         self._sources: dict[str, Draft202012Validator | None] = {}
 
@@ -1038,7 +1055,9 @@ def check_raw(
 def check_event(record: dict[str, Any], checker: Checker, report: Report, where: str) -> bool:
     """OCSF base_event: normalise `time_dt` to UTC, check the arithmetic, validate the class."""
     class_uid = record.get("class_uid")
-    source = f"class {class_uid}" if isinstance(class_uid, int) else "?"
+    # The class is input: it is printed only if the canonical schema defines it (not a bool).
+    known = type(class_uid) is int and class_uid in checker.classes
+    source = f"class {class_uid}" if known else "?"
 
     def note(code: str, severity: str, path: str) -> None:
         report.add(Finding(code, severity, "event", source, path), where)

@@ -1346,3 +1346,24 @@ def test_ordinary_free_text_in_those_syntaxes_is_kept(tmp_path: Path, text: str)
     raw["data"]["winlog"]["event_data"]["Message"] = text
     _, _, clean = _run(tmp_path, [raw])
     assert clean[0]["data"]["winlog"]["event_data"]["Message"] == text
+
+
+# --- review 4 M4: only a canonical OCSF class reaches the report --------------------------------
+_HOSTILE_DIGITS = 31337_271828_314159_161803_141421
+
+
+@pytest.mark.parametrize("class_uid", [_HOSTILE_DIGITS, 9999, True])
+def test_an_unknown_class_is_reported_as_a_question_mark(tmp_path: Path, class_uid: Any) -> None:
+    event = copy.deepcopy(EVENT)
+    event["class_uid"] = class_uid
+    _, report, _ = _run(tmp_path, [event])
+    assert "| error | event | ? |" in report
+    assert str(class_uid) not in report.replace("2026-12-04T01:02:03Z", "")
+    assert "class True" not in report
+
+
+def test_a_canonical_class_is_named_in_the_report(tmp_path: Path) -> None:
+    event = copy.deepcopy(EVENT)
+    event["type_uid"] += 1
+    _, report, _ = _run(tmp_path, [event])
+    assert f"| error | event | class {EVENT['class_uid']} |" in report
