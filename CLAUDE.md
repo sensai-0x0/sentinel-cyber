@@ -18,7 +18,7 @@ Everything above is shared with other agent tools. Below is specific to Claude C
     exact index and the pre-push hook checks every commit being pushed.
   - `format.sh` formats `.rs` and `.py` files on write.
   - `validate-data.sh` validates canonical-model data on write. If it reports an error, fix the data before moving on.
-- **Permissions**: `.env`, secrets and `**/restricted_ground_truth/**` are denied. Do not work around them.
+- **Permissions**: `.env`, secrets and `**/restricted_ground_truth/**` (and the legacy spelling `**/ground_truth_restricted/**`) are denied. Do not work around them.
 
 ## Subagents (`.claude/agents/`)
 The agent that writes a change never grades it. Reviewers are read-only.
