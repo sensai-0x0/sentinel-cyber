@@ -37,6 +37,8 @@ array) or directories of them. Without `--out` the files are only checked. Exit 
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import json
 import re
 import sys
@@ -105,6 +107,15 @@ LABEL_NAMESPACES = ("sentinel", "simulator", "sim", "x")
 # Code points that render as nothing yet count as letters (Hangul fillers).
 _INVISIBLE_LETTERS = dict.fromkeys((0x115F, 0x1160, 0x3164, 0xFFA0))
 KEY_PARTS = re.compile(r"[./:\\]")
+# Characters that render as nothing (soft hyphen, zero-width, bidi controls, BOM, Hangul fillers):
+# dropped before a value is matched. `_` is read as `-`.
+_VALUE_FOLD: dict[int, int | None] = {
+    **dict.fromkeys((0x00AD, 0x180E, 0xFEFF, 0x115F, 0x1160, 0x3164, 0xFFA0)),
+    **dict.fromkeys(range(0x200B, 0x2010)),
+    **dict.fromkeys(range(0x202A, 0x202F)),
+    **dict.fromkeys(range(0x2060, 0x2070)),
+    ord("_"): ord("-"),
+}
 # The label keys Sentinel knows by name: fixed vocabulary, used when reporting a redaction.
 LABEL_KEYS = frozenset(
     {
@@ -415,15 +426,26 @@ def classify_native_time(text: str) -> str | None:
 
 
 # --- redaction ---------------------------------------------------------------------------------
+def fold_value(text: str) -> str:
+    """A string as label values are matched: NFKC, case-folded, invisible characters dropped,
+    `_` read as `-` (so `B02_Support_Escalation` and `SCN__...` match)."""
+    return unicodedata.normalize("NFKC", text).casefold().translate(_VALUE_FOLD)
+
+
 class Redactor:
     def __init__(self, names: tuple[str, ...], telemetry: frozenset[str] = frozenset()) -> None:
-        self._names = re.compile("|".join(map(re.escape, names))) if names else None
+        folded = sorted({fold_value(name) for name in names})
+        self._names = re.compile("|".join(map(re.escape, folded))) if folded else None
         self._telemetry = telemetry  # canonical keys a source contract declares (weak words)
 
     def value(self, text: str) -> bool:
-        return bool(SCENARIO_ID.search(text) or (self._names and self._names.search(text)))
+        """Whether a string holds a scenario ID or a catalogue scenario name."""
+        folded = fold_value(text)
+        return bool(SCENARIO_ID.search(folded) or (self._names and self._names.search(folded)))
 
     def is_label_key(self, name: str, *, in_source: bool) -> bool:
+        if self.value(name):  # a key that is a scenario ID or name is itself a label
+            return True
         rule = label_key(name)
         if rule == "weak" and in_source:
             return canon(name) not in self._telemetry
@@ -454,10 +476,50 @@ class Redactor:
                 self.walk(child, [*path, i], hits, in_source=in_source)
                 for i, child in enumerate(node)
             ]
-        if isinstance(node, str) and self.value(node):
+        if isinstance(node, str):
+            return self._string(node, path, hits, in_source=in_source)
+        return node
+
+    def _string(
+        self, text: str, path: list[str | int], hits: list[tuple[str, str]], *, in_source: bool
+    ) -> Json:
+        """A string: an embedded JSON object/array is parsed, redacted and re-serialised (only if
+        something was removed, so clean `raw_data` stays byte for byte); otherwise the string is
+        redacted whole if it holds a label value."""
+        if text.lstrip()[:1] in {"{", "["}:
+            try:
+                embedded = parse_json(text)
+            except ValueError:
+                embedded = None
+            if isinstance(embedded, dict | list):
+                scan(embedded, len(path))  # depth counts from here: nesting stays bounded
+                inner: list[tuple[str, str]] = []
+                redacted = self.walk(embedded, path, inner, in_source=in_source)
+                if inner:
+                    hits.extend(inner)
+                    return json.dumps(redacted, ensure_ascii=False, separators=(",", ":"))
+        if self.value(text):
             hits.append(("label-value", safe_path(path)))
             return REDACTED
-        return node
+        return text
+
+    def _base64(self, text: Json, path: list[str | int], hits: list[tuple[str, str]]) -> Json:
+        """CloudEvents `data_base64`: decoded and checked like `data`, or the record is refused."""
+        if not isinstance(text, str):
+            return text  # the schema check reports the type
+        try:
+            decoded = base64.b64decode(text, validate=True).decode("utf-8")
+        except binascii.Error:
+            raise RecordError("envelope-data-base64-undecodable") from None
+        except UnicodeDecodeError:
+            # Binary content cannot be checked for labels: refuse it rather than pass it along.
+            raise RecordError("envelope-data-base64-uncheckable") from None
+        inner: list[tuple[str, str]] = []
+        redacted = self._string(decoded, path, inner, in_source=True)
+        if not inner:
+            return text
+        hits.extend(inner)
+        return base64.b64encode(str(redacted).encode("utf-8")).decode("ascii")
 
     @staticmethod
     def _entries(items: list[Any], here: list[str | int], hits: list[tuple[str, str]]) -> list[Any]:
@@ -479,6 +541,9 @@ class Redactor:
                 continue
             if self.is_label_key(name, in_source=False):
                 hits.append(("label-key", safe_path([name])))
+                continue
+            if kind == "raw" and key == "database64":
+                top[name] = self._base64(child, [name], hits)
                 continue
             top[name] = self.walk(child, [name], hits, in_source=key in source_content)
         return top, hits
@@ -512,7 +577,7 @@ class Checker:
 
 def kind_of(record: dict[str, Any]) -> str:
     shaped = GROUND_TRUTH_SHAPE & {canon(key) for key in record}
-    if shaped or str(record.get("id", "")).startswith("scn--"):
+    if shaped or fold_value(str(record.get("id", ""))).startswith("scn--"):
         return "ground-truth"
     if "specversion" in record:
         return "raw"

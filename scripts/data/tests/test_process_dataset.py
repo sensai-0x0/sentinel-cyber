@@ -5,6 +5,7 @@ Fixtures are derived from the committed reference scenario. Event content is hos
 
 from __future__ import annotations
 
+import base64
 import copy
 import importlib.util
 import json
@@ -451,3 +452,96 @@ def test_metadata_and_labels_keys_match_case_insensitively(tmp_path: Path) -> No
     code, _, clean = _run(tmp_path, [raw])
     assert code == 0
     assert clean[0]["data"]["Metadata"]["Labels"] == ["origin:synthetic"]
+
+
+# --- H3: label values in any case, in keys, inside embedded JSON and base64 ---------------------
+SCN = "scn--00000000-0000-5000-8000-000000000000"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "Part of B02_SUPPORT_ESCALATION",
+        "see t01_Known_Malicious_Indicator",
+        SCN.upper(),
+        SCN.replace("-", "_"),
+        "b02-support\u200b-escalation",
+    ],
+)
+def test_label_values_match_in_any_case_and_separator(tmp_path: Path, value: str) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"]["winlog"]["event_data"]["Comment"] = value
+    code, _, clean = _run(tmp_path, [raw])
+    assert code == 0
+    assert clean[0]["data"]["winlog"]["event_data"]["Comment"] == pd.REDACTED
+
+
+@pytest.mark.parametrize(
+    "key", ["b02-support-escalation", "T02_Privileged_Identity_Compromise", SCN]
+)
+def test_a_key_that_is_a_label_value_is_removed(tmp_path: Path, key: str) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"]["winlog"]["event_data"][key] = "1"
+    code, _, clean = _run(tmp_path, [raw])
+    assert code == 0
+    assert key not in json.dumps(clean)
+
+
+def test_raw_data_is_parsed_redacted_and_reserialised(tmp_path: Path) -> None:
+    event = copy.deepcopy(EVENT)
+    inner = json.loads(event["raw_data"])
+    inner["scenarioId"] = "t02"
+    inner["winlog"]["event_data"]["Note"] = "b02-support-escalation"
+    event["raw_data"] = json.dumps(inner)
+    code, _, clean = _run(tmp_path, [event])
+    assert code == 0
+    parsed = json.loads(clean[0]["raw_data"])
+    assert "scenarioId" not in parsed
+    assert parsed["winlog"]["event_data"]["Note"] == pd.REDACTED
+    assert parsed["winlog"]["event_data"]["Image"] == inner["winlog"]["event_data"]["Image"]
+
+
+def test_clean_raw_data_is_kept_byte_for_byte(tmp_path: Path) -> None:
+    _, _, clean = _run(tmp_path, [EVENT])
+    assert clean[0]["raw_data"] == EVENT["raw_data"]
+
+
+def test_any_string_holding_json_is_parsed_and_redacted(tmp_path: Path) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data"]["payload"] = json.dumps({"isMalicious": True, "keep": [1, {"expected_x": 2}]})
+    code, _, clean = _run(tmp_path, [raw])
+    assert code == 0
+    assert json.loads(clean[0]["data"]["payload"]) == {"keep": [1, {}]}
+
+
+def _b64(value: bytes) -> str:
+    return base64.b64encode(value).decode("ascii")
+
+
+def test_data_base64_is_decoded_and_checked(tmp_path: Path) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data_base64"] = _b64(
+        json.dumps({"scenario_id": "x", "a": "b02-support-escalation"}).encode()
+    )
+    data = tmp_path / "d.ndjson"
+    data.write_text(json.dumps(raw) + "\n", encoding="utf-8")
+    assert pd.main([str(data), "--report-dir", str(tmp_path / "reports")], now=NOW) == 1
+    report = _report_of(tmp_path)
+    assert "| label-key |" in report and "| label-value |" in report
+
+
+@pytest.mark.parametrize(
+    ("payload", "code_name"),
+    [
+        ("!!not base64!!", "envelope-data-base64-undecodable"),
+        (_b64(b"\xff\xfe\x00binary"), "envelope-data-base64-uncheckable"),
+    ],
+)
+def test_data_base64_that_cannot_be_checked_is_rejected(
+    tmp_path: Path, payload: str, code_name: str
+) -> None:
+    raw = copy.deepcopy(RAW)
+    raw["data_base64"] = payload
+    code, report, clean = _run(tmp_path, [raw, RAW])
+    assert (code, len(clean)) == (1, 1)
+    assert code_name in report
