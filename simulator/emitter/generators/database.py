@@ -28,7 +28,8 @@ def select_row(
     denied: bool = False,
 ) -> Emission:
     record_id = ctx.native_id("pg", database.name)
-    statement = f"SELECT * FROM public.{table} WHERE {key_column} = $1"
+    # Table and column come from the world model, never from event content; $1 is the value.
+    statement = f"SELECT * FROM public.{table} WHERE {key_column} = $1"  # noqa: S608
     data: dict[str, object] = {
         "timestamp": _pg_time(at),
         "user": actor.identity.upn,
@@ -51,9 +52,7 @@ def select_row(
         data |= {
             "error_severity": "LOG",
             "state_code": "00000",
-            "message": (
-                f'AUDIT: SESSION,1,1,READ,SELECT,TABLE,public.{table},"{statement}",{key}'
-            ),
+            "message": (f'AUDIT: SESSION,1,1,READ,SELECT,TABLE,public.{table},"{statement}",{key}'),
         }
     entities = (*actor.entities(), ("host", database.host))
     return Emission(at, PGAUDIT, database.host, data, record_id, entities)

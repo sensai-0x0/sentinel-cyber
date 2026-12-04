@@ -33,6 +33,18 @@ Template:
 
 ---
 
+### 0005 · 2026-12-04 03:35Z · The emitter gets a front door
+`feat/simulator-entrypoint` @ `0e15db8` → [hourly record](progress/2026-12-04.md#s-0005-the-emitter-gets-a-front-door)
+
+> The console script pointed at a module that did not exist, which is one way to keep a simulator
+> from simulating. The first envelope then omitted `sentinelsourcetype`, so the pipeline would
+> have rejected 108,000 beautifully formed events for the same reason.
+
+**Intent.** Wire the day generators into `emitter/main.py`, make the envelope canonical, and put
+the simulator behind `scripts/verify.sh` so "it runs" is a gate rather than a memory.
+
+---
+
 ### 0004 · 2026-12-04 03:10Z · The simulator learns to have a day
 `feat/simulator-generators` @ `353c7d4` → [hourly record](progress/2026-12-04.md#s-0004-the-simulator-learns-to-have-a-day)
 

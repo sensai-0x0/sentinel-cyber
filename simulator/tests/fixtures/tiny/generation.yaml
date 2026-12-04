@@ -1,0 +1,11 @@
+# Test-only generation: full attendance and on-site leases so every branch runs every day.
+simulation_id: TEST-ENTERPRISE-001
+start: "2026-12-01T00:00:00Z"
+duration_days: 2
+home_timezone: Australia/Sydney
+# Deterministic line counts: no re-delivery in the end-to-end fixture.
+duplicate_rate: 0.0
+work:
+  weekday_attendance: 1.0
+  weekend_attendance: 1.0
+  on_site_probability: 1.0

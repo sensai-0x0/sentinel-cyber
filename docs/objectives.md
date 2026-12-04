@@ -41,7 +41,7 @@ leakage at High/Critical, 100% citation validity, and a prompt-injection attack 
 | Rust normaliser | Landed, first cut | `crates/sentinel-normalise` (Sysmon, Windows Security, winlog) + golden tests |
 | Python uv workspace | Landed | `packages/sentinel-udm`, `threat-intel/connector`, `analysis/agents` |
 | Bus topology v2 | Landed | `schemas/bus-topology.v2.json`; `sentinel.raw`, `sentinel.incidents`, `sentinel.analysed` |
-| Simulator day generators | Landed, not wired | `simulator/emitter/generators/{activity,services,tasks}.py`; `simulator/tests/test_generators.py` |
+| Simulator emitter | Landed; benign only | `simulator/emitter/main.py`, `publishers/`, 29 tests + 1 broker integration test; gated by `scripts/verify.sh` |
 | ATLAS threat model and lookup | Landed | ADR 0007; offline 2026.11 lookup pinned by sha256 |
 | Evaluation programme | Proposed; E0 running | plan 0003; `sentinel-eval score` and five gates |
 | Hybrid cascade S0–S3 | Planned | ADR 0008, plan 0004; no `sentinel-fingerprint`/`triage`/`score` crate yet |
@@ -50,9 +50,11 @@ leakage at High/Critical, 100% citation validity, and a prompt-injection attack 
 The README's "Status (honest)" table is the public summary. This is the working view and may be a
 step ahead; when they disagree, the evidence column wins and the discrepancy gets a log entry.
 
-Baseline: `scripts/verify.sh` passes 17/17 on develop as of 2026-12-04. The Clippy debt recorded in
-entry 0002 is paid. The simulator's own suite passes 21/21, but `simulator/` is still a separate
-project and not yet a `verify.sh` gate.
+Baseline: `scripts/verify.sh` passes 22/22 on develop as of 2026-12-04, including the simulator's
+own sync, ruff, format, mypy and pytest gates (29 tests). The Clippy debt recorded in entry 0002 is
+paid. The simulator emits benign telemetry only: scenario emitters and the restricted ground-truth
+writer are the next piece, and `main` says so at startup rather than writing labels it cannot
+support.
 
 Plan 0002's contract is the floor everything else stands on: the normaliser consumes `RawRecord`,
 the agent network consumes incident bundles, and the connector admits them for STIX. The next

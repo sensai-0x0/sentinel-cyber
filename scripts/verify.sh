@@ -40,6 +40,14 @@ if [[ "$scope" == all || "$scope" == python ]]; then
   run "pytest udm"      uv run --quiet --package sentinel-udm      pytest -q packages/sentinel-udm
   run "pytest cti"      uv run --quiet --package sentinel-cti      pytest -q -m "not integration" threat-intel/connector
   run "pytest analysis" uv run --quiet --package sentinel-analysis pytest -q analysis/agents
+  # simulator/ is its own uv project (own lockfile, ruff and mypy config), so its gates run from
+  # that directory rather than through the root workspace.
+  sim() { (cd simulator && uv run --quiet --locked "$@"); }
+  run "simulator sync"   bash -c 'cd simulator && uv sync --quiet --locked'
+  run "simulator ruff"   sim ruff check emitter tests
+  run "simulator format" sim ruff format --check emitter tests
+  run "simulator mypy"   sim mypy emitter tests
+  run "simulator pytest" sim pytest -q -m "not integration"
 fi
 
 if [[ "$scope" == all || "$scope" == data ]]; then
