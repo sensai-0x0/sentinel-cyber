@@ -22,7 +22,8 @@ dev = [
 [tool.ruff]
 line-length = 100
 target-version = "py313"
-# Lint only the workspace members. scripts/ are stdlib generators with their own conventions.
+# Lint the workspace members and scripts/data. Other scripts/ are stdlib generators with their
+# own conventions.
 include = [
     "packages/*/src/**/*.py",
     "packages/*/tests/**/*.py",
@@ -30,6 +31,7 @@ include = [
     "threat-intel/connector/tests/**/*.py",
     "analysis/agents/src/**/*.py",
     "analysis/agents/tests/**/*.py",
+    "scripts/data/**/*.py",  # dataset processing: held to the workspace standard
 ]
 
 [tool.ruff.lint]

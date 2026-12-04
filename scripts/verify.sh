@@ -66,6 +66,21 @@ if [[ "$scope" == all || "$scope" == data ]]; then
     [[ "$before" == "$after" ]] || { diff <(echo "$before") <(echo "$after"); return 1; }
   }
   run "synthetic repro"  repro
+  # Dataset processing (redact labels, UTC, CloudEvents + OCSF base): its own tests, and the
+  # committed reference scenario passes through it with nothing rejected.
+  dataset() {
+    local tmp rc
+    tmp=$(mktemp -d)
+    uv run --quiet ruff check scripts/data \
+      && uv run --quiet ruff format --check scripts/data \
+      && uv run --quiet mypy --strict scripts/data/process_dataset.py \
+      && uv run --quiet pytest -q -p no:cacheprovider scripts/data/tests \
+      && uv run --quiet python scripts/data/process_dataset.py "$scn" --out "$tmp/out" --report-dir "$tmp" >/dev/null
+    rc=$?
+    rm -rf "${tmp:?}"
+    return $rc
+  }
+  run "dataset tools"    dataset
 fi
 
 if ((${#failed[@]})); then

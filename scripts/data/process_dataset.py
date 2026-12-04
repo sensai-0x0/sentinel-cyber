@@ -1,0 +1,702 @@
+#!/usr/bin/env python3
+"""Redact labels and targets from data files, check them against the base, report inconsistencies.
+
+A dataset is passed along (to the pipeline, a replay, another team) only after three things:
+
+1. **Redact.** Label material is removed: scenario IDs and names, labels, expected outcomes,
+   ground-truth documents and references, planted-indicator markers. Telemetry is kept as it is.
+2. **Normalise time.** Every Sentinel-owned timestamp becomes RFC 3339 UTC with a `Z` (the
+   CloudEvents `time`, the OCSF `time_dt`). An offset is converted. A timestamp without a zone
+   is never guessed: the record is rejected. Source-native timestamps inside `data` are left as
+   the source wrote them (normalisation is the code under test), and any that are not RFC 3339
+   UTC are reported so the normaliser's per-source conversion can be checked against them.
+3. **Check the base.** One base for every event type, from the canonical model
+   (`schemas/udm/v2`):
+   - raw records are CloudEvents 1.0 `RawRecord`s, and their `data` must match the source's
+     input contract in `data-model/v1/sources/<source>.schema.json`;
+   - normalised events are OCSF 1.10.0 `base_event` (Sentinel profile): `type_uid` is
+     `class_uid * 100 + activity_id`, `category_uid` is the class's category (an extension
+     class such as 201004 carries the extension in its high digits), and `time` equals `time_dt`.
+
+Every difference goes into `reports/data/schema-inconsistency-<UTC time>.md`. The report holds
+codes, counts, field paths and line numbers, never a field value: event content is hostile and
+may carry label material.
+
+    uv run python scripts/data/process_dataset.py INPUT... [--out DIR] [--report-dir DIR] [--strict]
+
+Inputs are `.ndjson`/`.jsonl` files (one JSON object per line), `.json` files (an object or an
+array) or directories of them. Without `--out` the files are only checked. Exit status: 0 clean,
+1 records rejected or (without `--out`) label material found, 2 usage error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from collections import Counter, defaultdict
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from jsonschema import Draft202012Validator
+
+# Raw JSON values are attacker-controlled and untyped by nature (python.md allows Any for them).
+Json = Any
+
+ROOT = Path(__file__).resolve().parents[2]
+CANONICAL = ROOT / "schemas" / "udm" / "v2" / "udm.schema.json"
+SOURCE_SCHEMAS = ROOT / "data-model" / "v1" / "sources"
+SCENARIO_CATALOGUE = ROOT / "simulator" / "config" / "scenarios.yaml"
+DEFAULT_REPORT_DIR = ROOT / "reports" / "data"
+
+DATA_SUFFIXES = (".ndjson", ".jsonl", ".json")
+MAX_LINE_BYTES = 4 * 1024 * 1024  # the normaliser's record limit (sentinel-normalise)
+MAX_LOCATIONS = 5
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+# --- label material ---------------------------------------------------------------------------
+# Keys are compared lower-case with `-` read as `_`. They are removed wherever they appear.
+LABEL_KEYS = frozenset(
+    {
+        "scenario",
+        "scenario_id",
+        "scenario_ids",
+        "scenario_name",
+        "scenario_ref",
+        "scenario_refs",
+        "scenario_kind",
+        "ground_truth",
+        "groundtruth",
+        "ground_truth_ref",
+        "ground_truth_refs",
+        "gt_label",
+        "expected_incidents",
+        "expected_incident",
+        "expected_outcome",
+        "expected_outcomes",
+        "expected_severity",
+        "expected_techniques",
+        "expected_verdict",
+        "benign_refs",
+        "is_malicious",
+        "malicious",
+        "is_benign",
+        "attack_label",
+        "verdict_label",
+        "planted",
+        "planted_indicator",
+        "malicious_indicator",
+        "injected_by",
+        "red_team",
+    }
+)
+# CloudEvents extensions Sentinel defines. Any other `sentinel*` extension is not in the contract
+# and could carry a label, so it is removed.
+SENTINEL_EXTENSIONS = frozenset({"sentinelorigin", "sentinelsourcetype"})
+# Envelope-level `label`/`labels` are labels; inside `data` they are ordinary telemetry (Azure tags,
+# Kubernetes labels) and stay.
+ENVELOPE_LABEL_KEYS = frozenset({"label", "labels"})
+# OCSF `metadata.labels` entries that mark a label rather than describe the event.
+LABEL_ENTRY = re.compile(
+    r"^\s*(scenario|ground[_-]?truth|gt|label|expected|planted|malicious|benign|verdict)\s*[:=]",
+    re.IGNORECASE,
+)
+SCENARIO_ID = re.compile(r"scn--[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+REDACTED = "[redacted]"
+# A Scenario document (ground truth) is dropped whole.
+GROUND_TRUTH_SHAPE = frozenset({"expected_incidents", "benign_refs"})
+
+# --- the base ----------------------------------------------------------------------------------
+CLOUDEVENTS_CONTEXT = frozenset(
+    {
+        "specversion",
+        "id",
+        "source",
+        "type",
+        "time",
+        "subject",
+        "datacontenttype",
+        "dataschema",
+        "data",
+        "data_base64",
+        "traceparent",
+        "tracestate",
+    }
+)
+RAW_TYPE = re.compile(r"^com\.github\.sensai-0x0\.sentinel\.raw\.([a-z0-9-]+)\.v2$")
+EXTENSION_NAME = re.compile(r"^[a-z0-9]{1,20}$")  # CloudEvents 1.0: lower-case alphanumerics
+RFC3339 = re.compile(
+    r"^(?P<date>\d{4}-\d{2}-\d{2})[Tt](?P<clock>\d{2}:\d{2}:\d{2})(?P<fraction>\.\d+)?"
+    r"(?P<zone>[Zz]|[+-]\d{2}:\d{2})?$"
+)
+UTC_Z = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$")
+DATETIME_LIKE = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}")
+SAFE_SEGMENT = re.compile(r"^[A-Za-z0-9_@$.-]{1,64}$")
+
+
+class UsageError(Exception):
+    """Bad arguments or an input this tool must not read."""
+
+
+@dataclass(frozen=True, slots=True)
+class Finding:
+    code: str
+    severity: str  # "error" (record rejected), "inconsistency" (kept, reported), "fixed"
+    kind: str  # raw | event | ground-truth | unknown
+    source: str
+    path: str
+
+
+@dataclass
+class Report:
+    files: list[str] = field(default_factory=list)
+    read: int = 0
+    written: int = 0
+    rejected: int = 0
+    dropped_ground_truth: int = 0
+    by_kind: Counter[str] = field(default_factory=Counter)
+    findings: Counter[Finding] = field(default_factory=Counter)
+    locations: dict[Finding, list[str]] = field(default_factory=lambda: defaultdict(list))
+    redactions: Counter[tuple[str, str]] = field(default_factory=Counter)
+    schemas_missing: set[str] = field(default_factory=set)
+
+    def add(self, finding: Finding, where: str) -> None:
+        self.findings[finding] += 1
+        if len(self.locations[finding]) < MAX_LOCATIONS:
+            self.locations[finding].append(where)
+
+    @property
+    def errors(self) -> int:
+        return sum(n for f, n in self.findings.items() if f.severity == "error")
+
+
+# --- helpers -----------------------------------------------------------------------------------
+def safe_path(parts: Iterator[str | int] | list[str | int]) -> str:
+    """A JSON path for the report. Array indices collapse to `[]`; unsafe keys become `?`."""
+    out: list[str] = []
+    for part in parts:
+        if isinstance(part, int):
+            out.append("[]")
+        elif SAFE_SEGMENT.match(str(part)):
+            out.append(f".{part}" if out else str(part))
+        else:
+            out.append(".?" if out else "?")
+    return "".join(out).replace(".[]", "[]") or "(root)"
+
+
+def key_of(name: str) -> str:
+    return name.lower().replace("-", "_")
+
+
+def catalogue_names(path: Path = SCENARIO_CATALOGUE) -> tuple[str, ...]:
+    """Scenario names from the public catalogue. A name inside telemetry is a label leak."""
+    if not path.is_file():
+        return ()
+    return tuple(re.findall(r"name:\s*([a-z0-9][a-z0-9-]{3,})", path.read_text(encoding="utf-8")))
+
+
+def to_utc(text: str) -> tuple[str | None, str]:
+    """Convert an RFC 3339 timestamp to UTC `Z`. Returns (converted, status).
+
+    status: "utc" (already canonical), "offset" (converted), "no-zone", "malformed".
+    The fraction is kept to at most 6 digits (the canonical Timestamp allows 1-6).
+    """
+    match = RFC3339.match(text)
+    if not match:
+        return None, "malformed"
+    zone = match["zone"]
+    if zone is None:
+        return None, "no-zone"
+    if UTC_Z.match(text):
+        return text, "utc"
+    fraction = (match["fraction"] or "")[:7]
+    try:
+        moment = datetime.fromisoformat(f"{match['date']}T{match['clock']}{zone.upper()}")
+    except ValueError:
+        return None, "malformed"
+    converted = moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S") + fraction + "Z"
+    return converted, "offset"
+
+
+def classify_native_time(text: str) -> str | None:
+    """How a source-native timestamp differs from RFC 3339 UTC, or None if it does not."""
+    if UTC_Z.match(text):
+        return None
+    match = RFC3339.match(text)
+    if match is None:
+        return "data-time-nonstandard"  # e.g. "2026-12-01 09:00:00.000 UTC"
+    if match["zone"] is None:
+        return "data-time-no-zone"
+    return "data-time-offset" if match["zone"] not in {"Z", "z"} else "data-time-nonstandard"
+
+
+# --- redaction ---------------------------------------------------------------------------------
+class Redactor:
+    def __init__(self, names: tuple[str, ...]) -> None:
+        self._names = re.compile("|".join(map(re.escape, names))) if names else None
+
+    def value(self, text: str) -> bool:
+        return bool(SCENARIO_ID.search(text) or (self._names and self._names.search(text)))
+
+    def walk(self, node: Json, path: list[str | int], hits: list[tuple[str, str]]) -> Json:
+        if isinstance(node, dict):
+            kept: dict[str, Any] = {}
+            for name, child in node.items():
+                here = [*path, name]
+                if key_of(name) in LABEL_KEYS:
+                    hits.append(("label-key", safe_path(here)))
+                    continue
+                value = child
+                if name == "labels" and path[-1:] == ["metadata"] and isinstance(child, list):
+                    value = self._entries(child, here, hits)
+                kept[name] = self.walk(value, here, hits)
+            return kept
+        if isinstance(node, list):
+            return [self.walk(child, [*path, i], hits) for i, child in enumerate(node)]
+        if isinstance(node, str) and self.value(node):
+            hits.append(("label-value", safe_path(path)))
+            return REDACTED
+        return node
+
+    @staticmethod
+    def _entries(items: list[Any], here: list[str | int], hits: list[tuple[str, str]]) -> list[Any]:
+        kept = [x for x in items if not (isinstance(x, str) and LABEL_ENTRY.match(x))]
+        hits.extend(("label-entry", safe_path(here)) for _ in range(len(items) - len(kept)))
+        return kept
+
+    def record(self, record: dict[str, Any]) -> tuple[dict[str, Any], list[tuple[str, str]]]:
+        hits: list[tuple[str, str]] = []
+        top: dict[str, Any] = {}
+        for name, child in record.items():
+            lowered = name.lower()
+            is_extension_label = (
+                lowered.startswith("sentinel") and lowered not in SENTINEL_EXTENSIONS
+            )
+            if "specversion" in record and (is_extension_label or lowered in ENVELOPE_LABEL_KEYS):
+                hits.append(("label-extension", safe_path([name])))
+                continue
+            top[name] = child
+        return self.walk(top, [], hits), hits
+
+
+# --- checks ------------------------------------------------------------------------------------
+class Checker:
+    def __init__(self, canonical: dict[str, Any], source_dir: Path) -> None:
+        defs = canonical["$defs"]
+
+        def validator(ref: str) -> Draft202012Validator:
+            schema = {"$schema": canonical["$schema"], "$ref": f"#/$defs/{ref}", "$defs": defs}
+            return Draft202012Validator(schema)
+
+        self.raw = validator("RawRecord")
+        self.event = validator("ocsf.Event")
+        self.entity = validator("Entity")
+        self.indicator = validator("stix.Indicator")
+        self._source_dir = source_dir
+        self._sources: dict[str, Draft202012Validator | None] = {}
+
+    def source(self, name: str) -> Draft202012Validator | None:
+        if name not in self._sources:
+            path = self._source_dir / f"{name}.schema.json"
+            schema = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+            self._sources[name] = Draft202012Validator(schema) if schema else None
+        return self._sources[name]
+
+
+def kind_of(record: dict[str, Any]) -> str:
+    if GROUND_TRUTH_SHAPE & record.keys() or str(record.get("id", "")).startswith("scn--"):
+        return "ground-truth"
+    if "specversion" in record:
+        return "raw"
+    if "class_uid" in record:
+        return "event"
+    if str(record.get("id", "")).startswith("ent--"):
+        return "entity"
+    if record.get("spec_version") == "2.1" and record.get("type") == "indicator":
+        return "stix-indicator"
+    return "unknown"
+
+
+def check_other(
+    record: dict[str, Any], validator: Draft202012Validator, kind: str, report: Report, where: str
+) -> bool:
+    """Sentinel entities and STIX 2.1 indicators: validate against the canonical schema."""
+    keep = True
+    for error in validator.iter_errors(record):
+        report.add(
+            Finding(
+                f"{kind}-{error.validator}", "error", kind, "-", safe_path(error.absolute_path)
+            ),
+            where,
+        )
+        keep = False
+    return keep
+
+
+def envelope_time_to_utc(record: dict[str, Json], note: Callable[[str, str, str], None]) -> bool:
+    """Convert the CloudEvents `time` to UTC in place. False if it has no zone or is malformed."""
+    time = record.get("time")
+    if not isinstance(time, str):
+        return True  # absent or wrong type: the schema check reports it
+    converted, status = to_utc(time)
+    if status == "offset" and converted:
+        record["time"] = converted
+        note("envelope-time-converted-to-utc", "fixed", "time")
+    elif status in {"no-zone", "malformed"}:
+        note(f"envelope-time-{status}", "error", "time")
+        return False
+    return True
+
+
+def check_raw(
+    record: dict[str, Any], checker: Checker, report: Report, where: str, *, strict: bool
+) -> bool:
+    """Normalise `time` to UTC, then check the envelope and the source data. True = keep."""
+    match = RAW_TYPE.match(str(record.get("type", "")))
+    source = record.get("sentinelsourcetype") or (match.group(1) if match else "?")
+    source = source if isinstance(source, str) and SAFE_SEGMENT.match(source) else "?"
+
+    def note(code: str, severity: str, path: str) -> None:
+        report.add(Finding(code, severity, "raw", source, path), where)
+
+    keep = envelope_time_to_utc(record, note)
+    if match and record.get("sentinelsourcetype") is None:
+        note("envelope-missing-sentinelsourcetype", "inconsistency", "sentinelsourcetype")
+    elif match and record.get("sentinelsourcetype") != match.group(1):
+        note("envelope-sourcetype-disagrees-with-type", "error", "sentinelsourcetype")
+        keep = False
+    for name in record:
+        if name not in CLOUDEVENTS_CONTEXT and name not in SENTINEL_EXTENSIONS:
+            valid = EXTENSION_NAME.match(name)
+            note(
+                "envelope-unknown-extension" if valid else "envelope-invalid-attribute-name",
+                "inconsistency" if valid else "error",
+                safe_path([name]),
+            )
+            keep = keep and bool(valid)
+    for error in checker.raw.iter_errors(record):
+        # sentinelsourcetype is reported above with its own code.
+        if error.validator == "required" and "sentinelsourcetype" in error.message:
+            continue
+        note(f"envelope-{error.validator}", "error", safe_path(error.absolute_path))
+        keep = False
+
+    data = record.get("data")
+    if isinstance(data, dict) and source != "?":
+        validator = checker.source(source)
+        if validator is None:
+            report.schemas_missing.add(source)
+        else:
+            for error in validator.iter_errors(data):
+                where_in = safe_path(["data", *error.absolute_path])
+                note(f"data-{error.validator}", "error" if strict else "inconsistency", where_in)
+                keep = keep and not strict
+        for parts, value in walk_strings(data, ["data"]):
+            code = classify_native_time(value) if DATETIME_LIKE.match(value) else None
+            if code:
+                note(code, "inconsistency", safe_path(parts))
+    return keep
+
+
+def check_event(record: dict[str, Any], checker: Checker, report: Report, where: str) -> bool:
+    """OCSF base_event: normalise `time_dt` to UTC, check the arithmetic, validate the class."""
+    class_uid = record.get("class_uid")
+    source = f"class {class_uid}" if isinstance(class_uid, int) else "?"
+
+    def note(code: str, severity: str, path: str) -> None:
+        report.add(Finding(code, severity, "event", source, path), where)
+
+    keep = True
+    time_dt = record.get("time_dt")
+    if isinstance(time_dt, str):
+        converted, status = to_utc(time_dt)
+        if status == "offset" and converted:
+            record["time_dt"] = converted
+            note("event-time-dt-converted-to-utc", "fixed", "time_dt")
+        elif status in {"no-zone", "malformed"}:
+            note(f"event-time-dt-{status}", "error", "time_dt")
+            keep = False
+        if isinstance(record.get("time"), int) and status in {"utc", "offset"}:
+            instant = datetime.fromisoformat(str(record["time_dt"]))
+            if (instant - EPOCH) // timedelta(milliseconds=1) != record["time"]:
+                note("event-time-disagrees-with-time-dt", "error", "time")
+                keep = False
+    activity = record.get("activity_id")
+    if isinstance(class_uid, int) and isinstance(activity, int):
+        if record.get("type_uid") != class_uid * 100 + activity:
+            note("event-type-uid-arithmetic", "error", "type_uid")
+            keep = False
+        if record.get("category_uid") != (class_uid % 100_000) // 1000:
+            note("event-category-uid-arithmetic", "error", "category_uid")
+            keep = False
+    for error in checker.event.iter_errors(record):
+        note(f"event-{error.validator}", "error", safe_path(error.absolute_path))
+        keep = False
+    return keep
+
+
+def walk_strings(
+    node: Json,
+    path: list[str | int],
+) -> Iterator[tuple[list[str | int], str]]:
+    if isinstance(node, dict):
+        for name, child in node.items():
+            yield from walk_strings(child, [*path, name])
+    elif isinstance(node, list):
+        for i, child in enumerate(node):
+            yield from walk_strings(child, [*path, i])
+    elif isinstance(node, str):
+        yield path, node
+
+
+# --- input -------------------------------------------------------------------------------------
+def refuse_restricted(path: Path) -> None:
+    lowered = str(path.resolve()).lower().replace("-", "_")
+    if "ground_truth" in lowered or "groundtruth" in lowered:
+        raise UsageError(f"{path}: ground truth is restricted; this tool never reads it")
+
+
+def refuse_overwrite(out: Path, files: list[Path]) -> None:
+    if any(out.resolve() == f.resolve().parent for f in files):
+        raise UsageError("--out must not be an input directory")
+
+
+def expand(inputs: list[Path]) -> list[Path]:
+    files: list[Path] = []
+    for item in inputs:
+        refuse_restricted(item)
+        if item.is_dir():
+            found = sorted(p for p in item.rglob("*") if p.suffix in DATA_SUFFIXES and p.is_file())
+            for path in found:
+                refuse_restricted(path)
+            files.extend(found)
+        elif item.is_file():
+            files.append(item)
+        else:
+            raise UsageError(f"{item}: no such file or directory")
+    return files
+
+
+def records(path: Path) -> Iterator[tuple[int, Any]]:
+    """(line number, parsed value). A line that is not JSON yields (line, None)."""
+    if path.suffix == ".json":
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            yield 1, None
+            return
+        for item in value if isinstance(value, list) else [value]:
+            yield 1, item
+        return
+    with path.open("rb") as handle:
+        for number, line in enumerate(handle, start=1):
+            if not line.strip():
+                continue
+            if len(line) > MAX_LINE_BYTES:
+                yield number, ...
+                continue
+            try:
+                yield number, json.loads(line)
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                yield number, None
+
+
+# --- run ---------------------------------------------------------------------------------------
+def process(
+    files: list[Path],
+    *,
+    out_dir: Path | None,
+    checker: Checker,
+    redactor: Redactor,
+    strict: bool,
+    base: Path,
+) -> Report:
+    report = Report()
+    for path in files:
+        label = relative(path, base)
+        report.files.append(label)
+        clean: list[str] = []
+        for number, record in records(path):
+            report.read += 1
+            where = f"{label}:{number}"
+            if record is ... or not isinstance(record, dict):
+                code = "record-oversized" if record is ... else "record-not-a-json-object"
+                report.add(Finding(code, "error", "unknown", "?", "(root)"), where)
+                report.rejected += 1
+                continue
+            kind = kind_of(record)
+            report.by_kind[kind] += 1
+            if kind == "ground-truth":
+                report.dropped_ground_truth += 1
+                report.redactions[("ground-truth-document", "(root)")] += 1
+                continue
+            redacted, hits = redactor.record(record)
+            report.redactions.update(hits)
+            if kind == "raw":
+                keep = check_raw(redacted, checker, report, where, strict=strict)
+            elif kind == "event":
+                keep = check_event(redacted, checker, report, where)
+            elif kind == "entity":
+                keep = check_other(redacted, checker.entity, kind, report, where)
+            elif kind == "stix-indicator":
+                keep = check_other(redacted, checker.indicator, kind, report, where)
+            else:
+                report.add(Finding("record-unknown-kind", "error", "unknown", "?", "(root)"), where)
+                keep = False
+            if keep:
+                clean.append(json.dumps(redacted, ensure_ascii=False, separators=(",", ":")))
+                report.written += 1
+            else:
+                report.rejected += 1
+        if out_dir is not None and clean:
+            target = out_dir / Path(label).with_suffix(".ndjson")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("".join(f"{line}\n" for line in clean), encoding="utf-8")
+    return report
+
+
+def relative(path: Path, base: Path) -> str:
+    try:
+        return path.resolve().relative_to(base.resolve()).as_posix()
+    except ValueError:
+        return path.name
+
+
+def render(report: Report, *, now: datetime, out_dir: Path | None, strict: bool) -> str:
+    stamp = now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    lines = [
+        f"# Schema inconsistency report, {stamp}",
+        "",
+        "Generated by `scripts/data/process_dataset.py`. It records codes, counts, field paths and",
+        "line numbers only, never a field value: event content is hostile and may carry labels.",
+        "",
+        "## Base",
+        "- Raw records: CloudEvents 1.0 `RawRecord` (`schemas/udm/v2`), `time` in RFC 3339 UTC,",
+        "  and `data` against `data-model/v1/sources/<source>.schema.json`.",
+        "- Normalised events: OCSF 1.10.0 `base_event`, Sentinel profile (`ocsf.Event`).",
+        "- Entities and intel: Sentinel `Entity` and STIX 2.1 `indicator` (`schemas/udm/v2`).",
+        "- Ground-truth documents (`Scenario`) are dropped whole; they never pass along.",
+        "- Sentinel-owned timestamps are converted to UTC; a timestamp without a zone is rejected,",
+        "  never guessed. Source-native timestamps in `data` are kept and reported below.",
+        "",
+        "## Summary",
+        "| | |",
+        "|---|---|",
+        f"| Files | {len(report.files)} |",
+        f"| Records read | {report.read} |",
+        f"| Records written | {report.written if out_dir else 'none (check only)'} |",
+        f"| Records rejected | {report.rejected} |",
+        f"| Ground-truth documents dropped | {report.dropped_ground_truth} |",
+        f"| Label redactions | {sum(report.redactions.values()) - report.dropped_ground_truth} |",
+        f"| Data checked strictly | {'yes' if strict else 'no'} |",
+        "",
+        "Records by kind: "
+        + (", ".join(f"{k} {n}" for k, n in sorted(report.by_kind.items())) or "none"),
+        "",
+    ]
+    order = {"error": 0, "inconsistency": 1, "fixed": 2}
+    findings = sorted(
+        report.findings.items(),
+        key=lambda item: (
+            order[item[0].severity],
+            item[0].kind,
+            item[0].source,
+            item[0].code,
+            item[0].path,
+        ),
+    )
+    lines += ["## Inconsistencies", ""]
+    if findings:
+        lines += [
+            "| Severity | Kind | Source | Code | Field | Count | First locations |",
+            "|---|---|---|---|---|---|---|",
+        ]
+        for finding, count in findings:
+            where = ", ".join(report.locations[finding])
+            lines.append(
+                f"| {finding.severity} | {finding.kind} | {finding.source} | `{finding.code}` "
+                f"| `{finding.path}` | {count} | {where} |"
+            )
+    else:
+        lines.append("None. Every record matches the base.")
+    lines.append("")
+    if report.schemas_missing:
+        lines += [
+            "## Sources without an input contract",
+            "`data` was not checked for: "
+            + ", ".join(f"`{s}`" for s in sorted(report.schemas_missing))
+            + " (no `data-model/v1/sources/<source>.schema.json`).",
+            "",
+        ]
+    lines += ["## Redactions", ""]
+    if report.redactions:
+        lines += ["| What | Field | Count |", "|---|---|---|"]
+        for (what, path), count in sorted(report.redactions.items()):
+            lines.append(f"| {what} | `{path}` | {count} |")
+    else:
+        lines.append("None. No label material was found.")
+    lines += [
+        "",
+        "## Codes",
+        "- `error`: the record breaks the base and was not written.",
+        "- `inconsistency`: the record was written; the difference needs a decision (fix the",
+        "  source, or teach its normaliser the format).",
+        "- `fixed`: the tool corrected it (a timestamp offset converted to UTC).",
+        "- `data-time-*`: a source-native timestamp that is not RFC 3339 UTC. Its normaliser must",
+        "  convert it to UTC (`no-zone`: the source's documented zone; `offset`/`nonstandard`:",
+        "  parse and convert).",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("inputs", nargs="+", type=Path, help="data files or directories")
+    parser.add_argument("--out", type=Path, help="write redacted, UTC-normalised records here")
+    parser.add_argument("--report-dir", type=Path, default=DEFAULT_REPORT_DIR)
+    parser.add_argument("--source-schemas", type=Path, default=SOURCE_SCHEMAS)
+    parser.add_argument(
+        "--strict", action="store_true", help="reject records whose data breaks the source contract"
+    )
+    args = parser.parse_args(argv)
+    now = now or datetime.now(UTC)
+    try:
+        files = expand(args.inputs)
+        if args.out is not None:
+            refuse_restricted(args.out)
+            refuse_overwrite(args.out, files)
+    except UsageError as error:
+        sys.stderr.write(f"error: {error}\n")
+        return 2
+    canonical = json.loads(CANONICAL.read_text(encoding="utf-8"))
+    report = process(
+        files,
+        out_dir=args.out,
+        checker=Checker(canonical, args.source_schemas),
+        redactor=Redactor(catalogue_names()),
+        strict=args.strict,
+        base=Path.cwd(),
+    )
+    args.report_dir.mkdir(parents=True, exist_ok=True)
+    report_path = (
+        args.report_dir / f"schema-inconsistency-{now.astimezone(UTC):%Y-%m-%dT%H%M%SZ}.md"
+    )
+    report_path.write_text(
+        render(report, now=now, out_dir=args.out, strict=args.strict), encoding="utf-8"
+    )
+    labels_left = args.out is None and bool(report.redactions)
+    sys.stdout.write(
+        f"{report.read} read, {report.written} clean, {report.rejected} rejected, "
+        f"{sum(report.redactions.values())} redactions; "
+        f"report: {relative(report_path, Path.cwd())}\n"
+    )
+    return 1 if report.rejected or labels_left else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
