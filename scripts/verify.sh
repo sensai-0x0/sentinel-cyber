@@ -107,6 +107,15 @@ if [[ "$scope" == all || "$scope" == data ]]; then
       && uv run --quiet python scripts/fingerprints/check_rules.py
   }
   run "fingerprints"     fingerprints
+  # One name per detection loop, spelled per language (ADR 0010): inner, middle, outer.
+  loops() {
+    uv run --quiet ruff check scripts/vocabulary \
+      && uv run --quiet ruff format --check scripts/vocabulary \
+      && uv run --quiet mypy --strict scripts/vocabulary/check_loops.py scripts/vocabulary/tests \
+      && uv run --quiet pytest -q -p no:cacheprovider scripts/vocabulary/tests \
+      && uv run --quiet python scripts/vocabulary/check_loops.py
+  }
+  run "loop vocabulary"  loops
   run "data-model vectors"  python3 -I scripts/data_model/check_vectors.py
   run "data-model mappings" uv run --quiet --isolated --no-project --with "pyyaml==6.0.3" \
     -- python -I scripts/data_model/check_mappings.py
