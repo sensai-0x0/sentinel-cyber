@@ -74,6 +74,7 @@ async fn a_hung_record_trips_the_watchdog_and_the_run_ends_stalled() {
     assert!(
         !health
             .not_ready(tokio::time::Instant::now(), &ReadinessConfig::default())
-            .is_empty()
+            .is_empty(),
+        "expected a non-empty value"
     );
 }

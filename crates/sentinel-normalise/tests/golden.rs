@@ -302,7 +302,8 @@ fn source_timestamps_with_an_offset_are_normalised_to_utc() {
         chrono::DateTime::parse_from_rfc3339(time_dt).unwrap(),
         chrono::DateTime::parse_from_rfc3339(&original).unwrap()
     );
-    assert!(schema_errors(&converted).is_empty());
+    let unexpected = schema_errors(&converted);
+    assert!(unexpected.is_empty(), "expected none, got {unexpected:?}");
 }
 
 #[test]

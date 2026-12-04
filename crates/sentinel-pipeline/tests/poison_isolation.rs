@@ -120,7 +120,8 @@ async fn a_suspect_record_is_committed_alone_between_its_neighbours() {
     );
     // A suspect that succeeds continues normally.
     assert_eq!(report.sink.confirmed().len(), 200);
-    assert!(report.sink.dead_letters().is_empty());
+    let unexpected = report.sink.dead_letters();
+    assert!(unexpected.is_empty(), "expected none, got {unexpected:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -107,21 +107,17 @@ fn lsass_opened_for_reading_hits_and_query_only_access_does_not() {
         [T]
     );
     // PROCESS_QUERY_LIMITED_INFORMATION alone cannot read memory.
-    assert!(
-        hits_of(
-            "sysmon/10-process-access",
-            &[("GrantedAccess", s("0x1000"))]
-        )
-        .is_empty()
+    let unexpected = hits_of(
+        "sysmon/10-process-access",
+        &[("GrantedAccess", s("0x1000"))],
     );
+    assert!(unexpected.is_empty(), "expected none, got {unexpected:?}");
     // The same rights on another target are not this threat.
-    assert!(
-        hits_of(
-            "sysmon/10-process-access",
-            &[("TargetImage", s("C:\\Windows\\System32\\svchost.exe"))]
-        )
-        .is_empty()
+    let unexpected = hits_of(
+        "sysmon/10-process-access",
+        &[("TargetImage", s("C:\\Windows\\System32\\svchost.exe"))],
     );
+    assert!(unexpected.is_empty(), "expected none, got {unexpected:?}");
     // Case and path do not hide lsass.
     assert_eq!(
         hits_of(
@@ -163,28 +159,25 @@ fn encoded_powershell_hits_in_every_spelling_and_plain_powershell_does_not() {
         [T]
     );
     // The record as published (a browser) and ordinary PowerShell do not hit.
-    assert!(hits_on(process_create(), &[]).is_empty());
-    assert!(
-        hits_on(
-            process_create(),
-            &[
-                ("Image", s(ps)),
-                (
-                    "CommandLine",
-                    s("powershell.exe -ExecutionPolicy Bypass -File C:\\ops\\backup.ps1")
-                )
-            ]
-        )
-        .is_empty()
+    let unexpected = hits_on(process_create(), &[]);
+    assert!(unexpected.is_empty(), "expected none, got {unexpected:?}");
+    let unexpected = hits_on(
+        process_create(),
+        &[
+            ("Image", s(ps)),
+            (
+                "CommandLine",
+                s("powershell.exe -ExecutionPolicy Bypass -File C:\\ops\\backup.ps1"),
+            ),
+        ],
     );
+    assert!(unexpected.is_empty(), "expected none, got {unexpected:?}");
     // An encoded-looking switch on another program is not PowerShell.
-    assert!(
-        hits_on(
-            process_create(),
-            &[("CommandLine", s("python.exe -enc SQBFAFgA"))]
-        )
-        .is_empty()
+    let unexpected = hits_on(
+        process_create(),
+        &[("CommandLine", s("python.exe -enc SQBFAFgA"))],
     );
+    assert!(unexpected.is_empty(), "expected none, got {unexpected:?}");
 }
 
 #[test]
@@ -218,7 +211,8 @@ fn admin_and_drive_shares_hit_and_ordinary_shares_do_not() {
 #[test]
 fn services_that_run_shells_or_live_in_odd_places_hit_and_a_vendor_service_does_not() {
     use KnownThreat::SuspiciousServiceInstall as T;
-    assert!(hits_of("windows-security/7045-service-installed", &[]).is_empty());
+    let unexpected = hits_of("windows-security/7045-service-installed", &[]);
+    assert!(unexpected.is_empty(), "expected none, got {unexpected:?}");
     for image in [
         "%COMSPEC% /Q /c echo cd > \\\\127.0.0.1\\C$\\__output 2>&1",
         "C:\\Users\\Public\\svc.exe",
@@ -241,7 +235,8 @@ fn ntlm_network_logons_by_people_hit_and_everything_else_does_not() {
     use KnownThreat::NtlmNetworkLogon as T;
     let ntlm = ("AuthenticationPackageName", s("NTLM"));
     // As published: Kerberos is not NTLM.
-    assert!(hits_on(network_logon(), &[]).is_empty());
+    let unexpected = hits_on(network_logon(), &[]);
+    assert!(unexpected.is_empty(), "expected none, got {unexpected:?}");
     assert_eq!(hits_on(network_logon(), std::slice::from_ref(&ntlm)), [T]);
     // Machine accounts and anonymous sessions use NTLM all day.
     for user in ["AU-SIM-WIN-189$", "ANONYMOUS LOGON"] {
@@ -255,7 +250,8 @@ fn ntlm_network_logons_by_people_hit_and_everything_else_does_not() {
         );
     }
     // An interactive logon over NTLM is not a network logon.
-    assert!(hits_on(network_logon(), &[ntlm, ("LogonType", Value::from(2))]).is_empty());
+    let unexpected = hits_on(network_logon(), &[ntlm, ("LogonType", Value::from(2))]);
+    assert!(unexpected.is_empty(), "expected none, got {unexpected:?}");
 }
 
 #[test]
@@ -294,7 +290,7 @@ fn the_reference_scenario_flows_through_normalise_then_stubs() {
         let found: Vec<_> = stub_matches(&event).collect();
         for hit in &found {
             assert_eq!(hit.event_id, &event.base().metadata.uid);
-            assert!(!hit.reason.is_empty());
+            assert!(!hit.reason.is_empty(), "expected a non-empty value");
         }
         matched += usize::from(!found.is_empty());
     }
@@ -360,5 +356,6 @@ fn detection_audit_regressions_through_the_normaliser() {
     // L4 is not fixed here: data-model v1 maps AuthenticationPackageName exactly
     // (`data-model/v1/mappings/windows-security.yaml`), so `ntlm` is Other (99) and the stub does
     // not see NTLM. Windows itself writes `NTLM`; changing the lookup is a contract change.
-    assert!(hits_on(network_logon(), &[("AuthenticationPackageName", s("ntlm"))]).is_empty());
+    let unexpected = hits_on(network_logon(), &[("AuthenticationPackageName", s("ntlm"))]);
+    assert!(unexpected.is_empty(), "expected none, got {unexpected:?}");
 }

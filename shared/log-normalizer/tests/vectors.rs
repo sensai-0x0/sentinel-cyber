@@ -71,7 +71,7 @@ fn resource_errors_do_not_echo_the_value() {
             .err()
             .map(|e| e.to_string())
             .unwrap_or_default();
-        assert!(!err.is_empty());
+        assert!(!err.is_empty(), "expected a non-empty value");
         assert!(
             !err.contains("Bad Name") && !err.contains("ignore"),
             "{err}"
