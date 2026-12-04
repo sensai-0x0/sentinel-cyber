@@ -832,3 +832,34 @@ def test_output_paths_under_ground_truth_are_refused(
         argv = [str(data), "--report-dir", str(tmp_path / "r"), flag, str(target)]
         assert pd.main(argv, now=NOW) == 2
         assert not target.exists()
+
+
+# --- re-review M-A: numbers that overflow to infinity -----------------------------------------
+def _lines(tmp_path: Path, lines: list[str], *extra: str) -> tuple[int, str, list[str]]:
+    data = tmp_path / "in" / "data.ndjson"
+    data.parent.mkdir(parents=True, exist_ok=True)
+    data.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+    out = tmp_path / "out"
+    code = pd.main(
+        [str(data), "--out", str(out), "--report-dir", str(tmp_path / "reports"), *extra], now=NOW
+    )
+    written = list(out.rglob("*.ndjson"))
+    return code, _report_of(tmp_path), written[0].read_text().splitlines() if written else []
+
+
+@pytest.mark.parametrize("number", ["1e400", "-1e400", "1.5e999"])
+def test_numbers_that_overflow_are_rejected(tmp_path: Path, number: str) -> None:
+    raw = json.dumps(RAW)
+    top = raw.replace('"record_id": 1001', f'"record_id": {number}')
+    embedded = copy.deepcopy(EVENT)
+    embedded["raw_data"] = embedded["raw_data"].replace('"record_id":1001', f'"record_id":{number}')
+    assert top != raw and embedded["raw_data"] != EVENT["raw_data"]
+    code, report, written = _lines(tmp_path, [top, json.dumps(embedded), raw])
+    assert (code, len(written)) == (1, 1)
+    assert "record-non-finite-number" in report
+    assert "Infinity" not in "".join(written)
+
+
+def test_output_is_never_written_with_non_finite_numbers() -> None:
+    with pytest.raises(ValueError, match="Out of range float"):
+        pd.dump_line({"x": float("inf")})

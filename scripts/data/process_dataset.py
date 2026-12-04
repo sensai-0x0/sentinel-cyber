@@ -46,6 +46,7 @@ import binascii
 import contextlib
 import importlib
 import json
+import math
 import os
 import re
 import sys
@@ -636,7 +637,7 @@ class Redactor:
                 redacted = self.walk(embedded, path, inner, in_source=in_source)
                 if inner:
                     hits.extend(inner)
-                    return json.dumps(redacted, ensure_ascii=False, separators=(",", ":"))
+                    return dump_line(redacted)
         if self.value(text):
             hits.append(("label-value", self.paths(path)))
             return REDACTED
@@ -896,15 +897,29 @@ def unpaired(text: str) -> None:
         raise RecordError("record-lone-surrogate") from None
 
 
+def dump_line(value: Json) -> str:
+    """Compact JSON; `allow_nan=False` so a non-finite number can never be written."""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
 def reject_constant(_: str) -> Json:
     """`NaN`/`Infinity` are not JSON; the writer would emit them and break every reader."""
     raise ValueError
 
 
+def finite_float(text: str) -> float:
+    """A JSON number that overflows (`1e400`) is infinity in Python and `Infinity` when written:
+    not JSON. The record is refused rather than passed along."""
+    value = float(text)
+    if not math.isfinite(value):
+        raise RecordError("record-non-finite-number")
+    return value
+
+
 def parse_json(text: str | bytes) -> Json:
     """json.loads that raises only ValueError or RecordError (`RecursionError` included)."""
     try:
-        return json.loads(text, parse_constant=reject_constant)
+        return json.loads(text, parse_constant=reject_constant, parse_float=finite_float)
     except RecursionError:
         raise RecordError("record-too-deep") from None
 
@@ -1197,7 +1212,7 @@ def handle_record(
         keep = False
     for what, path in hits:
         report.add_redaction(what, path)
-    return json.dumps(redacted, ensure_ascii=False, separators=(",", ":")) if keep else None
+    return dump_line(redacted) if keep else None
 
 
 def relative(path: Path, base: Path) -> str:
