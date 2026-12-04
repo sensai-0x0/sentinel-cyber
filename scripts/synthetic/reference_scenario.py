@@ -45,6 +45,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from class_examples import EXAMPLES as CLASS_EXAMPLES
+from observable_types import OBSERVABLE, observable, observable_kind
 from udm_ids import (
     NAMESPACE,
     analysis_id,
@@ -92,15 +93,6 @@ SEVERITY = {
     4: "High",
     5: "Critical",
 }
-OBSERVABLE = {
-    "host": (1, "Hostname"),
-    "ip": (2, "IP Address"),
-    "user": (4, "User Name"),
-    "file": (8, "Hash"),
-    "service": (10, "Resource UID"),
-    "process": (25, "Process"),
-}
-
 TACTICS = {
     "execution": ("TA0002", "Execution"),
     "persistence": ("TA0003", "Persistence"),
@@ -206,8 +198,7 @@ def obs(
     if not key:
         return None
     entity(kind, key, **attributes)
-    type_id, type_name = OBSERVABLE[kind]
-    return {"name": path, "type_id": type_id, "type": type_name, "value": key}
+    return observable(path, kind, key)
 
 
 def observe(ev: dict[str, Any], *observables: dict[str, Any] | None) -> None:
@@ -1249,10 +1240,21 @@ def step(technique: str, f: dict[str, Any]) -> dict[str, Any]:
 
 
 member_events = [ev_by_id[e] for e in ATTACK_EVENTS]
-OBS_KIND = {type_id: kind for kind, (type_id, _) in OBSERVABLE.items()}
+
+
+def obs_kind(o: dict[str, Any]) -> str:
+    """The entity type of an event observable, from its (name, type_id) (ADR 0012 §4)."""
+    kind = observable_kind(o["name"], o["type_id"])
+    if kind is None:
+        raise ValueError(
+            f"observable {o['name']!r} (type_id {o['type_id']}) derives no entity type"
+        )
+    return kind
+
+
 member_entity_ids = sorted(
     {
-        ent_of(OBS_KIND[o["type_id"]], o["value"])
+        ent_of(obs_kind(o), o["value"])
         for e in member_events
         for o in e["observables"]
     }

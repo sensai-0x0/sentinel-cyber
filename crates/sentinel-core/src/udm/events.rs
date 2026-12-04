@@ -537,7 +537,8 @@ mod tests {
         let OcsfEvent::Dns(dns) = parse(DNS) else {
             panic!("4003 is DNS Activity")
         };
-        assert_eq!(dns.activity_id, DnsActivityId::RESPONSE);
+        // Sysmon 22 is Traffic (6): the query and its results in one record (sysmon.yaml).
+        assert_eq!(dns.activity_id, DnsActivityId::TRAFFIC);
         assert_eq!(dns.query.hostname, "updates.vendor.example");
         assert_eq!(dns.answers.as_deref().map(<[_]>::len), Some(1));
 

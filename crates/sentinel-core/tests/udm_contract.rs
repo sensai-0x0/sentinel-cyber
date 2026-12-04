@@ -16,9 +16,9 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use sentinel_core::udm::{
-    AnalysisNote, DetectionFinding, DetectionLoop, Entity, IncidentBundle, IncidentFinding,
-    IncidentMessage, Indicator, ObjectKind, OcsfEvent, RawEventType, RawRecord, Scenario,
-    check_wire,
+    AnalysisNote, DetectionFinding, DetectionLoop, Entity, EntityType, IncidentBundle,
+    IncidentFinding, IncidentMessage, Indicator, OBSERVABLE_TYPES, ObjectKind, OcsfEvent,
+    RawEventType, RawRecord, Scenario, check_wire, entity_type_of_observable,
 };
 use sentinel_core::{OCSF_VERSION, UDM_VERSION};
 
@@ -612,6 +612,217 @@ fn analysis_notes_come_from_the_inner_or_middle_loop() {
     assert!(DetectionLoop::Inner.may_annotate_incidents());
     assert!(DetectionLoop::Middle.may_annotate_incidents());
     assert!(!DetectionLoop::Outer.may_annotate_incidents());
+}
+
+/// `(type_id, caption, sorted names)` of each entity type, keyed by its wire name.
+type ObservableTable = std::collections::BTreeMap<String, (i64, String, Vec<String>)>;
+
+/// The table as `schemas/udm/v2/entity-observable-types.json` writes it (ADR 0012 §5).
+fn observable_table_from_json(file: &Value) -> ObservableTable {
+    let rows = file["entity_types"]
+        .as_object()
+        .expect("entity_types is an object");
+    rows.iter()
+        .map(|(entity, row)| {
+            let row = row.as_object().expect("each row is an object");
+            let mut keys: Vec<&str> = row.keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            assert!(
+                keys == ["caption", "type_id"] || keys == ["caption", "names", "type_id"],
+                "{entity}: unexpected keys {keys:?}"
+            );
+            let mut names: Vec<String> = row
+                .get("names")
+                .map(|n| {
+                    n.as_array()
+                        .expect("names is an array")
+                        .iter()
+                        .map(|s| s.as_str().expect("a name is a string").to_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+            names.sort();
+            let type_id = row["type_id"].as_i64().expect("type_id is an integer");
+            let caption = row["caption"].as_str().expect("caption is a string");
+            (entity.clone(), (type_id, caption.to_owned(), names))
+        })
+        .collect()
+}
+
+/// The table as `sentinel_core::udm::OBSERVABLE_TYPES` holds it.
+fn observable_table_from_rust() -> ObservableTable {
+    OBSERVABLE_TYPES
+        .iter()
+        .map(|row| {
+            let mut names: Vec<String> = row.names.iter().map(|&n| n.to_owned()).collect();
+            names.sort();
+            (
+                row.entity_type.as_str().to_owned(),
+                (row.type_id, row.caption.to_owned(), names),
+            )
+        })
+        .collect()
+}
+
+/// An in-memory edit of the Rust side of the table.
+type TableEdit = fn(&mut ObservableTable);
+
+fn observable_types_file() -> Value {
+    read_json(&repo().join("schemas/udm/v2/entity-observable-types.json"))
+}
+
+/// ADR 0012 §5: the Rust table and the contract file are the same table. Editing either side
+/// alone (a `type_id`, a caption, a name, a row) fails here.
+#[test]
+fn observable_type_table_matches_the_contract_file() {
+    let file = observable_types_file();
+    assert_eq!(file["ocsf_version"], OCSF_VERSION);
+    assert_eq!(
+        observable_table_from_json(&file),
+        observable_table_from_rust(),
+        "schemas/udm/v2/entity-observable-types.json and sentinel_core::udm::OBSERVABLE_TYPES differ; \
+         change both in one commit (/contract-change)"
+    );
+    // Every entity type in the file is a schema EntityType, and an entity type the file omits
+    // has no observable type.
+    let s = schema();
+    let schema_types: Vec<&str> = s["$defs"]["EntityType"]["enum"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    let rust_types: Vec<&str> = EntityType::ALL.iter().map(|t| t.as_str()).collect();
+    assert_eq!(schema_types, rust_types);
+    for t in EntityType::ALL {
+        let in_file = file["entity_types"].get(t.as_str()).is_some();
+        assert_eq!(t.observable_type().is_some(), in_file, "{t:?}");
+    }
+}
+
+/// The drift check itself: one side changed alone is caught.
+#[test]
+fn observable_type_table_drift_on_either_side_is_caught() {
+    use Mutation::{Remove, Set};
+    let file = observable_types_file();
+    let rust = observable_table_from_rust();
+    assert_eq!(observable_table_from_json(&file), rust);
+    // The file edited alone.
+    let mutations: [(&str, Mutation); 5] = [
+        (
+            "a type_id",
+            Set("/entity_types/cloud_resource/type_id", json!(99)),
+        ),
+        ("a caption", Set("/entity_types/url/caption", json!("URL"))),
+        (
+            "a name",
+            Set("/entity_types/domain/names", json!(["query.hostname"])),
+        ),
+        ("a row", Remove("/entity_types/cloud_resource")),
+        (
+            "a new row",
+            Set(
+                "/entity_types/email_address",
+                json!({"type_id": 5, "caption": "Email Address"}),
+            ),
+        ),
+    ];
+    for (what, mutation) in mutations {
+        let mut edited = file.clone();
+        match mutation {
+            Set(pointer, value) => set(&mut edited, pointer, value),
+            Remove(pointer) => remove(&mut edited, pointer),
+        }
+        assert_ne!(
+            observable_table_from_json(&edited),
+            rust,
+            "editing {what} in the file alone was not caught"
+        );
+    }
+    // The Rust table edited alone.
+    let from_file = observable_table_from_json(&file);
+    let edits: [(&str, TableEdit); 5] = [
+        ("a type_id", |t| {
+            t.get_mut("cloud_resource").unwrap().0 = 99;
+        }),
+        ("a caption", |t| {
+            t.get_mut("url").unwrap().1 = "URL".to_owned();
+        }),
+        ("a name", |t| {
+            t.get_mut("domain").unwrap().2.pop();
+        }),
+        ("a row", |t| {
+            t.remove("cloud_resource");
+        }),
+        ("a new row", |t| {
+            t.insert(
+                "email_address".to_owned(),
+                (5, "Email Address".to_owned(), Vec::new()),
+            );
+        }),
+    ];
+    for (what, edit) in edits {
+        let mut edited = rust.clone();
+        edit(&mut edited);
+        assert_ne!(
+            from_file, edited,
+            "editing {what} in the Rust table alone was not caught"
+        );
+    }
+}
+
+/// Every observable in every example and scenario event derives an entity type from
+/// (`name`, `type_id`) whose row has that `type_id` (ADR 0012 §3, §4): the names are the
+/// mappings' names.
+#[test]
+fn every_committed_observable_derives_its_entity_type() {
+    let mut events: Vec<(String, Value)> = EXAMPLES
+        .iter()
+        .filter(|(_, kind)| *kind == ObjectKind::Event)
+        .map(|(name, _)| {
+            let (v, origin) = example(name);
+            (origin, v)
+        })
+        .collect();
+    // Events embedded in the bundle and the incident message.
+    for (name, pointer) in [
+        ("incident-bundle.json", "/events"),
+        ("incident-message.json", "/data/events"),
+    ] {
+        let (v, origin) = example(name);
+        for (n, ev) in v
+            .pointer(pointer)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+        {
+            events.push((format!("{origin}{pointer}/{n}"), ev.clone()));
+        }
+    }
+    let root = repo().join("siem/incoming/synthetic/scenarios");
+    for entry in fs::read_dir(&root).unwrap() {
+        let path = entry.unwrap().path().join("events.ndjson");
+        if path.is_file() {
+            for (n, line) in ndjson(&path).into_iter().enumerate() {
+                events.push((format!("{}:{}", path.display(), n + 1), line));
+            }
+        }
+    }
+    assert_ne!(events.len(), 0, "no committed events found");
+    for (origin, ev) in events {
+        for o in ev["observables"].as_array().into_iter().flatten() {
+            let name = o["name"].as_str().unwrap();
+            let type_id = o["type_id"].as_i64().unwrap();
+            let derived = entity_type_of_observable(name, type_id).unwrap_or_else(|| {
+                panic!("{origin}: an observable (type {type_id}) derives no entity type")
+            });
+            let (row_type, caption) = derived.observable_type().unwrap();
+            assert_eq!(row_type, type_id, "{origin}: {name}");
+            assert_eq!(o["type"], caption, "{origin}: {name}");
+        }
+    }
 }
 
 #[test]
