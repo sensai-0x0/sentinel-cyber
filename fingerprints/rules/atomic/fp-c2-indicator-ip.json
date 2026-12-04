@@ -1,0 +1,16 @@
+{
+  "id": "fp-c2-indicator-ip",
+  "version": 2,
+  "layer": "atomic",
+  "title": "Connection to a known C2 address",
+  "description": "The destination IP of a network connection equals the value of an IPv4 or IPv6 indicator in the intel feed.",
+  "attack": [{ "technique": "T1071.001", "tactic": "TA0011" }],
+  "confidence": 90,
+  "severity_floor": "high",
+  "references": ["https://attack.mitre.org/techniques/T1071/001"],
+  "atomic": {
+    "fields": ["dst_endpoint.ip"],
+    "indicator_types": ["ipv4-addr", "ipv6-addr"]
+  },
+  "step_only": false
+}
