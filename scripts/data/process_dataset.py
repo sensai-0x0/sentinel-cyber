@@ -710,13 +710,15 @@ class Checker:
         """The input contract for a source type, or None (also for a name that is not one)."""
         if not SOURCE_TYPE.match(name):
             return None
-        if name not in self._sources:
-            path = self._source_dir / f"{name}.schema.json"
-            schema = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
-            self._sources[name] = (
-                Draft202012Validator(schema, format_checker=FORMAT_CHECKER) if schema else None
-            )
-        return self._sources[name]
+        if name in self._sources:
+            return self._sources[name]
+        path = self._source_dir / f"{name}.schema.json"
+        schema = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+        validator = Draft202012Validator(schema, format_checker=FORMAT_CHECKER) if schema else None
+        # The name is input: cache contracts, but not an unbounded number of misses.
+        if validator is not None or len(self._sources) < MAX_FINDINGS:
+            self._sources[name] = validator
+        return validator
 
 
 def kind_of(record: dict[str, Any]) -> str:
