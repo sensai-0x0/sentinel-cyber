@@ -113,29 +113,57 @@ impl Default for WatchdogConfig {
     }
 }
 
-/// The byte budget for records in flight (security review of plan 0007 P1, M2).
+/// The byte budget for what the pipeline holds in flight (security review of plan 0007 P1, M2,
+/// and its re-review, M-a).
 ///
-/// A segment takes its records' body bytes from the budget when it is dispatched and gives them
-/// back when its epoch commits (or when the run drops it), so the bodies the pipeline holds, and
-/// the outputs and dead letters made from them, stay within `max_bytes` whatever the record count.
-/// It must be at least `ClassifyPolicy::max_record_bytes`, so one record always fits, and a
-/// source batch larger than the budget is cut into segments that each fit.
+/// **What it bounds.** A segment is charged `body bytes × (1 + output_factor)`
+/// ([`InflightConfig::charge`]) when it is dispatched and gives the charge back when its epoch
+/// commits (or when the run drops it). The charge covers the record bodies, the dead letters made
+/// from them (a dead letter keeps its body) and the outputs, as long as no output holds more than
+/// `1 + output_factor` times its record's bytes. A source batch is cut so that each segment's
+/// charge fits the budget, and `max_bytes` must hold the charge of one record of
+/// `ClassifyPolicy::max_record_bytes`, so the charges in flight never exceed `max_bytes`.
 ///
-/// Records a source has read but not dispatched are outside this budget: the AMQP source holds
-/// up to `prefetch` unacked deliveries, so its buffer can reach `prefetch × max_record_bytes`
-/// (4096 × 4 MiB = 16 GiB at the defaults). Size the container for `max_bytes` plus that, or
-/// lower `prefetch` until the product fits.
+/// **The factor is a documented estimate, not a measurement.** Outputs are not sized at run time.
+/// The default, 32, covers the default normalisers' worst retained output measured: 22× the
+/// record for an `event_data` array of zeros (13× for 100 000 small keys, 7× for a long
+/// `ParentImage`, which is copied into several fields). By construction a 2-byte JSON array
+/// element becomes a 32-byte `serde_json::Value` (with up to 2× vector headroom, about 32×), plus
+/// 1× for `raw_data`. An output above its factor is neither refused nor measured: the budget then
+/// undercounts by the difference. Raise the factor for a per-event function that amplifies more;
+/// 0 charges record bodies only, which suits a function whose outputs are small and fixed.
+///
+/// **What it does not bound.**
+/// - Read-ahead: records a source has read but not dispatched. The source task holds the rest of
+///   at most one source batch (`batch.max_records` records) while it waits for budget. An AMQP
+///   source also holds up to `prefetch` unacked deliveries, up to `prefetch × max_record_bytes`
+///   (4096 × 4 MiB = 16 GiB at the defaults); size the container for `max_bytes` plus that, or
+///   lower `prefetch` until the product fits.
+/// - Work inside a worker: a record being processed holds its body, its parse tree and its output
+///   at once (about 31× the record at the measured peak), once for each of the W workers.
+/// - The sink's own buffers while it publishes an epoch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct InflightConfig {
     pub max_bytes: u64,
+    /// How many times its record's bytes an output may hold, beyond the record itself.
+    pub output_factor: u32,
 }
 
 impl Default for InflightConfig {
     fn default() -> Self {
         Self {
             max_bytes: 256 << 20,
+            output_factor: 32,
         }
+    }
+}
+
+impl InflightConfig {
+    /// What a record of `body_bytes` is charged: `body_bytes × (1 + output_factor)`, saturating.
+    #[must_use]
+    pub fn charge(&self, body_bytes: u64) -> u64 {
+        body_bytes.saturating_mul(u64::from(self.output_factor) + 1)
     }
 }
 
@@ -173,11 +201,13 @@ pub enum ConfigError {
     #[error("retry.cap_ms must be at least retry.base_ms")]
     CapBelowBase,
     #[error(
-        "inflight.max_bytes ({max_bytes}) must be at least max_record_bytes ({max_record_bytes})"
+        "inflight.max_bytes ({max_bytes}) must hold one record of max_record_bytes \
+         ({max_record_bytes}) charged × (1 + inflight.output_factor ({output_factor}))"
     )]
     InflightBelowRecord {
         max_bytes: u64,
         max_record_bytes: u64,
+        output_factor: u32,
     },
     #[error("the classify policy's delivery_limit ({limit}) must be at least 2")]
     DeliveryLimitBelowTwo { limit: u32 },
@@ -234,7 +264,7 @@ impl PipelineConfig {
     }
 
     /// [`PipelineConfig::validate`], and against the classify policy: the byte budget must hold
-    /// one record of `max_record_bytes`, and a delivery limit must be at least 2 (below that,
+    /// the charge of one record of `max_record_bytes`, and a delivery limit must be at least 2 (below that,
     /// every first delivery is a last one and every record would be isolated).
     pub fn validate_with(&self, policy: &ClassifyPolicy) -> Result<(), ConfigError> {
         self.validate()?;
@@ -242,10 +272,11 @@ impl PipelineConfig {
             return Err(ConfigError::DeliveryLimitBelowTwo { limit });
         }
         let max_record_bytes = u64::try_from(policy.max_record_bytes).unwrap_or(u64::MAX);
-        if self.inflight.max_bytes < max_record_bytes {
+        if self.inflight.max_bytes < self.inflight.charge(max_record_bytes) {
             return Err(ConfigError::InflightBelowRecord {
                 max_bytes: self.inflight.max_bytes,
                 max_record_bytes,
+                output_factor: self.inflight.output_factor,
             });
         }
         Ok(())
@@ -279,6 +310,9 @@ mod tests {
         assert_eq!((c.retry.base_ms, c.retry.cap_ms), (100, 30_000));
         assert_eq!(c.watchdog.record_budget_ms, 30_000);
         assert_eq!(c.inflight.max_bytes, 256 << 20);
+        assert_eq!(c.inflight.output_factor, 32);
+        assert_eq!(c.inflight.charge(1_000), 33_000);
+        assert_eq!(c.inflight.charge(u64::MAX), u64::MAX);
         // The default budget holds the default 4 MiB record many times over.
         c.validate_with(&ClassifyPolicy::source_built(4 << 20))
             .unwrap();

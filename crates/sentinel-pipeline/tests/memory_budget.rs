@@ -23,6 +23,8 @@ async fn in_flight_bytes_stay_within_the_budget() {
     let n = 2_000u64;
     let mut config = fast_config(2, 8);
     config.inflight.max_bytes = BUDGET;
+    // The per-event function outputs a `u64`: charge the bodies only.
+    config.inflight.output_factor = 0;
     let meta = bus_meta();
     let source = MemorySource::generated(
         n,
@@ -70,6 +72,8 @@ async fn a_batch_larger_than_the_budget_is_cut_to_fit() {
     let n = 64u64;
     let mut config = fast_config(2, 8);
     config.inflight.max_bytes = SMALL_BUDGET;
+    // The per-event function outputs a `u64`: charge the bodies only.
+    config.inflight.output_factor = 0;
     let meta = bus_meta();
     let source = MemorySource::generated(
         n,
@@ -108,24 +112,26 @@ async fn a_batch_larger_than_the_budget_is_cut_to_fit() {
     assert_eq!(metrics.inflight_bytes(), 0, "every byte is given back");
 }
 
+/// The budget must hold one record of `max_record_bytes` and its outputs: its charge.
 #[test]
-fn the_budget_must_hold_at_least_one_record() {
+fn the_budget_must_hold_the_charge_of_one_record() {
+    let unit = |_: &InputRecord| Ok::<_, DeadLetterReason>(Some(()));
     let mut config = fast_config(1, 8);
-    config.inflight.max_bytes = 1_000;
-    let refused = Pipeline::new(config.clone(), policy(1_001), |_: &InputRecord| {
-        Ok::<_, DeadLetterReason>(Some(()))
-    });
+    config.inflight.max_bytes = 33_000;
+    // The default factor, 32: a record is charged 33 times its bytes.
+    assert_eq!(config.inflight.output_factor, 32);
     assert_eq!(
-        refused.err(),
+        Pipeline::new(config.clone(), policy(1_001), unit).err(),
         Some(ConfigError::InflightBelowRecord {
-            max_bytes: 1_000,
-            max_record_bytes: 1_001
+            max_bytes: 33_000,
+            max_record_bytes: 1_001,
+            output_factor: 32,
         })
     );
-    assert!(
-        Pipeline::new(config, policy(1_000), |_: &InputRecord| {
-            Ok::<_, DeadLetterReason>(Some(()))
-        })
-        .is_ok()
-    );
+    assert!(Pipeline::new(config.clone(), policy(1_000), unit).is_ok());
+    // Bodies only.
+    config.inflight.max_bytes = 1_000;
+    config.inflight.output_factor = 0;
+    assert!(Pipeline::new(config.clone(), policy(1_001), unit).is_err());
+    assert!(Pipeline::new(config, policy(1_000), unit).is_ok());
 }

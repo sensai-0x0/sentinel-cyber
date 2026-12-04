@@ -10,8 +10,10 @@
 //!   block reaches the source, which stops reading (back-pressure).
 //! - A semaphore of 4W permits is taken when a batch is dispatched and released only when the
 //!   merge hands it on in order, so a slow batch cannot make the merge buffer grow.
-//! - A second semaphore, over body bytes (in KiB), is taken at dispatch and released when the
-//!   batch's epoch commits, so the bytes in flight stay within `inflight.max_bytes`.
+//! - A second semaphore, over bytes (in KiB), is taken at dispatch and released when the
+//!   batch's epoch commits: each segment is charged its body bytes × (1 + `output_factor`), for
+//!   the bodies and the outputs made from them, and the charges stay within `inflight.max_bytes`
+//!   ([`crate::InflightConfig`] says exactly what that does and does not bound).
 //! - The source task owns the source. It serves the commit controller's commit requests while
 //!   it reads or waits, so a full pipeline never deadlocks against a pending commit.
 //! - Epochs commit strictly in order: dead letters published and confirmed, messages published
@@ -43,7 +45,7 @@ use tracing::{debug, info, warn};
 
 use crate::backoff::Backoff;
 use crate::classify::ClassifyPolicy;
-use crate::config::{ConfigError, PipelineConfig};
+use crate::config::{ConfigError, InflightConfig, PipelineConfig};
 use crate::dead_letter::{DeadLetter, DeadLetterKind, DeadLetterReason, Stage};
 use crate::health::Health;
 use crate::merge::{InOrder, MergeError};
@@ -169,7 +171,7 @@ enum Phase {
 /// (plan 0007 §5.3).
 struct Segment {
     records: Vec<InputRecord>,
-    /// The records' body bytes.
+    /// The records' charge: body bytes × (1 + `output_factor`).
     bytes: u64,
     token: CommitToken,
     /// A suspect, alone: everything dispatched before it is committed before it is dispatched,
@@ -179,23 +181,24 @@ struct Segment {
     close_after: bool,
 }
 
-/// Split `batch` around its suspect records, and wherever the next record would take a segment
-/// over `max_bytes` (the whole in-flight budget), so no segment of more than one record exceeds
-/// the budget. Without a cut (the common case) the batch is a single segment, with no copy.
+/// Split `batch` around its suspect records, and wherever the next record would take a segment's
+/// charge ([`InflightConfig::charge`]) over the whole in-flight budget, so no segment of more
+/// than one record exceeds the budget. Without a cut (the common case) the batch is a single segment, with no copy.
 fn segments<S: Source>(
     source: &S,
     policy: &ClassifyPolicy,
-    max_bytes: u64,
+    inflight: &InflightConfig,
     batch: SourceBatch,
     out: &mut VecDeque<Segment>,
 ) {
     let n = batch.records.len();
-    // (end, isolated, body bytes) of each segment but the last.
+    let max_bytes = inflight.max_bytes;
+    // (end, isolated, charge) of each segment but the last.
     let mut cuts: Vec<(usize, bool, u64)> = Vec::new();
     let mut start = 0;
     let mut bytes = 0u64;
     for (i, record) in batch.records.iter().enumerate() {
-        let len = record.body.len() as u64;
+        let len = inflight.charge(record.body.len() as u64);
         if policy.is_suspect(&record.meta) {
             if i > start {
                 cuts.push((i, false, bytes));
@@ -843,7 +846,7 @@ impl SourceTask<'_> {
         segments(
             source,
             self.policy,
-            self.config.inflight.max_bytes,
+            &self.config.inflight,
             batch,
             &mut out.pending,
         );
@@ -1357,7 +1360,11 @@ mod tests {
         };
         let source = MemorySource::from_records(Vec::new());
         let mut out = VecDeque::new();
-        segments(&source, &policy, 100, batch, &mut out);
+        let inflight = InflightConfig {
+            max_bytes: 100,
+            output_factor: 0,
+        };
+        segments(&source, &policy, &inflight, batch, &mut out);
         let got: Vec<(usize, u64, CommitToken, bool, bool)> = out
             .iter()
             .map(|s| {
