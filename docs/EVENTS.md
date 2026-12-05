@@ -33,6 +33,17 @@ Template:
 
 ---
 
+### 0021 · 2026-12-05 08:06Z · The stack watches itself, the analysts get one door, and the page speaks plainly
+`feat/local-stack-monitoring` @ `50172f1` → [hourly record](progress/2026-12-05.md#s-0021-the-stack-watches-itself-the-analysts-get-one-door-and-the-page-speaks-plainly)
+
+> The egress check's first finding was an allowlist of one host that held zero hosts, because shell
+> `read` ignores a last line with no newline. Failing closed by accident still fails closed, but it
+> is not a design.
+
+**Intent.** Run the ADR 0005 topology locally with the monitoring of ADR 0016. Prove that LLM
+traffic can leave only through the allow-listing proxy. Give a non-technical reader a plain-English,
+read-only status page.
+
 ### 0020 · 2026-12-05 05:20Z · A place for everything, and an archive for the rest
 `develop` @ `310c2a9` → [hourly record](progress/2026-12-05.md#s-0020-a-place-for-everything-and-an-archive-for-the-rest)
 
