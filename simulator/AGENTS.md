@@ -3,7 +3,7 @@
 The simulator is the monitored organisation. It generates benign telemetry and planted attacks,
 and **emits them across the Docker network to RabbitMQ**, which delivers them to the Rust normaliser.
 It also writes the ground truth, to the restricted volume only. Structure and rationale:
-`docs/emitter-structure.md`. Topology: ADR 0005.
+`docs/developer/emitter-structure.md`. Topology: ADR 0005.
 
 ## Contract
 - Publish CloudEvents 1.0 (AMQP binding) to exchange `sentinel.raw`, routing key

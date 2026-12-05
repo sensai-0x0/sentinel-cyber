@@ -48,6 +48,6 @@ the connector publishes only `WireIncidentBundle`s. The RabbitMQ topology follow
   bump, or a tightening that fails either condition) → new `schemas/udm/v<N+1>/` beside the old
   one, and consumers read both until the producer has rolled out.
 - A change only one side knows about must fail tests.
-- Integrity rules and violation codes are identical in both languages (plan 0002 table). A new rule
+- Integrity rules and violation codes are identical in both languages (the table in `docs/developer/data-model.md` §8). A new rule
   gets a new code in the table, an implementation and a mutation test **on both sides**.
 - Quorum-queue arguments can't change in place, so a topology change needs a migration plan.

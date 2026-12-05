@@ -14,7 +14,7 @@ Then, once, it replaces bare URLs (``scheme://``, ``www.``, ``javascript:``, ``d
 The result is stripped, truncated to the field's bound (a replacement can be longer than the URL
 it replaces) and never empty: text that was only markup becomes :data:`PLACEHOLDER`.
 
-Known limits (plan 0002, Known gaps): this is a denylist. Reference-style images and links,
+Known limits (plans/backlog.md, from plan 0002): this is a denylist. Reference-style images and links,
 link text with line breaks or nested brackets, protocol-relative ``//host`` URLs and URLs after
 ``_`` survive it. Escaping markdown metacharacters after stripping must land before any model
 provider is wired.

@@ -5,7 +5,7 @@ else sees it, and how label material is kept out of git.
 
 Decisions and rules: ADR 0005 (topology, restricted ground truth), `simulator/AGENTS.md`,
 `.agents/rules/simulator.md`, `.agents/rules/data.md`, `.agents/rules/security.md` ("Labels are
-secrets too"). Design of the emitter: `docs/emitter-structure.md` (see the note in section 2).
+secrets too"). Design of the emitter: `docs/developer/emitter-structure.md` (see the note in section 2).
 
 ## 1. Where data comes from
 
@@ -47,7 +47,7 @@ The command (`simulator/README.md` has the full set of flags):
 | `sentinel-emitter --broker` | Built | Publishes the same CloudEvents to `sentinel.raw` on RabbitMQ (`SENTINEL_EMITTER_AMQP_URL`). |
 | Scenarios and ground truth | **Not built** | The scenario emitters and the restricted ground-truth writer are still to come. The command says so at startup and never writes labels. |
 
-`docs/emitter-structure.md` describes the layout "as specified" (`app/`, `scenarios/`,
+`docs/developer/emitter-structure.md` describes the layout "as specified" (`app/`, `scenarios/`,
 `ground_truth/`, `publishers/`). The code uses `emitter/`, and the scenario and ground-truth
 parts do not exist yet. Use `simulator/AGENTS.md` for the current layout.
 

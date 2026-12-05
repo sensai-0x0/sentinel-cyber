@@ -226,12 +226,12 @@ When you add a publisher or a consumer:
 
 ## 9. Where the detail lives
 
-- Topology: [`schemas/bus-topology.v2.json`](../schemas/bus-topology.v2.json)
-- Why RabbitMQ: [ADR 0002](adr/0002-rabbitmq-message-bus.md)
-- Services, networks and the message flow: [ADR 0005](adr/0005-runtime-topology.md)
+- Topology: [`schemas/bus-topology.v2.json`](../../schemas/bus-topology.v2.json)
+- Why RabbitMQ: [ADR 0002](../adr/0002-rabbitmq-message-bus.md)
+- Services, networks and the message flow: [ADR 0005](../adr/0005-runtime-topology.md)
 - Epoch commits (§2), dead letters with typed reasons (§6), upserts (§8):
-  [ADR 0009](adr/0009-pipeline-service-runtime.md)
+  [ADR 0009](../adr/0009-pipeline-service-runtime.md)
 - `AmqpSource` (§2.2), commit protocol (§3.3), publishing (§3.6), P6b carried items (Status):
-  [plan 0007](../plans/0007-rust-pipeline-service.md)
-- A proposed shared Python bus adaptor (§5.1): [ML design guide](design/ml-anomaly-pipeline.md)
-- Broker connection flags: [flag reference](reference/flags.md)
+  [plan 0007](../../plans/0007-rust-pipeline-service.md)
+- A proposed shared Python bus adaptor (§5.1): [ML design guide](../design/ml-anomaly-pipeline.md)
+- Broker connection flags: [flag reference](../reference/flags.md)

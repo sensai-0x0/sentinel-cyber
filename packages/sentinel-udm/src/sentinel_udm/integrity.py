@@ -68,7 +68,7 @@ if TYPE_CHECKING:
 
 
 class ViolationCode(StrEnum):
-    """The plan 0002 table, in order. The order is the reporting order."""
+    """The Integrity v2 table (docs/developer/data-model.md section 8), in order. The order is the reporting order."""
 
     DUPLICATE_ID = "duplicate_id"
     INCIDENT_ID_MISMATCH = "incident_id_mismatch"

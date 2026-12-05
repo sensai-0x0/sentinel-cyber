@@ -484,7 +484,7 @@ def test_violation_as_reason() -> None:
 
 
 def test_codes_and_order_match_the_plan_table() -> None:
-    """Parity anchor: the codes, in order, are exactly the plan 0002 "Integrity v2" table."""
+    """Parity anchor: the codes, in order, are exactly the "Integrity v2" table (docs/developer/data-model.md section 8)."""
     text = PLAN.read_text(encoding="utf-8")
     section = text.split("## Integrity v2", 1)[1]
     codes = re.findall(r"^\| `([a-z_]+)` \|", section, flags=re.MULTILINE)

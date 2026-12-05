@@ -4,7 +4,7 @@
 - Date: 2026-12-04 (revised the same day after `contract-guardian`'s review: §3 to §5)
 - Context docs: ADR 0006 (canonical model: "`observables` are mandatory for every entity the event
   involves"), `plans/0006-source-normalisation-layer.md` (amendment of 2026-12-04, decision 4),
-  `plans/0002-canonical-model-v2-normaliser-and-split.md` (integrity table),
+  `docs/developer/data-model.md` §8 (integrity table; it was in plan 0002, now archived),
   `docs/developer/data-model.md` §4.8 and §8, `.agents/rules/wire-contract.md` (the tightening rule),
   `crates/sentinel-core/src/udm/entity.rs`
 - This adds to ADR 0006 and narrows the integrity rule `event_entity_unresolved`. Nothing here is

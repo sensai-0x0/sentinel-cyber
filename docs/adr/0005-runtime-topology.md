@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-03
-- Context docs: `docs/emitter-structure.md`, ADR 0002 (RabbitMQ), ADR 0004 (analysis layer)
+- Context docs: `docs/developer/emitter-structure.md`, ADR 0002 (RabbitMQ), ADR 0004 (analysis layer)
 
 ## Question
 Is it optimal to separate analysis from emitting, with the two talking over a shared Docker network?

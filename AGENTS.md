@@ -42,7 +42,7 @@ use agents where deeper reasoning is needed, and verify their output in code.
 
 | Area | Language | Role | Guide |
 |---|---|---|---|
-| `simulator/` | Python | Emitter: synthetic organisation, telemetry, planted attacks, ground truth | `simulator/AGENTS.md`, `docs/emitter-structure.md` |
+| `simulator/` | Python | Emitter: synthetic organisation, telemetry, planted attacks, ground truth | `simulator/AGENTS.md`, `docs/developer/emitter-structure.md` |
 | `siem/` | data/config | Source registry, OpenSearch read config, incoming and processed data | `siem/AGENTS.md` |
 | `crates/` | Rust | High-performance read, normalisation, fingerprinting, correlation, harness | `crates/AGENTS.md` |
 | `analysis/` | Python + config | Agent network: deterministic floor + LLM analysts, and their eval harness | `analysis/AGENTS.md` |
