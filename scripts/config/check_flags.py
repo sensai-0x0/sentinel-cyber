@@ -10,13 +10,17 @@ Usage:
      reference resolves the right way; enum defaults and allowed values within `values`; bounds
      ordered and defaults within them; stage flags off by default everywhere;
    - vectors: ids unique; `registry_extra` adds names only; findings sorted and unique; the exit
-     code agrees with them; each `config_hash` is recomputed from its summary; every code of the
-     closed set and every environment has a vector.
+     code agrees with them; `lines`, when given, are one per finding with its level and code;
+     each `config_hash` is recomputed from its summary; every code of the closed set and every
+     environment has a vector.
 2. **Unregistered.** Every literal shaped like a registered name in a service source tree is
    registered (or is a secret's `<NAME>_FILE`, or a prefix of a registered name).
 3. **Unused and reserved.** Every `active`, `read_by: sentinel` entry is read in at least one of
    its owners' trees; a `reserved` entry is read nowhere.
 4. **Reference doc.** `docs/reference/flags.md` equals what `gen_flags_doc.py` renders.
+
+The Python library embeds the registry as package data (ADR 0015 §9). That copy is the registry,
+not a read: it is skipped by items 2 and 3, and must exist and be byte-identical to `flags.json`.
 
 What counts as a read (item 2 and 3). A variable is read by name, so a read needs the name as a
 string: Python string literals (docstrings and f-string text included), Rust string literals (raw
@@ -141,6 +145,8 @@ NAME = re.compile(
 )
 # The config library implements the settings source itself (ADR 0015 §9).
 SETTINGS_LIBRARY = "packages/sentinel-config"
+# ...and embeds the registry as package data, kept byte-identical by this gate (ADR 0015 §9).
+REGISTRY_COPY = "packages/sentinel-config/src/sentinel_config/flags.json"
 
 
 # --- strict JSON --------------------------------------------------------------------------------
@@ -349,6 +355,15 @@ def _vector_problems(vector: Mapping[str, Any], names: frozenset[str]) -> Iterat
     keys = [_finding_key(f) for f in findings]
     if keys != sorted(keys) or len(set(keys)) != len(keys):
         yield "findings must be sorted by (level, code, name, related) and unique"
+    lines = vector["expected"].get("lines")
+    if lines is not None and (
+        len(lines) != len(findings)
+        or any(
+            not line.startswith(f"config {level} [{code}] ")
+            for line, (level, code, _, _) in zip(lines, findings, strict=False)
+        )
+    ):
+        yield "lines must hold one line per finding, in order, with its level and code"
     has_error = any(f[0] == "error" for f in findings)
     if vector["expected"]["exit"] != (78 if has_error else 0):
         yield "exit must be 78 when a finding is an error and 0 otherwise"
@@ -666,7 +681,7 @@ def scan(
             dirs[:] = sorted(d for d in dirs if d not in SKIPPED_DIRS)
             for file in sorted(files):
                 rel = PurePosixPath((Path(directory) / file).relative_to(root).as_posix())
-                if not _scanned(rel):
+                if not _scanned(rel) or str(rel) == REGISTRY_COPY:
                     continue
                 try:
                     text = (root / rel).read_text(encoding="utf-8")
@@ -691,6 +706,26 @@ def exemption_problems(registry: Mapping[str, Any], used: set[str]) -> list[str]
         for ex in registry.get("exemptions", [])
         for path in ex.get("paths", [])
         if path not in used
+    ]
+
+
+def registry_copy_problems(root: Path) -> list[str]:
+    """The package-data copy exists and is byte-identical to the registry (ADR 0015 §9)."""
+    copy = root / REGISTRY_COPY
+    if not copy.exists():
+        return [
+            f"{REGISTRY_COPY}: is missing: the Python library embeds the registry; copy"
+            f" {CONFIG / 'flags.json'} into the package"
+        ]
+    try:
+        same = copy.read_bytes() == (root / CONFIG / "flags.json").read_bytes()
+    except OSError as error:
+        return [f"{REGISTRY_COPY}: cannot be read: {error}"]
+    if same:
+        return []
+    return [
+        f"{REGISTRY_COPY}: is not byte-identical to {CONFIG / 'flags.json'}: copy the registry"
+        " into the package"
     ]
 
 
@@ -775,6 +810,7 @@ def check(root: Path) -> list[str]:
         reads, used = scan(root, problems, exempt)
         problems += read_problems(reads, docs.registry)
         problems += exemption_problems(docs.registry, used)
+        problems += registry_copy_problems(root)
         doc = root / gen_flags_doc.DOC
         current = doc.read_text(encoding="utf-8") if doc.is_file() else None
         if current != gen_flags_doc.render(docs.registry):

@@ -1,0 +1,37 @@
+[package]
+name = "sentinel-config"
+description = "Environment profile, flag registry and secrets from files (ADR 0015): the one Rust reader of the environment"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+# TEST ONLY (ADR 0015 Amendment 1, A1.7): lets the parity vectors overlay extra registry entries
+# (`registry_extra`). Only this crate's own dev-dependency below turns it on; a service build always
+# evaluates the embedded registry.
+test-registry-extra = []
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+# config_hash: the SHA-256 of the canonical startup summary (ADR 0015 §8, plan 0008 user decision 9).
+# RustCrypto; already in the lock through lapin, so no new code is compiled into the tree.
+sha2 = { version = "0.10.9", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+# Secret files (ADR 0015 §4): one open with O_RDONLY | O_NONBLOCK | O_CLOEXEC and the effective
+# uid, without `unsafe` (the workspace forbids it). Already in the lock through lapin's tcp-stream.
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "process"] }
+
+[dev-dependencies]
+# The marker test: no finding, Debug output or summary holds an input secret or value.
+proptest.workspace = true
+# The parity vectors overlay registry entries; this turns the test-only overlay on for tests only.
+sentinel-config = { path = ".", features = ["test-registry-extra"] }
+
+[lints]
+workspace = true

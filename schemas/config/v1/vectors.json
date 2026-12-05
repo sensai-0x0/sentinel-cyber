@@ -86,6 +86,9 @@
             null
           ]
         ],
+        "lines": [
+          "config warning [env_defaulted] SENTINEL_ENV: unset or empty, so prod applies (SENTINEL_ENV=prod)"
+        ],
         "summary": {
           "environment": "prod",
           "environment_source": "default",
@@ -170,6 +173,9 @@
             "SENTINEL_ENV",
             null
           ]
+        ],
+        "lines": [
+          "config error [invalid_env] SENTINEL_ENV: the environment is not exactly dev, test or prod, so prod rules apply (SENTINEL_ENV=prod)"
         ]
       }
     },
@@ -235,6 +241,10 @@
             null
           ]
         ],
+        "lines": [
+          "config error [forbidden_in_env] SENTINEL_DEV_INSECURE_TLS: set, but forbidden in this environment (SENTINEL_ENV=prod)",
+          "config error [invalid_env] SENTINEL_ENV: the environment is not exactly dev, test or prod, so prod rules apply (SENTINEL_ENV=prod)"
+        ],
         "summary": {
           "environment": "prod",
           "environment_source": "invalid",
@@ -296,6 +306,9 @@
             "SENTINEL_ENV",
             null
           ]
+        ],
+        "lines": [
+          "config error [duplicate_env] SENTINEL_ENV: the name is present more than once in the environment block (SENTINEL_ENV=prod)"
         ],
         "summary": {
           "environment": "prod",
@@ -638,6 +651,9 @@
             "SENTINEL_DEV_INSECURE_TLS",
             null
           ]
+        ],
+        "lines": [
+          "config warning [insecure_dev_transport] SENTINEL_DEV_INSECURE_TLS: dev-only insecure transport is on (SENTINEL_ENV=dev)"
         ]
       }
     },
@@ -669,6 +685,9 @@
             "SENTINEL_EMITTER_AMQP_URL",
             null
           ]
+        ],
+        "lines": [
+          "config error [url_unsafe] SENTINEL_EMITTER_AMQP_URL: an unsafe URL: a plain scheme without the dev flag, userinfo, a query, a fragment or an unlisted proxy host (SENTINEL_ENV=dev)"
         ]
       }
     },
@@ -942,6 +961,15 @@
             "https_proxy",
             null
           ]
+        ],
+        "lines": [
+          "config error [ambient_forbidden] ANTHROPIC_BASE_URL: an ambient variable on the denylist, which third-party code reads by itself (SENTINEL_ENV=prod)",
+          "config error [ambient_forbidden] HTTPS_PROXY: an ambient variable on the denylist, which third-party code reads by itself (SENTINEL_ENV=prod)",
+          "config error [ambient_forbidden] OPENAI_API_KEY: an ambient variable on the denylist, which third-party code reads by itself (SENTINEL_ENV=prod)",
+          "config error [ambient_forbidden] OPENSSL_CONF: an ambient variable on the denylist, which third-party code reads by itself (SENTINEL_ENV=prod)",
+          "config error [ambient_forbidden] OTEL_EXPORTER_OTLP_ENDPOINT: an ambient variable on the denylist, which third-party code reads by itself (SENTINEL_ENV=prod)",
+          "config error [ambient_forbidden] SSLKEYLOGFILE: an ambient variable on the denylist, which third-party code reads by itself (SENTINEL_ENV=prod)",
+          "config error [ambient_forbidden] https_proxy: an ambient variable on the denylist, which third-party code reads by itself (SENTINEL_ENV=prod)"
         ]
       }
     },
@@ -1041,6 +1069,9 @@
             "*",
             null
           ]
+        ],
+        "lines": [
+          "config error [snapshot_incomplete] *: the raw environment block could not be read, so duplicates cannot be detected (SENTINEL_ENV=test)"
         ]
       }
     },
@@ -1137,6 +1168,10 @@
             "SENTINEL_NOT_A_FLAG",
             null
           ]
+        ],
+        "lines": [
+          "config error [unregistered] OPENCTI_URL: the service asks for a name the registry does not give it (SENTINEL_ENV=dev)",
+          "config error [unregistered] SENTINEL_NOT_A_FLAG: the service asks for a name the registry does not give it (SENTINEL_ENV=dev)"
         ]
       }
     },
@@ -1168,6 +1203,9 @@
             "SENTINEL_LLM_DATA_EGRESS_ACK",
             null
           ]
+        ],
+        "lines": [
+          "config error [type_error] SENTINEL_LLM_DATA_EGRESS_ACK: not parseable as the flag's type (SENTINEL_ENV=dev)"
         ]
       }
     },
@@ -2129,6 +2167,111 @@
       }
     },
     {
+      "id": "url-backslash-refused",
+      "description": "A backslash anywhere in a URL is type_error: WHATWG clients read it as a slash in special schemes, so the host a client reaches could differ from the one checked.",
+      "input": {
+        "service": "sentinel-cti",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "OPENCTI_URL",
+              "value": "https://opencti.example\\admin"
+            },
+            {
+              "name": "OPENCTI_TOKEN",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "RABBITMQ_USERNAME",
+              "value": "sentinel-cti"
+            },
+            {
+              "name": "RABBITMQ_PASSWORD",
+              "value": "placeholder-not-a-secret"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "type_error",
+            "OPENCTI_URL",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "url-backslash-egress-proxy-host",
+      "description": "The backslash-at trick on an egress-checked URL is type_error, not a pass: a client would connect to the host before the backslash, not to the listed egress proxy.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name": "SENTINEL_LLM_PROXY_URL",
+              "value": "http://evil.example\\@egress-proxy:3128"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "type_error",
+            "SENTINEL_LLM_PROXY_URL",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "url-backslash-secret",
+      "description": "A secret URL may carry credentials but no backslash: the backslash-at trick on a secret URL is type_error too.",
+      "input": {
+        "service": "simulator",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "SENTINEL_EMITTER_AMQP_URL",
+              "value": "amqps://placeholder.example\\@rabbitmq.example:5671/sentinel"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "type_error",
+            "SENTINEL_EMITTER_AMQP_URL",
+            null
+          ]
+        ]
+      }
+    },
+    {
       "id": "harness-test-clean",
       "description": "The harness in test with its loopback target.",
       "input": {
@@ -2333,6 +2476,9 @@
             "OPENCTI_DEFAULT_MARKING",
             null
           ]
+        ],
+        "lines": [
+          "config error [forbidden_value] OPENCTI_DEFAULT_MARKING: a value outside this environment's allowed values (SENTINEL_ENV=prod)"
         ]
       }
     },
@@ -2582,6 +2728,9 @@
             "OPENCTI_ALLOW_SYNTHETIC",
             "SENTINEL_TEST_OPENCTI_HOSTS"
           ]
+        ],
+        "lines": [
+          "config error [requires_unmet] OPENCTI_ALLOW_SYNTHETIC -> SENTINEL_TEST_OPENCTI_HOSTS: a prerequisite of this flag is not met (SENTINEL_ENV=test)"
         ]
       }
     },
@@ -2681,6 +2830,9 @@
             "OPENCTI_ALLOW_SYNTHETIC",
             "OPENCTI_URL"
           ]
+        ],
+        "lines": [
+          "config error [synthetic_host_unlisted] OPENCTI_ALLOW_SYNTHETIC -> OPENCTI_URL: the OpenCTI host is not on the list of test hosts (SENTINEL_ENV=test)"
         ]
       }
     },
@@ -2867,6 +3019,9 @@
             "OPENCTI_TOKEN",
             null
           ]
+        ],
+        "lines": [
+          "config error [secret_plain_in_prod] OPENCTI_TOKEN: prod accepts a secret only from a file (SENTINEL_ENV=prod)"
         ]
       }
     },
@@ -2934,6 +3089,9 @@
             "OPENCTI_TOKEN",
             null
           ]
+        ],
+        "lines": [
+          "config error [secret_both_sources] OPENCTI_TOKEN: the secret is given both as a value and as a file (SENTINEL_ENV=test)"
         ]
       }
     },
@@ -2993,6 +3151,9 @@
             "OPENCTI_TOKEN",
             null
           ]
+        ],
+        "lines": [
+          "config error [secret_file_unsafe] OPENCTI_TOKEN: the secret file is not a safe regular file with valid content (SENTINEL_ENV=prod)"
         ]
       }
     },
@@ -4200,6 +4361,9 @@
             "OPENCTI_TOKEN",
             null
           ]
+        ],
+        "lines": [
+          "config error [restricted_path] OPENCTI_TOKEN: the path resolves under restricted_ground_truth (SENTINEL_ENV=test)"
         ]
       }
     },
@@ -4301,6 +4465,9 @@
             "RABBITMQ_PASSWORD",
             null
           ]
+        ],
+        "lines": [
+          "config error [foreign_secret] RABBITMQ_PASSWORD: another service's secret is present (SENTINEL_ENV=prod)"
         ]
       }
     },
@@ -4384,6 +4551,9 @@
             "RABBITMQ_CA_CERT",
             null
           ]
+        ],
+        "lines": [
+          "config error [ca_file_unsafe] RABBITMQ_CA_CERT: the CA path is not a regular file, or is group- or world-writable (SENTINEL_ENV=test)"
         ]
       }
     },
@@ -4724,6 +4894,9 @@
             "SENTINEL_LOG",
             null
           ]
+        ],
+        "lines": [
+          "config warning [log_level_debug] SENTINEL_LOG: debug logging in prod (SENTINEL_ENV=prod)"
         ]
       }
     },
@@ -4755,6 +4928,9 @@
             "SENTINEL_LOG",
             null
           ]
+        ],
+        "lines": [
+          "config error [log_level_refused] SENTINEL_LOG: trace logging is refused in prod (SENTINEL_ENV=prod)"
         ]
       }
     },
@@ -5319,6 +5495,9 @@
             "OPENCTI_DEFAULT_MARKING",
             "SENTINEL_STAGE_S2"
           ]
+        ],
+        "lines": [
+          "config error [required_missing] OPENCTI_DEFAULT_MARKING -> SENTINEL_STAGE_S2: unset, but required (SENTINEL_ENV=prod)"
         ]
       }
     },
@@ -5682,6 +5861,9 @@
             "SENTINEL_VECTOR_OLD",
             "SENTINEL_VECTOR_NEW"
           ]
+        ],
+        "lines": [
+          "config warning [deprecated_name] SENTINEL_VECTOR_OLD -> SENTINEL_VECTOR_NEW: a deprecated name: set its replacement instead (SENTINEL_ENV=dev)"
         ]
       }
     },
@@ -5881,6 +6063,9 @@
             "SENTINEL_VECTOR_OLD",
             "SENTINEL_VECTOR_NEW"
           ]
+        ],
+        "lines": [
+          "config warning [deprecated_alias] SENTINEL_VECTOR_OLD -> SENTINEL_VECTOR_NEW: a deprecated name set beside its replacement with the same value (SENTINEL_ENV=prod)"
         ]
       }
     },
@@ -5950,6 +6135,9 @@
             "SENTINEL_VECTOR_OLD",
             "SENTINEL_VECTOR_NEW"
           ]
+        ],
+        "lines": [
+          "config error [deprecated_conflict] SENTINEL_VECTOR_OLD -> SENTINEL_VECTOR_NEW: a deprecated name and its replacement have different values (SENTINEL_ENV=dev)"
         ]
       }
     },
@@ -6262,6 +6450,285 @@
             "SENTINEL_LLM_API_KEY",
             "SENTINEL_VECTOR_FEATURE"
           ]
+        ]
+      }
+    },
+    {
+      "id": "requires-target-in-error-adds-nothing",
+      "description": "A requires target that is itself in error adds no requires_unmet: its own finding already refuses start.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "SENTINEL_VECTOR_FEATURE",
+              "value": "true"
+            },
+            {
+              "name": "SENTINEL_VECTOR_KEY_FILE",
+              "value": "/run/secrets/absent"
+            }
+          ]
+        },
+        "registry_extra": [
+          {
+            "name": "SENTINEL_VECTOR_FEATURE",
+            "type": "bool",
+            "owners": [
+              "sentinel-analysis"
+            ],
+            "secret": false,
+            "env": {
+              "dev": {
+                "default": false
+              },
+              "test": {
+                "default": false,
+                "requires": [
+                  {
+                    "flag": "SENTINEL_VECTOR_KEY",
+                    "source": "file"
+                  }
+                ]
+              },
+              "prod": {
+                "default": false
+              }
+            },
+            "status": "active",
+            "description": "Vector-only entry."
+          },
+          {
+            "name": "SENTINEL_VECTOR_KEY",
+            "type": "string",
+            "owners": [
+              "sentinel-analysis"
+            ],
+            "secret": true,
+            "env": {
+              "dev": {},
+              "test": {},
+              "prod": {}
+            },
+            "status": "active",
+            "description": "Vector-only secret entry."
+          }
+        ]
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "secret_file_unsafe",
+            "SENTINEL_VECTOR_KEY",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "requires-target-not-owned-is-unmet",
+      "description": "A requires target the service does not own is unmet, even when it is set: the service cannot read it.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "SENTINEL_VECTOR_FEATURE",
+              "value": "true"
+            },
+            {
+              "name": "SENTINEL_VECTOR_KEY",
+              "value": "placeholder-not-a-secret"
+            }
+          ]
+        },
+        "registry_extra": [
+          {
+            "name": "SENTINEL_VECTOR_FEATURE",
+            "type": "bool",
+            "owners": [
+              "sentinel-analysis"
+            ],
+            "secret": false,
+            "env": {
+              "dev": {
+                "default": false
+              },
+              "test": {
+                "default": false,
+                "requires": [
+                  "SENTINEL_VECTOR_KEY"
+                ]
+              },
+              "prod": {
+                "default": false
+              }
+            },
+            "status": "active",
+            "description": "Vector-only entry."
+          },
+          {
+            "name": "SENTINEL_VECTOR_KEY",
+            "type": "string",
+            "owners": [
+              "sentinel-cti"
+            ],
+            "secret": true,
+            "env": {
+              "dev": {},
+              "test": {},
+              "prod": {}
+            },
+            "status": "active",
+            "description": "Vector-only secret entry."
+          }
+        ]
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "requires_unmet",
+            "SENTINEL_VECTOR_FEATURE",
+            "SENTINEL_VECTOR_KEY"
+          ],
+          [
+            "warning",
+            "foreign_secret",
+            "SENTINEL_VECTOR_KEY",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "prefix-casing-latin1-letters",
+      "description": "Prefixes match the Unicode upper case of the name: sentinel_lög is unknown_prefixed, while sentinél_x carries no prefix and is ignored.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "test"
+            },
+            {
+              "name": "sentinel_lög",
+              "value": "info"
+            },
+            {
+              "name": "sentinél_x",
+              "value": "info"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "unknown_prefixed",
+            "sentinel_lög",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "duplicate-excludes-other-findings",
+      "description": "A duplicated name gets duplicate_env and nothing else: no ambient_forbidden for a proxy, no foreign_secret for a secret.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "prod"
+            },
+            {
+              "name": "HTTPS_PROXY",
+              "value": "http://proxy-a.example:3128"
+            },
+            {
+              "name": "HTTPS_PROXY",
+              "value": "http://proxy-b.example:3128"
+            },
+            {
+              "name": "OPENCTI_TOKEN",
+              "value": "placeholder-not-a-secret"
+            },
+            {
+              "name": "OPENCTI_TOKEN",
+              "value": "placeholder-not-a-secret"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 78,
+        "findings": [
+          [
+            "error",
+            "duplicate_env",
+            "HTTPS_PROXY",
+            null
+          ],
+          [
+            "error",
+            "duplicate_env",
+            "OPENCTI_TOKEN",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "line-escapes-hostile-name",
+      "description": "A finding line escapes everything in a name that is not printable ASCII as \\u{hex}, so a name with an accent, a bidi override and a newline cannot forge or reorder a line.",
+      "input": {
+        "service": "sentinel-analysis",
+        "snapshot": {
+          "raw_block": true,
+          "vars": [
+            {
+              "name": "SENTINEL_ENV",
+              "value": "dev"
+            },
+            {
+              "name_base64": "U0VOVElORUxfWMOp4oCuCg==",
+              "value": "info"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "exit": 0,
+        "findings": [
+          [
+            "warning",
+            "unknown_prefixed",
+            "SENTINEL_Xé‮\n",
+            null
+          ]
+        ],
+        "lines": [
+          "config warning [unknown_prefixed] SENTINEL_X\\u{e9}\\u{202e}\\u{a}: an unregistered name with a registered prefix, in any casing (SENTINEL_ENV=dev)"
         ]
       }
     }

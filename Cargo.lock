@@ -2640,6 +2640,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "sentinel-config"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "rustix",
+ "sentinel-config",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
 name = "sentinel-core"
 version = "0.1.0"
 dependencies = [
