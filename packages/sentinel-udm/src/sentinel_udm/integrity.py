@@ -1,4 +1,6 @@
-"""Integrity v2 for an :class:`~sentinel_udm.model.IncidentBundle` (plan 0002, "Integrity v2").
+"""Integrity v2 for an :class:`~sentinel_udm.model.IncidentBundle` (plan 0002).
+
+The table: docs/developer/data-model.md section 8.
 
 Codes, semantics, the ``object`` reported and the reporting order are shared with the Rust mirror
 (``sentinel_core::udm::integrity``) and appear in harness reports. Never change them here alone.

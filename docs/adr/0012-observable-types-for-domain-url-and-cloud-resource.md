@@ -135,7 +135,7 @@ resolved under the old one. The existing mutation tests, `test_entity_must_match
 - the object (the event ID) and the fail-open handling (forward at rule severity, one triage reason
   naming the code) do not change;
 - a new code would split one failure into two codes for one cause. Every reader of the codes
-  (both enums, the plan 0002 table, `docs/developer/data-model.md` §8, triage reasons) would have to
+  (both enums, the `docs/developer/data-model.md` §8 table, triage reasons) would have to
   learn it, and gain nothing.
 
 The detail text stays as it is: the observable's position and `type_id`, never its `value` or

@@ -55,7 +55,7 @@ use agents where deeper reasoning is needed, and verify their output in code.
 | `docs/product/` | Markdown | Product track: competency standard, idea and prototype evaluation, register | `docs/product/README.md` |
 
 ## Canonical data model
-Built on November 2026 industry standards (ADR 0003, plan 0002):
+Built on November 2026 industry standards (ADR 0003, ADR 0006, `docs/developer/data-model.md`):
 **OCSF 1.10.0** for events and findings, **STIX 2.1** for intel, **MITRE ATT&CK v20.1** and
 **MITRE ATLAS 2026.11** for techniques, **CloudEvents 1.0** for bus envelopes, **JSON Schema 2020-12** for validation,
 and **W3C Trace Context** for tracing. Sentinel adds only what the standards lack: the

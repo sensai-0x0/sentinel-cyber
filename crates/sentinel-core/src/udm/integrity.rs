@@ -2,10 +2,11 @@
 //! and internally consistent.
 //!
 //! Codes, semantics and order are shared with `sentinel_udm.integrity` (Python); never
-//! rename a code on one side alone. Checks run, and violations are reported, in the plan's
-//! table order, then in member order within the bundle. Member IDs: events and findings by
-//! `metadata.uid`, entities, indicators and analysis notes by `id`; members are enumerated
-//! events, findings, entities, indicators, analysis notes. Each missing reference is reported
+//! rename a code on one side alone. Checks run, and violations are reported, in the table
+//! order of `docs/developer/data-model.md` §8, then in member order within the bundle.
+//! Member IDs: events and findings by `metadata.uid`, entities, indicators and analysis
+//! notes by `id`; members are enumerated events, findings, entities, indicators, analysis
+//! notes. Each missing reference is reported
 //! once per citing object.
 //!
 //! | code | `object` |
@@ -69,7 +70,7 @@ pub enum ViolationCode {
 }
 
 impl ViolationCode {
-    /// Every code, in check order (the plan's table order).
+    /// Every code, in check order (the table order in `docs/developer/data-model.md` §8).
     pub const ALL: [Self; 19] = [
         Self::DuplicateId,
         Self::IncidentIdMismatch,
