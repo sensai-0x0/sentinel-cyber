@@ -1,0 +1,17 @@
+apiVersion: 1
+providers:
+  # Plain-English status for readers who are not technical (deploy/README.md "Her login").
+  - name: start-here
+    folder: Start here
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards/start-here
+  - name: sentinel
+    folder: Sentinel
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards/sentinel

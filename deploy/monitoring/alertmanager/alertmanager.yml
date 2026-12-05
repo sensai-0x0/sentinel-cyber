@@ -1,0 +1,18 @@
+# Local stack: alerts are grouped and visible in the Alertmanager UI and in Grafana. No external
+# receivers here. A deployment adds its pager/chat receiver from a secret file, never from git.
+route:
+  receiver: local
+  group_by: [alertname, queue]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - matchers: [severity="critical"]
+      receiver: local
+      group_wait: 10s
+      repeat_interval: 1h
+receivers:
+  - name: local
+inhibit_rules:
+  - source_matchers: [alertname="RabbitMQResourceAlarm"]
+    target_matchers: [alertname="SentinelQueueBacklogGrowing"]

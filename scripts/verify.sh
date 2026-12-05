@@ -140,6 +140,15 @@ if [[ "$scope" == all || "$scope" == data ]]; then
       && uv run --quiet python scripts/config/check_flags.py
   }
   run "flags"            flags
+  # Local stack (deploy/): broker definitions and permissions match the bus topology.
+  deploy_gate() {
+    uv run --quiet ruff check scripts/deploy \
+      && uv run --quiet ruff format --check scripts/deploy \
+      && uv run --quiet mypy --strict scripts/deploy/render_rabbitmq.py scripts/deploy/tests \
+      && uv run --quiet pytest -q -p no:cacheprovider scripts/deploy/tests \
+      && python3 -I scripts/deploy/render_rabbitmq.py --check
+  }
+  run "deploy topology"  deploy_gate
   run "data-model vectors"  python3 -I scripts/data_model/check_vectors.py
   run "data-model mappings" uv run --quiet --isolated --no-project --with "pyyaml==6.0.3" \
     -- python -I scripts/data_model/check_mappings.py

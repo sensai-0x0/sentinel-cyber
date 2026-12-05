@@ -58,6 +58,16 @@ never the LLM alone. ADR 0007 threat-models every AI component on MITRE ATLAS 20
 yet; plans 0003 (evaluation) and 0004 (cascade) are the work.
 Every S2 call would go through one model gateway, outlined (proposed, not built) in [`model-gateway.md`](design/model-gateway.md).
 
+## Local stack and monitoring
+
+`deploy/docker-compose.yml` runs the ADR 0005 topology on one machine. It brings up RabbitMQ (topology
+and per-service users generated from `schemas/bus-topology.v2.json`), OpenSearch, the simulator,
+and the LLM egress proxy. That proxy is the analysis network's only way out, and
+`deploy/checks/llm-egress.sh` proves it. OpenCTI is an opt-in profile. The monitoring of ADR 0016
+(Proposed) runs beside them: OpenTelemetry Collector, Prometheus, Alertmanager, Loki with Alloy,
+Tempo, Grafana and cAdvisor. `sentineld`, the agent network and the connector are not in the
+stack yet, because they have no entry points. `deploy/README.md` has the details.
+
 ## Why this split
 
 - Throughput and predictable latency on the hot path → Rust, the official `opensearch` crate,

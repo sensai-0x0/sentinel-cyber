@@ -1,0 +1,376 @@
+# Sentinel local stack (ADR 0005 runtime topology, ADR 0016 monitoring).
+#
+#   deploy/init-env.sh                                   # once: writes deploy/.env with fresh secrets
+#   docker compose -f deploy/docker-compose.yml up -d    # broker, OpenSearch, egress proxy, monitoring
+#   docker compose -f deploy/docker-compose.yml --profile sim up -d simulator
+#   docker compose -f deploy/docker-compose.yml --profile check run --rm llm-egress-check
+#   docker compose -f deploy/docker-compose.yml --profile intel up -d    # OpenCTI (needs >= 16 GB)
+#
+# Networks are segmented, not flat: RabbitMQ is the only service on more than one Sentinel network,
+# so every hand-off crosses the broker and its per-user permissions (ADR 0005). Monitoring is its
+# own plane: Prometheus pulls from exporters on `monitoring`; services push OTLP to the collector on
+# `telemetry`. Only `egress` and `ui` reach beyond the host bridge, and every host port binds to
+# 127.0.0.1. A service on both `monitoring` and `ui` has a `mon-<name>` alias that resolves only on
+# `monitoring`; monitoring components use it, because `ui` carries no container-to-container traffic.
+#
+# sentineld (plan 0007), the agent network and the OpenCTI connector have no runnable entry point
+# yet. Their networks, broker users and telemetry paths are here, ready for them.
+
+name: sentinel
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+x-hardened: &hardened
+  security_opt: ["no-new-privileges:true"]
+  logging: *logging
+  restart: unless-stopped
+
+networks:
+  emit:      { internal: true }   # simulator <-> rabbitmq
+  pipeline:  { internal: true }   # sentineld <-> rabbitmq, opensearch
+  analysis:  { internal: true }   # agent network <-> rabbitmq, egress-proxy
+  intel:     { internal: true }   # connector <-> rabbitmq, opencti
+  admin:     { internal: true }   # one-shot broker bootstrap <-> rabbitmq management API
+  monitoring: { internal: true }  # prometheus <-> exporters; loki, tempo, grafana, alertmanager
+  telemetry: { internal: true }   # services -> otel-collector (OTLP push only)
+  # The two non-internal bridges carry no container-to-container traffic (icc off), so neither can
+  # become a shortcut around the segmentation above.
+  egress:                         # egress-proxy -> the allow-listed LLM API hosts only
+    driver_opts: { com.docker.network.bridge.enable_icc: "false" }
+  ui:                             # host-published ports (127.0.0.1) for people, not services
+    driver_opts: { com.docker.network.bridge.enable_icc: "false" }
+
+volumes:
+  rabbitmq-data:
+  opensearch-data:
+  prometheus-data:
+  alertmanager-data:
+  grafana-data:
+  loki-data:
+  tempo-data:
+  # Written by the simulator, read by the harness, never mounted into analysis (ADR 0005).
+  restricted_ground_truth:
+
+services:
+  # ───────────────────────────── bus ─────────────────────────────
+  rabbitmq:
+    <<: *hardened
+    image: rabbitmq:4.3.8-management
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:?run deploy/init-env.sh}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS}
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+      - ./rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/20-sentinel.conf:ro
+    networks:
+      emit: {}
+      pipeline: {}
+      analysis: {}
+      intel: {}
+      admin: {}
+      monitoring: { aliases: [mon-rabbitmq] }
+      ui: {}
+    ports:
+      - "127.0.0.1:5672:5672"     # AMQP, for services run on the host during development
+      - "127.0.0.1:15672:15672"   # management UI
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 60s
+    deploy: { resources: { limits: { memory: 1g } } }
+
+  rabbitmq-init:
+    image: curlimages/curl:8.23.0
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: [/tmp]
+    logging: *logging
+    restart: "no"
+    entrypoint: ["/bin/sh", "/etc/sentinel/rabbitmq/init.sh"]
+    environment:
+      RABBITMQ_API: http://rabbitmq:15672/api
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS}
+      BROKER_PASSWORD_SIMULATOR: ${SENTINEL_AMQP_PASSWORD_SIMULATOR:?run deploy/init-env.sh}
+      BROKER_PASSWORD_PIPELINE: ${SENTINEL_AMQP_PASSWORD_PIPELINE:?run deploy/init-env.sh}
+      BROKER_PASSWORD_ANALYSIS: ${SENTINEL_AMQP_PASSWORD_ANALYSIS:?run deploy/init-env.sh}
+      BROKER_PASSWORD_CONNECTOR: ${SENTINEL_AMQP_PASSWORD_CONNECTOR:?run deploy/init-env.sh}
+    volumes:
+      - ./rabbitmq:/etc/sentinel/rabbitmq:ro
+    networks: [admin]
+    depends_on:
+      rabbitmq: { condition: service_healthy }
+
+  # ─────────────────────────── SIEM store ───────────────────────────
+  # The production input path and the event store (ADR 0005). Local only: the security plugin is
+  # off and the port binds to loopback, which sentinel-ingest accepts over plain http.
+  opensearch:
+    <<: *hardened
+    image: opensearchproject/opensearch:3.8.0
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      OPENSEARCH_JAVA_OPTS: -Xms1g -Xmx1g
+      cluster.routing.allocation.disk.threshold_enabled: "false"
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+    volumes: [opensearch-data:/usr/share/opensearch/data]
+    networks:
+      pipeline: {}
+      monitoring: { aliases: [mon-opensearch] }
+      ui: {}
+    ports: ["127.0.0.1:9200:9200"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=2s' >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    deploy: { resources: { limits: { memory: 2g } } }
+
+  # ─────────────────────────── LLM egress ───────────────────────────
+  # The analysis network's only route off the host: CONNECT :443 to allow-listed hosts only.
+  egress-proxy:
+    <<: *hardened
+    build: ./egress-proxy
+    image: sentinel/egress-proxy:dev
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs:
+      - /var/run/squid:uid=31,gid=31,mode=0750
+      - /var/cache/squid:uid=31,gid=31,mode=0750
+      - /etc/squid/runtime:uid=31,gid=31,mode=0750
+    environment:
+      SENTINEL_LLM_EGRESS_ALLOWLIST: ${SENTINEL_LLM_EGRESS_ALLOWLIST:-}
+    networks: [analysis, egress]
+    deploy: { resources: { limits: { memory: 256m } } }
+
+  # ───────────────────────────── emitter ─────────────────────────────
+  simulator:
+    <<: *hardened
+    profiles: [sim]
+    build: ../simulator
+    image: sentinel/simulator:dev
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: [/tmp]
+    restart: "no"
+    command: ["--broker", "--speed", "${SENTINEL_SIM_SPEED:-60}"]
+    environment:
+      SENTINEL_ENV: dev
+      # Label material: comes from deploy/.env (git-ignored), never from a flag or a tracked file.
+      SENTINEL_SIM_SEED: ${SENTINEL_SIM_SEED:?run deploy/init-env.sh}
+      SENTINEL_EMITTER_AMQP_URL: amqp://simulator:${SENTINEL_AMQP_PASSWORD_SIMULATOR}@rabbitmq:5672/sentinel
+    volumes:
+      - restricted_ground_truth:/data/restricted_ground_truth
+    networks: [emit]
+    depends_on:
+      rabbitmq-init: { condition: service_completed_successfully }
+    deploy: { resources: { limits: { memory: 512m } } }
+
+  # ─────────────────────── routing verification ───────────────────────
+  # Stands where the agent network will stand: only on `analysis`, with the proxy flag the
+  # model gateway will use (docs/design/model-gateway.md). deploy/checks/llm-egress.sh proves the only way out is the allowlist.
+  llm-egress-check:
+    profiles: [check]
+    image: curlimages/curl:8.23.0
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    read_only: true
+    logging: *logging
+    entrypoint: ["/bin/sh", "/checks/llm-egress.sh"]
+    environment:
+      # ADR 0015 §5: the proxy is the registered flag, passed explicitly; HTTP(S)_PROXY stays unset.
+      SENTINEL_LLM_PROXY_URL: http://egress-proxy:3128
+      SENTINEL_LLM_EGRESS_ALLOWLIST: ${SENTINEL_LLM_EGRESS_ALLOWLIST:-}
+    volumes: [./checks:/checks:ro]
+    networks: [analysis]
+    depends_on:
+      egress-proxy: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+
+  # ───────────────────────────── monitoring ─────────────────────────────
+  prometheus:
+    <<: *hardened
+    image: prom/prometheus:v3.16.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+    volumes:
+      - ./monitoring/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    networks:
+      monitoring: { aliases: [mon-prometheus] }
+      ui: {}
+    ports: ["127.0.0.1:9090:9090"]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:9090/-/ready"]
+      interval: 10s
+      retries: 10
+    deploy: { resources: { limits: { memory: 512m } } }
+
+  alertmanager:
+    <<: *hardened
+    image: prom/alertmanager:v0.35.1
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    volumes:
+      - ./monitoring/alertmanager:/etc/alertmanager:ro
+      - alertmanager-data:/alertmanager
+    networks:
+      monitoring: { aliases: [mon-alertmanager] }
+      ui: {}
+    ports: ["127.0.0.1:9093:9093"]
+    deploy: { resources: { limits: { memory: 128m } } }
+
+  loki:
+    <<: *hardened
+    image: grafana/loki:3.7.11
+    command: ["-config.file=/etc/loki/loki.yml"]
+    volumes:
+      - ./monitoring/loki/loki.yml:/etc/loki/loki.yml:ro
+      - ./monitoring/loki/rules:/etc/loki/rules:ro
+      - loki-data:/loki
+    networks: [monitoring]
+    deploy: { resources: { limits: { memory: 512m } } }
+
+  tempo:
+    <<: *hardened
+    image: grafana/tempo:2.10.10
+    user: "10001"
+    command: ["-config.file=/etc/tempo/tempo.yml"]
+    volumes:
+      - ./monitoring/tempo/tempo.yml:/etc/tempo/tempo.yml:ro
+      - tempo-data:/var/tempo
+    networks: [monitoring]
+    depends_on:
+      tempo-volume-init: { condition: service_completed_successfully }
+    deploy: { resources: { limits: { memory: 512m } } }
+
+  # Tempo runs as uid 10001; a fresh named volume is root-owned.
+  tempo-volume-init:
+    image: alpine:3.24.4
+    restart: "no"
+    logging: *logging
+    command: ["chown", "-R", "10001:10001", "/var/tempo"]
+    volumes: [tempo-data:/var/tempo]
+    network_mode: none
+
+  otel-collector:
+    <<: *hardened
+    image: otel/opentelemetry-collector-contrib:0.166.0
+    command: ["--config=/etc/otelcol/config.yml"]
+    volumes: ["./monitoring/otel-collector/config.yml:/etc/otelcol/config.yml:ro"]
+    networks:
+      telemetry: {}
+      monitoring: { aliases: [mon-otel-collector] }
+      ui: {}
+    ports:
+      - "127.0.0.1:4317:4317"   # OTLP gRPC, for services run on the host during development
+      - "127.0.0.1:4318:4318"   # OTLP HTTP
+    deploy: { resources: { limits: { memory: 256m } } }
+
+  # Ships container logs of this project to Loki. The Docker socket is read-only here, but the
+  # Docker API is still powerful: Alloy sits only on `monitoring`, with no published port.
+  alloy:
+    <<: *hardened
+    image: grafana/alloy:v1.22.0
+    command: ["run", "--server.http.listen-addr=0.0.0.0:12345", "--storage.path=/var/lib/alloy/data", "--disable-reporting", "/etc/alloy/config.alloy"]
+    volumes:
+      - ./monitoring/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [monitoring]
+    depends_on: [loki]
+    deploy: { resources: { limits: { memory: 256m } } }
+
+  grafana:
+    <<: *hardened
+    image: grafana/grafana:13.2.7
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      GF_SECURITY_COOKIE_SAMESITE: strict
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      # Viewers look; they never edit or explore (the plain-English login, deploy/README.md).
+      GF_USERS_VIEWERS_CAN_EDIT: "false"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    networks:
+      monitoring: { aliases: [mon-grafana] }
+      ui: {}
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on: [prometheus, loki, tempo]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/api/health"]
+      interval: 10s
+      retries: 12
+    deploy: { resources: { limits: { memory: 512m } } }
+
+  # One-shot: a read-only Grafana login whose home page is "Is Sentinel healthy?".
+  grafana-init:
+    image: curlimages/curl:8.23.0
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: [/tmp]
+    logging: *logging
+    restart: "no"
+    entrypoint: ["/bin/sh", "/etc/sentinel/grafana-init/init.sh"]
+    environment:
+      GRAFANA_API: http://mon-grafana:3000
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
+      GRAFANA_VIEWER_LOGIN: ${GRAFANA_VIEWER_LOGIN:?run deploy/init-env.sh}
+      GRAFANA_VIEWER_PASSWORD: ${GRAFANA_VIEWER_PASSWORD}
+    volumes:
+      - ./grafana-init:/etc/sentinel/grafana-init:ro
+    networks: [monitoring]
+    depends_on:
+      grafana: { condition: service_healthy }
+
+  opensearch-exporter:
+    <<: *hardened
+    image: prometheuscommunity/elasticsearch-exporter:v1.11.0
+    command: ["--es.uri=http://opensearch:9200", "--es.timeout=10s"]
+    cap_drop: [ALL]
+    read_only: true
+    networks: [monitoring]
+    depends_on:
+      opensearch: { condition: service_healthy }
+    deploy: { resources: { limits: { memory: 64m } } }
+
+  cadvisor:
+    <<: *hardened
+    image: gcr.io/cadvisor/cadvisor:v0.55.1
+    command: ["--docker_only=true", "--housekeeping_interval=15s", "--store_container_labels=false", "--whitelisted_container_labels=com.docker.compose.project,com.docker.compose.service"]
+    # Docker 29 runs containers through containerd, so cAdvisor needs both sockets to name them.
+    # Like Alloy's, these sockets are powerful even read-only: cAdvisor is on `monitoring` only,
+    # with no published port, and unprivileged.
+    volumes:
+      - /:/rootfs:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /run/containerd/containerd.sock:/run/containerd/containerd.sock:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+    networks: [monitoring]
+    deploy: { resources: { limits: { memory: 256m } } }
+
+include:
+  - path: ./opencti/compose.yml
