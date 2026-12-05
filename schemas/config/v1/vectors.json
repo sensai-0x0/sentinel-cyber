@@ -5497,7 +5497,7 @@
           ]
         ],
         "lines": [
-          "config error [required_missing] OPENCTI_DEFAULT_MARKING -> SENTINEL_STAGE_S2: required, but unset (SENTINEL_ENV=prod)"
+          "config error [required_missing] OPENCTI_DEFAULT_MARKING -> SENTINEL_STAGE_S2: unset, but required (SENTINEL_ENV=prod)"
         ]
       }
     },

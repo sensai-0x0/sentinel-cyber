@@ -75,7 +75,7 @@ RULES: Final[dict[Code, str]] = {
     Code.FORBIDDEN_IN_ENV: "set, but forbidden in this environment",
     Code.TYPE_ERROR: "not parseable as the flag's type",
     Code.FORBIDDEN_VALUE: "a value outside this environment's allowed values",
-    Code.REQUIRED_MISSING: "required, but unset",
+    Code.REQUIRED_MISSING: "unset, but required",
     Code.REQUIRES_UNMET: "a prerequisite of this flag is not met",
     Code.URL_UNSAFE: (
         "an unsafe URL: a plain scheme without the dev flag, userinfo, a"

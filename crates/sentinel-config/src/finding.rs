@@ -62,7 +62,7 @@ codes! {
     ForbiddenInEnv => "forbidden_in_env", "set, but forbidden in this environment";
     TypeError => "type_error", "not parseable as the flag's type";
     ForbiddenValue => "forbidden_value", "a value outside this environment's allowed values";
-    RequiredMissing => "required_missing", "required, but unset";
+    RequiredMissing => "required_missing", "unset, but required";
     RequiresUnmet => "requires_unmet", "a prerequisite of this flag is not met";
     UrlUnsafe => "url_unsafe", "an unsafe URL: a plain scheme without the dev flag, userinfo, a query, a fragment or an unlisted proxy host";
     RestrictedPath => "restricted_path", "the path resolves under restricted_ground_truth";
