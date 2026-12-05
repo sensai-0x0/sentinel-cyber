@@ -33,6 +33,28 @@ Template:
 
 ---
 
+### 0020 · 2026-12-05 05:20Z · A place for everything, and an archive for the rest
+`develop` @ `310c2a9` → [hourly record](progress/2026-12-05.md#s-0020-a-place-for-everything-and-an-archive-for-the-rest)
+
+> Archiving a plan meant first moving out the parts still in use. Most of a "done" document turned
+> out to be load-bearing.
+
+**Intent.** Tidy `docs/` into folders and move finished plans and stale reports to `.archive/`,
+without losing anything still in use.
+
+---
+
+### 0019 · 2026-12-05 04:30Z · The queue, said plainly
+`develop` @ `ffc9237` → [hourly record](progress/2026-12-05.md#s-0019-the-queue-said-plainly)
+
+> Writing down what the bus does turned up two things it does not do. Documentation: the only
+> debugger that runs on prose.
+
+**Intent.** Explain the RabbitMQ message queue in its simple form in one file, and outline the
+model gateway every S2 model call would go through.
+
+---
+
 ### 0018 · 2026-12-04 12:15Z · One switch to rule them, and a registry to find them
 `feat/prod-profile` @ `f9b727c` → [hourly record](progress/2026-12-04.md#s-0018-one-switch-to-rule-them-and-a-registry-to-find-them)
 

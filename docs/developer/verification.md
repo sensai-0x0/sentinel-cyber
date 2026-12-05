@@ -113,4 +113,4 @@ Run the full `scripts/verify.sh` before you commit regardless.
 | `sentinel-eval validate` on `data-model/v1/vectors/` | Not gated. The vectors would fail its lineage check (`data-model.md`, section 11). |
 | Simulator lint and typing | The simulator has its own ruff and mypy config, but `verify.sh` does not run them. It joins the gates when it joins the workspace. |
 | Criterion benchmarks | None exist yet. |
-| Cross-language integrity parity on one shared fixture | Plan 0002 follow-up. Today each side has its own mutation tests. |
+| Cross-language integrity parity on one shared fixture | In the backlog (`plans/backlog.md`). Today each side has its own mutation tests. |

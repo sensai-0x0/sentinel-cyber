@@ -497,7 +497,7 @@ Keeping the two apart keeps the agent's raise-only guardrails meaningful.
   The incident-, chain-, note- and severity-level codes do not apply. Either the check gains a
   `FindingBundle` entry point that runs only those six, or the bundle is wrapped; `contract-guardian`
   decides. New codes this design would need, for example a MAC failure or a mismatched event copy,
-  each need both languages, a mutation test on each side and a row in `plans/0002`. Until they exist,
+  each need both languages, a mutation test on each side and a row in the `docs/developer/data-model.md` §8 table. Until they exist,
   those failures are dead letters with typed reasons, not integrity codes.
 - **The STIX mapping decides what leaves.** Which parts of `anomaly_analyses` reach OpenCTI (for
   example the observation parameter and the deviation, but not per-entity baseline values) is the
@@ -1311,8 +1311,8 @@ Owners are the agents in `.claude/agents/`. Every row is reviewed by someone oth
 | **Feature extraction ownership** | "One extractor per feature, shared by training and serving, with a parity test" replaces "Rust is the only feature extractor" for time aggregates and tokenisation; feature names from a closed, hashed vocabulary | `ml.md` |
 | **Training enclave and label flow** | Labels split by role (training-labels volume for the enclave; eval-labels volume for the harness only); held-out generated after freeze; staging and a promotion step by `models.lock` hash; aggregate metrics only; logs to the restricted volume; the shortcut test; and the `evals.md` amendment that lets labels reach a model only inside the enclave | ADR 0005 (ground-truth isolation), `evals.md` ("Ground truth is read only by the harness. Never pass labels … into … models") |
 
-The bus dead-letter strategy was listed here in the draft. It is already its own contract change on
-develop, so it is no longer proposed by this guide.
+The bus dead-letter strategy was listed here in the draft. It is now its own planned contract
+change (not built yet), so it is no longer proposed by this guide.
 
 Not proposed now: analyst tools (ADR 0007 row 8 stands), a separate gateway service, OpenSearch reads
 from the `ml` network.

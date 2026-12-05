@@ -1,6 +1,7 @@
 # Data reports
 
 `schema-inconsistency-<UTC time>.md` files are written by `scripts/data/process_dataset.py`.
+Reports that have been read and acted on move to `.archive/reports/data/`.
 Each one lists where a dataset differs from the base that every event type shares:
 
 - **Raw records:** a CloudEvents 1.0 `RawRecord` (`schemas/udm/v2`), with `time` in RFC 3339 UTC,

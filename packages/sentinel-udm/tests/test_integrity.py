@@ -19,7 +19,7 @@ from sentinel_udm import IncidentBundle, ids
 from sentinel_udm.integrity import Violation, ViolationCode, check_integrity, check_wire
 
 REPO = Path(__file__).resolve().parents[3]
-PLAN = REPO / "plans" / "0002-canonical-model-v2-normaliser-and-split.md"
+INTEGRITY_DOC = REPO / "docs" / "developer" / "data-model.md"
 
 Raw = dict[str, Any]
 
@@ -483,9 +483,13 @@ def test_violation_as_reason() -> None:
     assert v.as_reason() == f"integrity duplicate_id on {E_LAUNCH}: appears 2 times"
 
 
-def test_codes_and_order_match_the_plan_table() -> None:
-    """Parity anchor: the codes, in order, are exactly the plan 0002 "Integrity v2" table."""
-    text = PLAN.read_text(encoding="utf-8")
-    section = text.split("## Integrity v2", 1)[1]
-    codes = re.findall(r"^\| `([a-z_]+)` \|", section, flags=re.MULTILINE)
+def test_codes_and_order_match_the_integrity_table() -> None:
+    """Parity anchor: the codes, in order, are exactly the Integrity v2 table.
+
+    The table lives in docs/developer/data-model.md section 8 (it was in plan 0002).
+    """
+    text = INTEGRITY_DOC.read_text(encoding="utf-8")
+    section = text.split("## 8. Integrity v2", 1)[1].split("\n## ", 1)[0]
+    codes = re.findall(r"^\| \d+ \| `([a-z_]+)` \|", section, flags=re.MULTILINE)
+    assert codes, "no codes found in the Integrity v2 table"
     assert codes == [str(c) for c in ViolationCode]
