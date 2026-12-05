@@ -1311,8 +1311,8 @@ Owners are the agents in `.claude/agents/`. Every row is reviewed by someone oth
 | **Feature extraction ownership** | "One extractor per feature, shared by training and serving, with a parity test" replaces "Rust is the only feature extractor" for time aggregates and tokenisation; feature names from a closed, hashed vocabulary | `ml.md` |
 | **Training enclave and label flow** | Labels split by role (training-labels volume for the enclave; eval-labels volume for the harness only); held-out generated after freeze; staging and a promotion step by `models.lock` hash; aggregate metrics only; logs to the restricted volume; the shortcut test; and the `evals.md` amendment that lets labels reach a model only inside the enclave | ADR 0005 (ground-truth isolation), `evals.md` ("Ground truth is read only by the harness. Never pass labels … into … models") |
 
-The bus dead-letter strategy was listed here in the draft. It is already its own contract change on
-develop, so it is no longer proposed by this guide.
+The bus dead-letter strategy was listed here in the draft. It is now its own planned contract
+change (not built yet), so it is no longer proposed by this guide.
 
 Not proposed now: analyst tools (ADR 0007 row 8 stands), a separate gateway service, OpenSearch reads
 from the `ml` network.

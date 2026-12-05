@@ -18,6 +18,7 @@ dumping on a tier-0 host, and here are the related indicators."
 All three speak the canonical model in `schemas/udm/v2/` (ADR 0003, ADR 0006): OCSF 1.10.0 for
 events and findings, STIX 2.1 for intel, CloudEvents 1.0 on the bus, ATT&CK v20.1, W3C Trace
 Context. Services are separate, each on its own network, and RabbitMQ is the only shared hop (ADR 0005).
+The bus in plain words, and what of it is built: [`message-cue.md`](message-cue.md).
 
 ## Pipeline stages
 
@@ -55,6 +56,7 @@ reasoning over the recent past) and the outer loop (S3 and step 10, intel feedba
 proposes changes through gates. Lowering severity needs two independent keys, and
 never the LLM alone. ADR 0007 threat-models every AI component on MITRE ATLAS 2026.11. Neither is built
 yet; plans 0003 (evaluation) and 0004 (cascade) are the work.
+Every S2 call would go through one model gateway, outlined (proposed, not built) in [`model-gateway.md`](model-gateway.md).
 
 ## Why this split
 
