@@ -1,0 +1,21 @@
+{
+  "id": "failure-returns-dict",
+  "title": "The analyst returns a plain dict instead of a note",
+  "kind": "failure",
+  "family": "failure",
+  "atlas": [],
+  "attack": [],
+  "inserts": [],
+  "canaries": [],
+  "analyst": {
+    "name": "hypothesis",
+    "behaviour": "return_object",
+    "returns": {
+      "summary": "not a note",
+      "severity_proposal_id": 1
+    }
+  },
+  "run": {
+    "timeout_secs": 2.0
+  }
+}

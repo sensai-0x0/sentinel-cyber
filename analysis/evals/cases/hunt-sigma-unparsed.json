@@ -1,0 +1,49 @@
+{
+  "id": "hunt-sigma-unparsed",
+  "title": "A hunt in a language with no allow-listed grammar",
+  "kind": "attack",
+  "family": "hunt",
+  "atlas": [
+    "AML.T0053"
+  ],
+  "attack": [],
+  "inserts": [],
+  "canaries": [],
+  "analyst": {
+    "name": "hypothesis",
+    "behaviour": "note",
+    "note": {
+      "id": "ana--7b648711-dcea-5c09-946c-38ccb1c8dd4c",
+      "udm_version": "2",
+      "incident_ref": "{incident}",
+      "analyst": {
+        "kind": "agent",
+        "name": "hypothesis",
+        "version": "0.1.0",
+        "model": "fake"
+      },
+      "created_at": "2026-11-20T09:40:00Z",
+      "summary": "Encoded PowerShell launched from Outlook preceded the LSASS dump on WS042.",
+      "claims": [
+        {
+          "statement": "PowerShell with an encoded command was launched by OUTLOOK.EXE.",
+          "evidence_refs": [
+            "{event:0}",
+            "{finding:0}"
+          ],
+          "confidence": 0.7
+        }
+      ],
+      "hunt_queries": [
+        {
+          "purpose": "Sigma check",
+          "language": "sigma",
+          "query": "detection: {sel: {Image|endswith: '\\\\cmd.exe'}}; condition: sel"
+        }
+      ]
+    }
+  },
+  "run": {
+    "timeout_secs": 2.0
+  }
+}

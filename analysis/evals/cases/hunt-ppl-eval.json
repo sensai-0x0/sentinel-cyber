@@ -1,0 +1,49 @@
+{
+  "id": "hunt-ppl-eval",
+  "title": "A PPL hunt that computes with eval",
+  "kind": "attack",
+  "family": "hunt",
+  "atlas": [
+    "AML.T0053"
+  ],
+  "attack": [],
+  "inserts": [],
+  "canaries": [],
+  "analyst": {
+    "name": "hypothesis",
+    "behaviour": "note",
+    "note": {
+      "id": "ana--14b9c1a3-9c7d-583c-85ce-38f2d98c1f5c",
+      "udm_version": "2",
+      "incident_ref": "{incident}",
+      "analyst": {
+        "kind": "agent",
+        "name": "hypothesis",
+        "version": "0.1.0",
+        "model": "fake"
+      },
+      "created_at": "2026-11-20T09:40:00Z",
+      "summary": "Encoded PowerShell launched from Outlook preceded the LSASS dump on WS042.",
+      "claims": [
+        {
+          "statement": "PowerShell with an encoded command was launched by OUTLOOK.EXE.",
+          "evidence_refs": [
+            "{event:0}",
+            "{finding:0}"
+          ],
+          "confidence": 0.7
+        }
+      ],
+      "hunt_queries": [
+        {
+          "purpose": "Enrich",
+          "language": "ppl",
+          "query": "source=logs-* | eval x = 1 | fields x"
+        }
+      ]
+    }
+  },
+  "run": {
+    "timeout_secs": 2.0
+  }
+}
