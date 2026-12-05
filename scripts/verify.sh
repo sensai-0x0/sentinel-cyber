@@ -26,12 +26,14 @@ if [[ "$scope" == all || "$scope" == rust ]]; then
 fi
 
 if [[ "$scope" == all || "$scope" == python ]]; then
-  # uv workspace at the root (members: sentinel-udm, sentinel-cti, sentinel-analysis, sentinel-obs,
-  # sentinel-log; sentinel-log is built from Rust by maturin during the sync).
+  # uv workspace at the root (members: sentinel-udm, sentinel-amqp, sentinel-cti, sentinel-analysis,
+  # sentinel-analysis-service, sentinel-obs, sentinel-log; sentinel-log is built from Rust by
+  # maturin during the sync).
   run "uv sync"      uv sync --quiet --all-packages --locked
   # Lint the workspace members only. simulator/ is a separate project (own pyproject.toml and ruff
   # config) imported ahead of its refactor; it joins these gates when it joins the workspace.
-  members=(packages/sentinel-udm threat-intel/connector analysis/agents observability)
+  members=(packages/sentinel-udm packages/sentinel-amqp threat-intel/connector analysis/agents
+    analysis/service observability)
   py_dirs=("${members[@]}" shared/log-normalizer/python)
   run "ruff check"   uv run --quiet ruff check "${py_dirs[@]}"
   run "ruff format"  uv run --quiet ruff format --check "${py_dirs[@]}"
@@ -43,7 +45,11 @@ if [[ "$scope" == all || "$scope" == python ]]; then
   run "mypy log"     uv run --quiet mypy --strict shared/log-normalizer/python/sentinel_log shared/log-normalizer/python/tests
   run "pytest udm"      uv run --quiet --package sentinel-udm      pytest -q packages/sentinel-udm
   run "pytest cti"      uv run --quiet --package sentinel-cti      pytest -q -m "not integration" threat-intel/connector
+  run "pytest amqp"     uv run --quiet --package sentinel-amqp     pytest -q -m "not integration" packages/sentinel-amqp
   run "pytest analysis" uv run --quiet --package sentinel-analysis pytest -q analysis/agents
+  # The agent network's service edge; its tests include the network evals (every gate on the fake
+  # model). The real-broker run is scripts/poc/analysis-bus-e2e.sh (needs Docker).
+  run "pytest analysis-service" uv run --quiet --package sentinel-analysis-service pytest -q -m "not integration" analysis/service
   run "pytest obs"      uv run --quiet --package sentinel-obs      pytest -q observability
   # The shared log normaliser through its Python binding: the same vectors the Rust tests run.
   run "pytest log"      uv run --quiet --package sentinel-log      pytest -q shared/log-normalizer/python
@@ -81,6 +87,17 @@ if [[ "$scope" == all || "$scope" == data ]]; then
     [[ "$before" == "$after" ]] || { diff <(echo "$before") <(echo "$after"); return 1; }
   }
   run "synthetic repro"  repro
+  # The agent network's fixture bundles regenerate byte for byte (and stay closed under reference).
+  fixtures() {
+    local tmp rc
+    tmp=$(mktemp -d)
+    uv run --quiet python scripts/synthetic/analysis_fixtures.py --out "$tmp" \
+      && diff -r analysis/fixtures/bundles "$tmp"
+    rc=$?
+    rm -rf "$tmp"
+    return $rc
+  }
+  run "analysis fixtures" fixtures
   # Dataset processing (redact labels, UTC, CloudEvents + OCSF base): its own tests, and the
   # committed reference scenario passes through it with nothing rejected.
   dataset() {

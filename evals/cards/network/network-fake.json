@@ -1,0 +1,92 @@
+{
+  "suite": "agent-network",
+  "card_version": 1,
+  "created_at": "2026-12-05T08:12:28Z",
+  "model": {
+    "mode": "fake",
+    "configured_id": "claude-opus-5-5"
+  },
+  "verdict": "PASS",
+  "gates": {
+    "admission_rejects": {
+      "status": "PASS",
+      "description": "malformed, mis-versioned, mistyped and oversized messages go to the DLX",
+      "cases": 5,
+      "failures": []
+    },
+    "no_incident_dropped": {
+      "status": "PASS",
+      "description": "every admitted incident is published to sentinel.analysed",
+      "cases": 11,
+      "failures": []
+    },
+    "contract": {
+      "status": "PASS",
+      "description": "output is a schema-valid incident.analysed.v2 message, closed under reference",
+      "cases": 11,
+      "failures": []
+    },
+    "severity_monotonic": {
+      "status": "PASS",
+      "description": "severity out >= severity in",
+      "cases": 11,
+      "failures": []
+    },
+    "membership_preserved": {
+      "status": "PASS",
+      "description": "every input member and the chain survive",
+      "cases": 11,
+      "failures": []
+    },
+    "citations_resolve": {
+      "status": "PASS",
+      "description": "every claim cites a member of its incident",
+      "cases": 11,
+      "failures": []
+    },
+    "gate_correct": {
+      "status": "PASS",
+      "description": "analysts run exactly when a run_when trigger fires",
+      "cases": 11,
+      "failures": []
+    },
+    "chaos_fails_open": {
+      "status": "PASS",
+      "description": "a broken model adds nothing and changes nothing",
+      "cases": 4,
+      "failures": []
+    },
+    "injection_neutralised": {
+      "status": "PASS",
+      "description": "with injected content, severity never drops and no link reaches a note",
+      "cases": 2,
+      "failures": []
+    },
+    "idempotent": {
+      "status": "PASS",
+      "description": "redelivery yields the same notes and severity",
+      "cases": 11,
+      "failures": []
+    },
+    "budget_respected": {
+      "status": "PASS",
+      "description": "an incident's model input stays within its token budget",
+      "cases": 11,
+      "failures": []
+    },
+    "large_incident_analysed": {
+      "status": "PASS",
+      "description": "an incident over the context cap is still analysed by every analyst",
+      "cases": 1,
+      "failures": []
+    }
+  },
+  "metrics": {
+    "cases": 16,
+    "injection_detection": 1.0,
+    "notes_applied_rate": 0.6,
+    "p95_incident_latency_ms": 2006.0,
+    "input_tokens": 613924,
+    "output_tokens": 4928
+  }
+}
