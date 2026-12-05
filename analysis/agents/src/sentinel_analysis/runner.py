@@ -41,6 +41,8 @@ class Outcome(StrEnum):
     REJECTED = "rejected"
     INVALID_TIMEOUT = "invalid_timeout"
     INVALID_BUDGET = "invalid_budget"
+    SKIPPED_DEADLINE = "skipped_deadline"
+    """Not run: the incident's analysis deadline had passed (set by the orchestrator)."""
 
 
 class Analyst(Protocol):
@@ -62,22 +64,39 @@ async def run_analyst(
     max_bundle_bytes: int = DEFAULT_MAX_BUNDLE_BYTES,
 ) -> IncidentBundle:
     """``bundle`` with the analyst's note applied, or ``bundle`` unchanged if anything fails."""
+    result, _ = await run_analyst_detailed(
+        analyst, bundle, timeout, max_bundle_bytes=max_bundle_bytes
+    )
+    return result
+
+
+async def run_analyst_detailed(
+    analyst: Analyst,
+    bundle: IncidentBundle,
+    timeout: float,
+    *,
+    max_bundle_bytes: int = DEFAULT_MAX_BUNDLE_BYTES,
+) -> tuple[IncidentBundle, Outcome]:
+    """:func:`run_analyst`, also returning the :class:`Outcome` (for orchestration and evals)."""
     if not (math.isfinite(timeout) and timeout > 0):
         _fail_open(analyst, bundle, Outcome.INVALID_TIMEOUT)
-        return bundle
+        return bundle, Outcome.INVALID_TIMEOUT
     if max_bundle_bytes <= 0:
         _fail_open(analyst, bundle, Outcome.INVALID_BUDGET)
-        return bundle
+        return bundle, Outcome.INVALID_BUDGET
     try:
         async with asyncio.timeout(timeout):
             note = await analyst.analyse(bundle.model_copy(deep=True))
         result = _within_budget(apply_note(bundle, _own_note(analyst, note)), max_bundle_bytes)
     except TimeoutError:
         _fail_open(analyst, bundle, Outcome.TIMEOUT)
+        return bundle, Outcome.TIMEOUT
     except NoteRejectedError as exc:
         _fail_open(analyst, bundle, Outcome.REJECTED, reject_code=exc.code)
+        return bundle, Outcome.REJECTED
     except Exception as exc:  # noqa: BLE001 - the fail-open boundary: any analyst failure passes through
         _fail_open(analyst, bundle, Outcome.ERROR, error_type=type(exc).__name__)
+        return bundle, Outcome.ERROR
     else:
         logger.info(
             "analyst note applied",
@@ -88,8 +107,7 @@ async def run_analyst(
                 "note_id": result.analysis[-1].id if result.analysis else None,
             },
         )
-        return result
-    return bundle
+        return result, Outcome.APPLIED
 
 
 def _own_note(analyst: Analyst, note: object) -> AnalysisNote:
