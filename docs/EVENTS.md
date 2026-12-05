@@ -29,6 +29,14 @@ Template:
 
 ---
 
+### 0026 · 2026-12-04 07:10Z · score() split into one function per report phase (numbered 0013 on its branch; renumbered at merge)
+`refactor/score-phases` @ `c3b4be6` → [hourly record](progress/2026-12-04.md#s-0026-score-stops-carrying-the-whole-report)
+
+**Intent.** Find the highest-value cleanup target and simplify it without changing behaviour. The
+target was the eval harness's `score()`, the longest function in the workspace.
+
+---
+
 ### 0025 · 2026-12-05 10:30Z · Analysis over RabbitMQ: proof of concept (numbered 0012 on its branch; renumbered at merge)
 `feat/analysis-bus-poc` @ `16ad41a` → [hourly record](progress/2026-12-04.md#s-0025-analysis-over-rabbitmq-proof-of-concept)
 
