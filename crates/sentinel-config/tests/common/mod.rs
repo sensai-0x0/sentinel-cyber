@@ -106,6 +106,8 @@ pub(crate) struct Expected {
     pub(crate) findings: Vec<(String, String, String, Option<String>)>,
     pub(crate) summary: Option<serde_json::Value>,
     pub(crate) config_hash: Option<String>,
+    /// The exact finding lines (ADR 0015 §1), one per finding, in the findings' order.
+    pub(crate) lines: Option<Vec<String>>,
 }
 
 pub(crate) fn load_vectors() -> VectorFile {

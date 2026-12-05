@@ -74,6 +74,18 @@ fn run(vector: &Vector) -> Vec<String> {
             ));
         }
     }
+    if let Some(lines) = &vector.expected.lines {
+        let got: Vec<String> = evaluation
+            .findings()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        if &got != lines {
+            problems.push(format!(
+                "lines\n      expected {lines:?}\n      got      {got:?}"
+            ));
+        }
+    }
     if let Some(hash) = &vector.expected.config_hash {
         let got = evaluation.summary().config_hash().unwrap();
         if &got != hash {
