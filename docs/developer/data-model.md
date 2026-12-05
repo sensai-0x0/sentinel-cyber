@@ -62,7 +62,7 @@ The schema's top-level `description` states one dispatch rule. Both mirrors impl
 
 Known difference: Rust treats any `type` that starts with `com.github.sensai-0x0.sentinel.incident.`
 as an `IncidentMessage` and then fails validation. Python accepts only the two exact incident
-types. Both reject the record. Plan 0002 lists aligning Rust as a follow-up.
+types. Both reject the record. Aligning Rust is in the backlog (`plans/backlog.md`).
 
 ## 4. The `$defs` groups
 
@@ -329,8 +329,8 @@ bundle. JSON Schema cannot express that, so integrity checks it in code (section
 | `HuntQuery` | Closed. `purpose` (1 to 1000), `language` (`opensearch-dsl`, `ppl`, `sigma`, `ocsf-filter`), `query` (a string up to 8000, or an object with at most 64 properties), optional `expected_technique`. |
 
 Notes may only raise severity (invariant 5). `severity_proposal_id` is a full `SeverityId` in
-the schema, so it allows 6. The guardrail caps a proposal at 5. Plan 0002 lists narrowing the
-type as a follow-up.
+the schema, so it allows 6. The guardrail caps a proposal at 5. Narrowing the type is in the
+backlog (`plans/backlog.md`).
 
 ### 4.11 Ground truth: Scenario (restricted)
 
@@ -470,10 +470,20 @@ OpenCTI.
 Fail open: a bundle with violations is still forwarded at rule severity, with a triage reason
 naming each code (invariant 1).
 
-The authoritative table is in plan 0002 ("Integrity v2"). The Rust module header
-(`crates/sentinel-core/src/udm/integrity.rs`) pins the `object` semantics. Cross-language parity
-is checked by matching the codes and the per-side mutation tests; a single shared fixture run by
-both suites is a plan 0002 follow-up.
+This table is the authoritative one (it was in plan 0002, now archived in `.archive/plans/`). The
+Rust module header (`crates/sentinel-core/src/udm/integrity.rs`) pins the `object` semantics:
+
+- `object` for the bundle-level codes `incident_id_mismatch`, `incident_finding_mismatch`,
+  `empty_triage_reasons` and `severity_not_forwardable` is the bundle ID. `incident_bounds_invalid`
+  reports the bundle ID for inverted bounds and the event ID for an event outside them.
+  `severity_below_member` is reported once per offending finding, with the bundle ID as `object`
+  and the finding ID in `detail`.
+- A finding's technique is `sub_technique.uid` if present, else `technique.uid`, for each entry of
+  `finding_info.attacks`.
+- Severity order for comparisons: Unknown (0) and Other (99) rank lowest, then 1 to 6.
+
+Cross-language parity is checked by matching the codes and the per-side mutation tests; a single
+shared fixture run by both suites is in the backlog (`plans/backlog.md`).
 
 ## 9. Time
 
@@ -526,9 +536,9 @@ normalisers (Sysmon and Windows Security) read `@timestamp` with `NaiveZone::Rej
 
 | Difference | Effect |
 |---|---|
-| Rust keeps several OCSF `*_id` enums as plain integers (`i64`): for example `status_id` on events and findings, `logon_type_id`, `auth_protocol_id`, `share_type_id`, `action_id`, `disposition_id`, `rcode_id`, `confidence_id`, `priority_id`, `impact_id`, `verdict_id`, observable and file `type_id`, `direction_id`, `service_start_type_id`, `service_type_id`, `opcode_id`, `role_id`. Python types most of them as strict `Literal`s. | Rust accepts an out-of-enum value that Python and the schema reject. `sentinel-eval validate` (schema) still catches it in data. Typing `logon_type_id` and `Analytic.uid` in Rust is a plan 0002 follow-up. |
+| Rust keeps several OCSF `*_id` enums as plain integers (`i64`): for example `status_id` on events and findings, `logon_type_id`, `auth_protocol_id`, `share_type_id`, `action_id`, `disposition_id`, `rcode_id`, `confidence_id`, `priority_id`, `impact_id`, `verdict_id`, observable and file `type_id`, `direction_id`, `service_start_type_id`, `service_type_id`, `opcode_id`, `role_id`. Python types most of them as strict `Literal`s. | Rust accepts an out-of-enum value that Python and the schema reject. `sentinel-eval validate` (schema) still catches it in data. Typing `logon_type_id` and `Analytic.uid` in Rust is in the backlog (`plans/backlog.md`). |
 | Incident envelope dispatch (section 3). | Both reject; the error differs. |
-| Python `jsonschema` lets `$` match before a final newline, so `"1.0\n"` passes Python schema validation of a pattern field. Both typed mirrors reject it. | Affects test-time validation only (plan 0002). |
+| Python `jsonschema` lets `$` match before a final newline, so `"1.0\n"` passes Python schema validation of a pattern field. Both typed mirrors reject it. | Affects test-time validation only (backlog). |
 | `trace_id` and `span_id` exist only in Python. | None today: only synthetic data derives trace IDs. |
 
 ### Simulator and vendor formats
@@ -571,7 +581,7 @@ Use the `/contract-change` skill. It walks the same steps. In short:
    `integrity` if a reference changes. A new event class also goes into `OcsfEvent`.
 4. **Python mirror.** `packages/sentinel-udm/src/sentinel_udm/`: the model, and its entry in
    `MIRRORS` in `tests/test_drift.py`. A new event class also goes into `ocsf.EVENT_CLASSES`.
-5. **Integrity.** A new cross-reference gets a new code in the plan 0002 table, an
+5. **Integrity.** A new cross-reference gets a new code in the section 8 table, an
    implementation, and a mutation test, on both sides.
 6. **Examples and generator.** Every type has a valid example in `schemas/udm/v2/examples/`. The
    examples are generated: edit `scripts/synthetic/reference_scenario.py` or

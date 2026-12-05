@@ -1,4 +1,4 @@
-"""Sentinel simulator: the emitter (docs/emitter-structure.md, ADR 0005)."""
+"""Sentinel simulator: the emitter (docs/developer/emitter-structure.md, ADR 0005)."""
 
 from __future__ import annotations
 

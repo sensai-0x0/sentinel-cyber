@@ -16,7 +16,7 @@ paths:
   `events.ndjson` (the OCSF events those records normalise to), `entities.ndjson`,
   `indicators.ndjson` (STIX 2.1) and `scenario.json` (ground truth). Raw is preferred: it
   exercises the normaliser. If you supply both, events must be exactly what the normaliser
-  produces (see the conventions in plan 0002).
+  produces (see the conventions in `docs/developer/normalisation.md` §4).
 - IDs are deterministic: use `scripts/synthetic/udm_ids.py` (or `sentinel_core::udm::ids`,
   `sentinel_udm.ids`). Never invent UUIDs by hand. Source-native identifiers (Sysmon GUIDs,
   record IDs) are data, not Sentinel IDs, and may be fake.

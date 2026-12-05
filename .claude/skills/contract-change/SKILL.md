@@ -20,7 +20,7 @@ Read `.claude/rules/wire-contract.md`, `docs/adr/0003-unified-data-model.md`, `d
    reference changes).
 4. **Python**: `packages/sentinel-udm` (`sentinel_udm` models, `ids`, `integrity`, `bus`).
 5. **Integrity**: a new cross-reference gets a new violation code, added to the table in
-   plan 0002 (Integrity v2), implemented on both sides, with a mutation test on both sides.
+   `docs/developer/data-model.md` §8 (Integrity v2), implemented on both sides, with a mutation test on both sides.
 6. **Examples and data**: update `scripts/synthetic/reference_scenario.py` and re-run it. If
    normalisation changes, its mapping functions and `crates/sentinel-normalise` change together.
    Hand-written scenarios that the change affects must be migrated in the same commit.

@@ -497,7 +497,7 @@ Keeping the two apart keeps the agent's raise-only guardrails meaningful.
   The incident-, chain-, note- and severity-level codes do not apply. Either the check gains a
   `FindingBundle` entry point that runs only those six, or the bundle is wrapped; `contract-guardian`
   decides. New codes this design would need, for example a MAC failure or a mismatched event copy,
-  each need both languages, a mutation test on each side and a row in `plans/0002`. Until they exist,
+  each need both languages, a mutation test on each side and a row in the `docs/developer/data-model.md` §8 table. Until they exist,
   those failures are dead letters with typed reasons, not integrity codes.
 - **The STIX mapping decides what leaves.** Which parts of `anomaly_analyses` reach OpenCTI (for
   example the observation parameter and the deviation, but not per-entity baseline values) is the

@@ -1,4 +1,6 @@
-"""Integrity v2 for an :class:`~sentinel_udm.model.IncidentBundle` (plan 0002, "Integrity v2").
+"""Integrity v2 for an :class:`~sentinel_udm.model.IncidentBundle` (plan 0002).
+
+The table: docs/developer/data-model.md section 8.
 
 Codes, semantics, the ``object`` reported and the reporting order are shared with the Rust mirror
 (``sentinel_core::udm::integrity``) and appear in harness reports. Never change them here alone.
@@ -68,7 +70,10 @@ if TYPE_CHECKING:
 
 
 class ViolationCode(StrEnum):
-    """The plan 0002 table, in order. The order is the reporting order."""
+    """The Integrity v2 table, in order (docs/developer/data-model.md section 8).
+
+    The order is the reporting order.
+    """
 
     DUPLICATE_ID = "duplicate_id"
     INCIDENT_ID_MISMATCH = "incident_id_mismatch"

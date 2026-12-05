@@ -139,7 +139,7 @@ In every row the incident proceeds at its current severity (fail open). Forwardi
 | Malformed output (not the schema, extra fields, a tool call) | `MALFORMED_OUTPUT`. | No note. |
 | Output breaks a guardrail (unresolved citation, wrong incident, too large) | Returns the candidate; `apply_note` rejects it whole. | No note. The runner logs the rejection code. |
 | Injection in the event content | Not a failure. Deterministic code alone sets the structured context's injection flag; the analyst still runs, and the injection is evidence (ML guide §7.3). If the output was steered: a lower severity is ignored, unresolved citations reject the whole note, links are stripped. | Either a raise-only note that passed every guardrail, or no note. **Residual risk:** an attacker can steer a raise that passes every guardrail, up to Critical. The only proposed limits are a High cap when all evidence is ML findings and a check that proposed techniques exist (ML guide §7.5); neither is built. |
-| Broker or OpenCTI down | Not on the gateway's path. | Bus and connector behaviour ([message-cue.md](message-cue.md) §5). |
+| Broker or OpenCTI down | Not on the gateway's path. | Bus and connector behaviour ([message-cue.md](../developer/message-cue.md) §5). |
 
 ## 7. Built versus planned
 

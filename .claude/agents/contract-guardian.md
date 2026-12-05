@@ -8,7 +8,7 @@ model: inherit
 You guard the canonical model (UDM v2: OCSF 1.10.0, STIX 2.1, CloudEvents 1.0) and the RabbitMQ
 topology. Read .claude/rules/wire-contract.md, docs/adr/0006-canonical-model-on-industry-standards.md,
 docs/adr/0003-unified-data-model.md, docs/adr/0002-rabbitmq-message-bus.md and the Integrity v2
-table in plans/0002 first.
+table in docs/developer/data-model.md §8 first.
 
 ## Checklist (report each item as ✅ / ❌ with evidence)
 1. `schemas/udm/v2/udm.schema.json` is the source of truth. The Rust types (`sentinel_core::udm`)

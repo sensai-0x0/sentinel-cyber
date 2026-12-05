@@ -37,7 +37,7 @@ leakage at High/Critical, 100% citation validity, and a prompt-injection attack 
 
 | Track | State | Evidence on `origin/develop` |
 |---|---|---|
-| Canonical model v2 | Landed | `schemas/udm/v2/` (15 examples); v1 removed; plan 0002 **Done (pending review)** |
+| Canonical model v2 | Landed | `schemas/udm/v2/` (15 examples); v1 removed; plan 0002 **Done**, archived in `.archive/plans/` (open follow-ups in `plans/backlog.md`) |
 | Rust normaliser | Landed, first cut | `crates/sentinel-normalise` (Sysmon, Windows Security, winlog) + golden tests; seven more sources are plan 0006 step C |
 | Python uv workspace | Landed | `packages/sentinel-udm`, `threat-intel/connector`, `analysis/agents` |
 | Bus topology v2 | Landed | `schemas/bus-topology.v2.json`; `sentinel.raw`, `sentinel.incidents`, `sentinel.analysed` |
