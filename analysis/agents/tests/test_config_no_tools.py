@@ -1,12 +1,13 @@
 """Analysts have no tools (ADR 0007 row 8, `.agents/rules/ai-security.md`).
 
-Until a config loader exists, this reads `analysis/config/agents.yaml` as text and allows only the
-shape below under `analysts:`. Anything else fails, so a new name for a capability fails by default.
-The loader, when it is written, must reject unknown keys itself (for example a pydantic model with
-`extra="forbid"`); that is the real control, and this test guards until then.
+This reads `analysis/config/agents.yaml` as text and allows only the shape below under
+`analysts:`. Anything else fails, so a new name for a capability fails by default. The loader
+(`sentinel_analysis.config`, closed models with `extra="forbid"`) is the real control; this test
+is defence in depth.
 
     analysts:
       <name>:
+        version: <token>
         purpose: <text>
         may_propose: [<items>]
 """
@@ -17,7 +18,7 @@ import re
 from pathlib import Path
 
 CONFIG = Path(__file__).resolve().parents[2] / "config" / "agents.yaml"
-ANALYST_KEYS = frozenset({"purpose", "may_propose"})
+ANALYST_KEYS = frozenset({"version", "purpose", "may_propose"})
 ANALYST = re.compile(r"^  [a-z][a-z0-9-]*:$")
 ANALYST_FIELD = re.compile(r"^    ([a-z_]+): \S")
 TOOLS_WORD = re.compile(r"\btools\b", re.IGNORECASE)

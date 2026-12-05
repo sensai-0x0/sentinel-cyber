@@ -5,7 +5,8 @@ description = "Sentinel agent network: analysts add AnalysisNotes to incident bu
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.13"
-# No LLM provider dependency yet: providers and model IDs come from configuration (ADR 0004).
+# Pure core: no I/O dependency. Providers, config files and the bus live in
+# sentinel-analysis-service (analysis/service); tests/test_guardrails.py enforces the boundary.
 dependencies = [
     "pydantic>=2.8,<3",
     "sentinel-udm",

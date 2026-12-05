@@ -29,6 +29,13 @@ Template:
 
 ---
 
+### 0025 · 2026-12-05 10:30Z · Analysis over RabbitMQ: proof of concept (numbered 0012 on its branch; renumbered at merge)
+`feat/analysis-bus-poc` @ `16ad41a` → [hourly record](progress/2026-12-04.md#s-0025-analysis-over-rabbitmq-proof-of-concept)
+
+**Intent.** Review the analysis path downstream of ingestion, put RabbitMQ between incident
+bundles and the agent network (a Python bridge stands in for the unbuilt Rust correlator), and
+refactor the agent network into an orchestrated, gated service with its own network-level evals.
+
 ### 0024 · 2026-12-05 08:12Z · Agent eval harness for the S2 guardrails (numbered 0021 on its branch; renumbered at merge)
 `feat/agent-eval-harness` @ `50172f1` → [hourly record](progress/2026-12-05.md#s-0024-agent-eval-harness-for-the-s2-guardrails)
 

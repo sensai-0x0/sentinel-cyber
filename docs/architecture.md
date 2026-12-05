@@ -32,8 +32,8 @@ Rust stages and its Status section is the source of truth.
 | 3 | **Fingerprint** | analysis | Rust | OCSF events → OCSF Detection Finding (2004) | Four layers; deterministic; atomic hits carry the OCSF osint profile → STIX indicator | Planned |
 | 4 | **Correlate + close** | analysis | Rust | findings → `IncidentBundle` (OCSF Incident Finding 2005) | Groups by shared entities and time; closed under reference: nothing left behind | Planned |
 | 5 | **Score** | analysis | Rust | `IncidentBundle` | Pure, monotonic, explainable (`triage_reasons`) | Planned |
-| 6 | **Bus** | — | — | `IncidentMessage` on `sentinel.incidents` | CloudEvents, quorum queues, DLX, at-least-once (ADR 0002, topology v2) | Declared: topology and constants in Rust and Python; no producer or consumer runs |
-| 7 | **Agentic analysis** | analysis | Python | bundle → bundle + `AnalysisNote` → `sentinel.analysed` | Only when criteria say it adds value; claims verified, raise-only, fail open (ADR 0004) | Skeleton: guardrails, sanitiser, runner; no model provider |
+| 6 | **Bus** | — | — | `IncidentMessage` on `sentinel.incidents` | CloudEvents, quorum queues, DLX, at-least-once (ADR 0002, topology v2) | Python edge built (`packages/sentinel-amqp`): confirmed publish, at-least-once consume, DLX; `sentinel-bridge` stands in for the Rust producer; the agent network consumes and publishes. No Rust producer yet |
+| 7 | **Agentic analysis** | analysis | Python | bundle → bundle + `AnalysisNote` → `sentinel.analysed` | Only when criteria say it adds value; claims verified, raise-only, fail open (ADR 0004) | Proof of concept: gate, four analysts (Claude, or a deterministic fake), orchestrator, budgets, telemetry, bus service; network evals (`analysis/service`) |
 | 8 | **Admit** | intel | Python | `WireIncidentBundle` | High/critical only, integrity, origin policy, size limit | Built: admission |
 | 9 | **Publish** | intel | Python | bundle → STIX 2.1 → OpenCTI | Idempotent IDs, every member represented, TLP marking | Planned |
 | 10 | **Feedback** | intel | Python | OpenCTI → STIX `Indicator` | Compiled into the atomic fingerprint layer | Planned |

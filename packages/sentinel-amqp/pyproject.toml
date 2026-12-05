@@ -1,0 +1,32 @@
+[project]
+name = "sentinel-amqp"
+version = "0.1.0"
+description = "Sentinel's RabbitMQ edge in Python: confirmed publishing, at-least-once consuming, topology declaration, and the bridge that stands in for the Rust correlator."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.13"
+# pika: the AMQP 0-9-1 client the simulator and connector already use (one client, one lock entry).
+# pydantic-settings: environment configuration with SecretStr, as in the connector.
+dependencies = [
+    "pika>=1.3,<2",
+    "pydantic>=2.8,<3",
+    "pydantic-settings>=2.4,<3",
+    "sentinel-udm",
+]
+
+[project.scripts]
+sentinel-bridge = "sentinel_amqp.bridge:main"
+sentinel-tap = "sentinel_amqp.tap:main"
+sentinel-declare-topology = "sentinel_amqp.topology:main"
+
+[tool.uv.sources]
+sentinel-udm = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.11.32,<0.12.0"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers --import-mode=importlib"
+markers = ["integration: requires a live RabbitMQ (RABBITMQ_* set)"]

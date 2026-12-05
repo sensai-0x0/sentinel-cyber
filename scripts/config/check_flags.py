@@ -107,7 +107,7 @@ OWNER_TREES: Mapping[str, tuple[str, ...]] = {
     "sentineld": ("crates",),
     "harness": ("crates",),
     "sentinel-cti": ("threat-intel/connector",),
-    "sentinel-analysis": ("analysis/agents",),
+    "sentinel-analysis": ("analysis/agents", "analysis/service"),
     "simulator": ("simulator/emitter",),
 }
 SHARED_TREES = ("packages", "shared", "observability")
@@ -116,6 +116,7 @@ SCANNED_TREES = (
     "packages",
     "threat-intel/connector",
     "analysis/agents",
+    "analysis/service",
     "simulator/emitter",
     "simulator/tests",
     "shared",

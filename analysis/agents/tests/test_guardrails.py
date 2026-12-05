@@ -323,10 +323,19 @@ def test_hunt_queries_and_technique_proposals_are_kept_verbatim(
     assert result.chain == bundle.chain, "proposed techniques do not enter the chain"
 
 
+# Pure computation only. No file, socket, process, environment or provider module: the analysts'
+# model client is passed in as a protocol, and every I/O edge (config files, the Anthropic SDK,
+# the bus) lives in sentinel_analysis_service, outside this package.
 ALLOWED_IMPORTS = {
     "__future__",
     "asyncio",
+    "base64",  # decoding hints for the model (decode.py)
+    "binascii",  # base64 errors
+    "collections",
+    "dataclasses",
+    "datetime",  # note timestamps from an injected clock
     "enum",
+    "hashlib",  # prompt digests for telemetry
     "json",
     "logging",
     "math",
@@ -335,7 +344,9 @@ ALLOWED_IMPORTS = {
     "secrets",
     "sentinel_analysis",
     "sentinel_udm",
+    "time",  # latency measurement (perf_counter)
     "typing",
+    "unicodedata",  # NFKC normalisation of untrusted text
 }
 
 
