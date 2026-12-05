@@ -142,6 +142,8 @@ celerybeat.pid
 mnesia/
 rabbitmq/
 rabbitmq-data/
+# The local stack's broker configuration (generated from the bus topology) is tracked; data is not.
+!/deploy/rabbitmq/
 
 # ActiveMQ
 activemq-data/

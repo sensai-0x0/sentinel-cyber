@@ -1,0 +1,8 @@
+# Only the package, its config and the lock file enter the image. Never data, labels or datasets.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!emitter/
+!config/
+**/__pycache__
