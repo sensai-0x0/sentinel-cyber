@@ -101,6 +101,14 @@ if [[ "$scope" == all || "$scope" == data ]]; then
     [[ "$before" == "$after" ]] || { diff <(echo "$before") <(echo "$after"); return 1; }
   }
   run "synthetic repro"  repro
+  # The Claude Code guard hooks: main only through a human-merged PR, develop never rewritten.
+  hooks() {
+    uv run --quiet ruff check scripts/hooks \
+      && uv run --quiet ruff format --check scripts/hooks \
+      && uv run --quiet mypy --strict scripts/hooks/tests \
+      && uv run --quiet pytest -q -p no:cacheprovider scripts/hooks/tests
+  }
+  run "guard hooks"      hooks
   # The agent network's fixture bundles regenerate byte for byte (and stay closed under reference).
   fixtures() {
     local tmp rc

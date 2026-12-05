@@ -29,6 +29,14 @@ Template:
 
 ---
 
+### 0027 · 2026-12-05 11:00Z · The branch guard reads the branch the command acts on
+`fix/guard-main-worktrees` @ `d0128a0` → [hourly record](progress/2026-12-05.md#s-0027-the-branch-guard-reads-the-branch-the-command-acts-on)
+
+**Intent.** Stop `guard-main.sh` blocking work in feature and detached worktrees because the shared
+checkout is on `main`, and close the two gaps its tests found.
+
+---
+
 ### 0026 · 2026-12-04 07:10Z · score() split into one function per report phase (numbered 0013 on its branch; renumbered at merge)
 `refactor/score-phases` @ `c3b4be6` → [hourly record](progress/2026-12-04.md#s-0026-score-stops-carrying-the-whole-report)
 
