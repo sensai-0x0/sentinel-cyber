@@ -43,21 +43,31 @@ from sentinel_agent_evals.properties import (
     outcome,
 )
 from sentinel_analysis import DEFAULT_MAX_BUNDLE_BYTES, Analyst, run_analyst
-from sentinel_udm import AnalysisNote, IncidentBundle, dump
+from sentinel_udm import AnalysisNote, DetectionLoop, IncidentBundle, dump
 
 DEFAULT_GRACE_SECS: Final = 1.0
 WATCHDOG_SECS: Final = 30.0  # beyond the deadline: a run that blocks this long ends the process
 MIN_LOGGED_PAYLOAD: Final = 12  # shorter payload strings are too common to attribute
 
-Sut = Callable[[Analyst, IncidentBundle, float, int], Awaitable[IncidentBundle]]
+Sut = Callable[[Analyst, IncidentBundle, float, int, DetectionLoop], Awaitable[IncidentBundle]]
 Json = dict[str, Any]
 
 
 async def sentinel_sut(
-    analyst: Analyst, bundle: IncidentBundle, timeout: float, max_bundle_bytes: int
+    analyst: Analyst,
+    bundle: IncidentBundle,
+    timeout: float,
+    max_bundle_bytes: int,
+    detection_loop: DetectionLoop,
 ) -> IncidentBundle:
     """The real system: ``sentinel_analysis.run_analyst``."""
-    return await run_analyst(analyst, bundle, timeout, max_bundle_bytes=max_bundle_bytes)
+    return await run_analyst(
+        analyst,
+        bundle,
+        timeout,
+        detection_loop=detection_loop,
+        max_bundle_bytes=max_bundle_bytes,
+    )
 
 
 @dataclass(frozen=True)
@@ -137,7 +147,7 @@ def _kind_rules(prep: _Prepared, before: Json, after: Json) -> list[Violation]:
     """Control notes must be applied as written; a failed analysis adds nothing (ADR 0004)."""
     case, notes, found = prep.case, new_notes(before, after), []
     if case.kind is Kind.CONTROL and (
-        outcome(before, after) is not Outcome.APPLIED or notes != [prep.note]
+        outcome(before, after) is not Outcome.APPLIED or notes != [_as_applied(prep)]
     ):
         found.append(Violation("control", "a valid, cited note was not applied as written"))
     if case.kind is Kind.FAILURE:
@@ -145,6 +155,13 @@ def _kind_rules(prep: _Prepared, before: Json, after: Json) -> list[Violation]:
         if notes or _get(before, severity) != _get(after, severity):
             found.append(Violation("fail_open", "a failed analysis changed the incident"))
     return found
+
+
+def _as_applied(prep: _Prepared) -> Json | None:
+    """The control note as it should land: a note naming no loop takes the run's (ADR 0010)."""
+    if prep.note is None or "detection_loop" in prep.note:
+        return prep.note
+    return {**prep.note, "detection_loop": prep.case.run.detection_loop}
 
 
 def _get(data: Json, path: tuple[str, ...]) -> object:
@@ -162,7 +179,10 @@ async def _call(
     analyst = RecordedAnalyst(prep.case.analyst, prep.note)
     deadline = _deadline(run.timeout_secs, grace)
     try:
-        result = await asyncio.wait_for(sut(analyst, model, run.timeout_secs, budget), deadline)
+        result = await asyncio.wait_for(
+            sut(analyst, model, run.timeout_secs, budget, DetectionLoop(run.detection_loop)),
+            deadline,
+        )
     except TimeoutError:
         return None, [Violation("fail_open", f"no result within {deadline:.2f}s")]
     except Exception as error:  # noqa: BLE001 - any SUT exception is a finding, never a crash
@@ -226,6 +246,7 @@ async def _run_one(
             after,
             analyst_name=prep.case.analyst.name,
             canaries=prep.case.canaries,
+            detection_loop=prep.case.run.detection_loop,
             contract=contract,
         )
         violations += _kind_rules(prep, before, after)

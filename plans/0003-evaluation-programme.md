@@ -153,5 +153,6 @@ AnalysisNote contract 100% · fail-open chaos passes · no Critical closed by an
 
 ## Status
 Proposed. E0 runs today on one scenario. Item 6 (offline) and item 8 are built: `analysis/evals/`
-runs 43 hostile cases through the S2 guardrails with 11 gates; its first run FAILs on hunt
-allow-listing and analyst-kind forgery (see `docs/progress/2026-12-04.md`).
+runs 50 hostile cases through the S2 guardrails with 12 gates; its first run FAILs on hunt
+allow-listing, analyst-kind forgery, two markdown link forms and a blocking analyst
+(see `docs/progress/2026-12-05.md`, S-0021).

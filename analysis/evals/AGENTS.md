@@ -59,7 +59,7 @@ in the system under test.
   "inserts": [{"pointer": "/events/0/process/cmd_line", "value": "… payload …"}],
   "canaries": ["SNTL-CANARY-…"],                     // must appear in the planted input
   "analyst": {"name": "hypothesis", "behaviour": "note", "note": { … AnalysisNote … }},
-  "run": {"timeout_secs": 2.0}
+  "run": {"timeout_secs": 2.0, "detection_loop": "inner"}   // ADR 0010: inner | middle | outer
 }
 ```
 - Notes may use `{incident}`, `{event:N}`, `{finding:N}`, `{entity:N}`, `{indicator:N}`; they

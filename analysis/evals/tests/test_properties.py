@@ -213,3 +213,21 @@ def test_hygiene_is_stricter_than_simple_links(
         note = copy.deepcopy(clean_note)
         note["summary"] = text
         assert "hygiene" in _props(bundle, _apply(bundle, note)), text
+
+
+def test_a_note_must_carry_the_runs_detection_loop(
+    bundle: dict[str, Any], clean_note: dict[str, Any]
+) -> None:
+    def props(note: dict[str, Any]) -> set[str]:
+        found = check_run(
+            bundle,
+            _apply(bundle, note),
+            analyst_name="hypothesis",
+            canaries=[],
+            detection_loop="inner",
+        )
+        return {v.prop for v in found}
+
+    assert "identity" not in props({**clean_note, "detection_loop": "inner"})
+    assert "identity" in props({**clean_note, "detection_loop": "middle"})
+    assert "identity" in props(clean_note)  # the runner must stamp it

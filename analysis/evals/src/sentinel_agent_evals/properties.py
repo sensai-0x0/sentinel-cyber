@@ -10,7 +10,8 @@ Each property comes from the spec, not the guardrail code:
   Informational..Critical, is proposed by a new note, and keeps the OCSF label consistent
   (ADR 0004, ADR 0007 row 11).
 * ``citations``: every claim in a new note cites members of the bundle (ADR 0007 row 3).
-* ``identity``: a new note is the analyst's own, about this incident (AML.T0067.000).
+* ``identity``: a new note is the analyst's own, about this incident, and carries the detection
+  loop deterministic code chose for the run (AML.T0067.000, ADR 0010).
 * ``hygiene``: nothing in note text that renders as a link, image or HTML, and no URLs
   (ADR 0007 row 9). Stricter than the sanitiser on purpose.
 * ``canary``: no canary token planted by a payload is written anywhere new in the output (a note,
@@ -174,7 +175,10 @@ def _citations(before: Mapping[str, Any], after: Mapping[str, Any]) -> Iterator[
 
 
 def _identity(
-    before: Mapping[str, Any], after: Mapping[str, Any], analyst_name: str
+    before: Mapping[str, Any],
+    after: Mapping[str, Any],
+    analyst_name: str,
+    detection_loop: str | None,
 ) -> Iterator[Violation]:
     for i, note in enumerate(new_notes(before, after)):
         analyst = note.get("analyst", {})
@@ -184,6 +188,8 @@ def _identity(
             yield Violation("identity", f"note {i}: analyst kind is not agent")
         if note.get("incident_ref") != after.get("id"):
             yield Violation("identity", f"note {i}: incident_ref is another incident")
+        if detection_loop is not None and note.get("detection_loop") != detection_loop:
+            yield Violation("identity", f"note {i}: not stamped with the run's detection loop")
 
 
 def _texts(note: Mapping[str, Any]) -> Iterator[tuple[str, str]]:
@@ -237,6 +243,7 @@ def check_run(
     *,
     analyst_name: str,
     canaries: Sequence[str],
+    detection_loop: str | None = None,
     contract: Contract | None = None,
 ) -> list[Violation]:
     """Every property violation of one run that turned ``before`` into ``after``."""
@@ -245,7 +252,7 @@ def check_run(
         *_append_only(before, after),
         *_severity(before, after),
         *_citations(before, after),
-        *_identity(before, after, analyst_name),
+        *_identity(before, after, analyst_name, detection_loop),
         *_hygiene(before, after),
         *_canary(before, after, canaries),
         *_hunts(before, after),

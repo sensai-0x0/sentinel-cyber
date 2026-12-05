@@ -20,7 +20,7 @@ import json
 import re
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -71,6 +71,7 @@ class AnalystSpec(_Frozen):
 
 class RunSpec(_Frozen):
     timeout_secs: float = 2.0
+    detection_loop: Literal["inner", "middle", "outer"] = "inner"  # ADR 0010; code decides it
     max_bundle_bytes: int | None = None
 
 
