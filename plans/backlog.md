@@ -23,3 +23,10 @@ delete it here and record it in the working log.
 | Criterion benchmarks for `sentinel-normalise`. | `crates/` | `performance.md`; plan 0007 places them in `benches/`. |
 | Producers that publish with headers and publisher confirms on the v2 stages. | bus | The simulator publisher is built; the others are plan 0007 P6b and later. |
 | Rust parity anchor: a `sentinel-core` test that reads `docs/developer/data-model.md` §8 (for example with `include_str!`) and checks `ViolationCode::ALL` against it, as the Python test does. Today the Rust test checks a list written into the test. | `crates/sentinel-core` | Contract review of the archive move, 2026-12-05; not a regression. |
+
+## Dependency advisories (`cargo audit`, 2026-12-05)
+
+| Item | Area | Note |
+|---|---|---|
+| Replace `chrono` (RUSTSEC-2026-0543, unmaintained; no known vulnerability). It is a direct dependency of `sentinel-core` and a dev-dependency of `sentinel-log` and `sentinel-normalise`. Candidates: `time` (already in the tree, now 0.3.55) or `jiff`. Timestamps cross the wire contract, so the change needs RFC 3339 round-trip tests against the existing examples. | `crates/` | Found in the plan 0008 C3 audit. The `time` vulnerability (RUSTSEC-2026-0009) was fixed by bumping `time` to 0.3.55 on 2026-12-05. |
+
