@@ -17,7 +17,6 @@ SCHEMA_PATH = REPO / "schemas" / "udm" / "v2" / "udm.schema.json"
 EXAMPLES_DIR = REPO / "schemas" / "udm" / "v2" / "examples"
 SCENARIOS_DIR = REPO / "siem" / "incoming" / "synthetic" / "scenarios"
 TOPOLOGY_PATH = REPO / "schemas" / "bus-topology.v2.json"
-PLAN_PATH = REPO / "plans" / "0002-canonical-model-v2-normaliser-and-split.md"
 UDM_IDS_SCRIPT = REPO / "scripts" / "synthetic" / "udm_ids.py"
 
 
@@ -77,6 +76,5 @@ def paths() -> dict[str, Path]:
         "examples": EXAMPLES_DIR,
         "scenarios": SCENARIOS_DIR,
         "topology": TOPOLOGY_PATH,
-        "plan": PLAN_PATH,
         "udm_ids": UDM_IDS_SCRIPT,
     }
