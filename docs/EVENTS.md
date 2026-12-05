@@ -33,6 +33,15 @@ Template:
 
 ---
 
+### 0012 · 2026-12-04 06:50Z · The analysts get a mailbox
+`feat/analysis-bus-poc` @ `16ad41a` → [hourly record](progress/2026-12-04.md#s-0012-the-analysts-get-a-mailbox)
+
+> The topology file has described three exchanges, six queues and four users for weeks without a
+> single message passing through them: a very well-documented ghost town.
+
+**Intent.** Review the analysis path downstream of ingestion, put RabbitMQ between incident
+bundles and the agent network (a Python bridge stands in for the unbuilt Rust correlator), and
+refactor the agent network into an orchestrated, gated service with its own network-level evals.
 ### 0011 · 2026-12-04 05:59Z · Step C stops guessing what the source meant (numbered 0008 on its branch; renumbered at merge)
 `docs/plan-0006-step-c` @ `8c603d4` → [hourly record](progress/2026-12-04.md#s-0011-step-c-stops-guessing-what-the-source-meant)
 
