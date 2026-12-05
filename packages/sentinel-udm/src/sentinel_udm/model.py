@@ -7,10 +7,12 @@ system under test (the agent network in particular) never reads them.
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal, Self
+from dataclasses import dataclass
+from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import Field, model_validator
 
+from sentinel_udm.detection_loop import NoteLoop
 from sentinel_udm.ocsf import DetectionFinding, Event, IncidentFinding, Tactic
 from sentinel_udm.primitives import (
     AnalysisId,
@@ -61,7 +63,11 @@ class Producer(SentinelModel):
 
 
 class Entity(SentinelModel):
-    """Entity registry entry; observables with its ``observable_type_id`` and key resolve here."""
+    """Entity registry entry.
+
+    An observable resolves here when its type derived from (``name``, ``type_id``) is ``type``, its
+    ``type_id`` is ``observable_type_id`` and its ``value`` is ``key`` (ADR 0012 section 4).
+    """
 
     id: EntityId
     udm_version: UdmVersion
@@ -71,6 +77,70 @@ class Entity(SentinelModel):
     display_name: str | None = None
     criticality: Criticality | None = None
     attributes: JsonObject | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ObservableTypeRow:
+    """One row of ``schemas/udm/v2/entity-observable-types.json`` (ADR 0012 §1, §3, §5)."""
+
+    entity_type: EntityType
+    type_id: int
+    """OCSF 1.10.0 observable ``type_id``."""
+    caption: str
+    """Its OCSF caption, written as the observable's ``type``."""
+    names: tuple[str, ...] = ()
+    """The observable names (attribute paths, verbatim from the data-model v1 mappings) that
+    select this entity type. Listed only where entity types share ``type_id``; empty otherwise."""
+
+
+OBSERVABLE_TYPES: Final[tuple[ObservableTypeRow, ...]] = (
+    ObservableTypeRow("host", 1, "Hostname", ("device.hostname", "dst_endpoint.hostname")),
+    ObservableTypeRow("domain", 1, "Hostname", ("query.hostname", "http_request.url.hostname")),
+    ObservableTypeRow("ip", 2, "IP Address"),
+    ObservableTypeRow("user", 4, "User Name"),
+    ObservableTypeRow("url", 6, "URL String"),
+    ObservableTypeRow("file", 8, "Hash"),
+    ObservableTypeRow("service", 10, "Resource UID", ("win_service.name",)),
+    ObservableTypeRow("cloud_resource", 10, "Resource UID", ("resources[0].uid",)),
+    ObservableTypeRow("process", 25, "Process"),
+)
+"""The observable type of each entity type: the Python copy of
+``schemas/udm/v2/entity-observable-types.json``, as ``sentinel_core::udm::OBSERVABLE_TYPES`` is
+the Rust one. ``tests/test_observable_types.py`` fails when only one side changes; a change goes
+through ``/contract-change``."""
+
+
+def observable_type(entity_type: EntityType) -> tuple[int, str] | None:
+    """The OCSF observable ``(type_id, type)`` for an entity type: its row in
+    ``OBSERVABLE_TYPES``. ``None`` for an entity type with no row yet (``email_address``,
+    ``registry_key``)."""
+    for row in OBSERVABLE_TYPES:
+        if row.entity_type == entity_type:
+            return row.type_id, row.caption
+    return None
+
+
+def entity_type_of_observable(name: str, type_id: int) -> EntityType | None:
+    """The entity type an OCSF observable stands for, from its ``name`` and ``type_id``
+    (ADR 0012 §4), as ``sentinel_core::udm::entity_type_of_observable``:
+
+    1. take the rows whose ``type_id`` it is;
+    2. exactly one: that entity type, and ``name`` is not read;
+    3. several: the one whose ``names`` contains ``name`` (exact match);
+    4. otherwise ``None``.
+
+    A ``bool`` is not a ``type_id`` (Rust's ``i64`` cannot be one). ``name`` is
+    attacker-controlled event content: it is only compared, never echoed.
+    """
+    if isinstance(type_id, bool):
+        return None
+    rows = [row for row in OBSERVABLE_TYPES if row.type_id == type_id]
+    if len(rows) == 1:
+        return rows[0].entity_type
+    for row in rows:
+        if name in row.names:
+            return row.entity_type
+    return None
 
 
 class TechniqueStep(SentinelModel):
@@ -126,6 +196,16 @@ class AnalysisNote(SentinelModel):
     severity_proposal_id: SeverityId | None = None
     technique_proposals: tuple[TechniqueId, ...] | None = None
     hunt_queries: Annotated[tuple[HuntQuery, ...], Field(max_length=20)] | None = None
+    detection_loop: NoteLoop | None = None
+    """The loop that produced the note (ADR 0010): inner or middle, never outer."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _detection_loop_absent_not_null(cls, data: object) -> object:
+        """Absent means no loop. An explicit null is schema-invalid, and Rust refuses it too."""
+        if isinstance(data, dict) and "detection_loop" in data and data["detection_loop"] is None:
+            raise ValueError("detection_loop is absent or a loop, never null")
+        return data
 
 
 class IncidentBundle(SentinelModel):

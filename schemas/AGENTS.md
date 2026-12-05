@@ -17,6 +17,12 @@ envelopes, ATT&CK v20.1, JSON Schema 2020-12.
 - Every type has a valid example under `examples/`, and both language test suites round-trip it.
 
 ## Other catalogues here
+- `config/v1/`: the flag registry (ADR 0015, plan 0008). `flags.json` lists every environment
+  variable and flag a service may read, shaped by `flags.schema.json` (`registry_version` const;
+  its `$comment` holds the changelog and bump rules: a new flag is additive; a new `test`/`prod` rule
+  follows the tightening rule above; a rename, removal or loosening is `config/v2`). `vectors.json`
+  (shaped by `vectors.schema.json`) is the parity suite `crates/sentinel-config` and
+  `packages/sentinel-config` must both pass. `docs/reference/flags.md` is generated from it.
 - `log/v1/log-record.schema.json`: the one log line every service writes (`shared/log-normalizer`).
 - `threats/known-threats.v1.json`: the known-threat catalogue, shaped by `known-threats.v1.schema.json`
   (closed; no stub may set a Critical floor). `scripts/check_ocsf_profile.py` checks its OCSF ids. The Rust enum

@@ -1,0 +1,37 @@
+{
+  "schema": "flags",
+  "why": "ca_file is a path check only.",
+  "append_to": "flags",
+  "valid": {
+    "name": "SENTINEL_VECTOR_CA",
+    "type": "path",
+    "check": "ca_file",
+    "owners": [
+      "sentinel-analysis"
+    ],
+    "secret": false,
+    "env": {
+      "dev": {},
+      "test": {},
+      "prod": {}
+    },
+    "status": "active",
+    "description": "Fixture entry."
+  },
+  "invalid": {
+    "name": "SENTINEL_VECTOR_CA",
+    "type": "string",
+    "check": "ca_file",
+    "owners": [
+      "sentinel-analysis"
+    ],
+    "secret": false,
+    "env": {
+      "dev": {},
+      "test": {},
+      "prod": {}
+    },
+    "status": "active",
+    "description": "Fixture entry."
+  }
+}

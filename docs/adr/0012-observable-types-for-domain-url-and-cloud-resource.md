@@ -4,7 +4,7 @@
 - Date: 2026-12-04 (revised the same day after `contract-guardian`'s review: §3 to §5)
 - Context docs: ADR 0006 (canonical model: "`observables` are mandatory for every entity the event
   involves"), `plans/0006-source-normalisation-layer.md` (amendment of 2026-12-04, decision 4),
-  `plans/0002-canonical-model-v2-normaliser-and-split.md` (integrity table),
+  `docs/developer/data-model.md` §8 (integrity table; it was in plan 0002, now archived),
   `docs/developer/data-model.md` §4.8 and §8, `.agents/rules/wire-contract.md` (the tightening rule),
   `crates/sentinel-core/src/udm/entity.rs`
 - This adds to ADR 0006 and narrows the integrity rule `event_entity_unresolved`. Nothing here is
@@ -135,7 +135,7 @@ resolved under the old one. The existing mutation tests, `test_entity_must_match
 - the object (the event ID) and the fail-open handling (forward at rule severity, one triage reason
   naming the code) do not change;
 - a new code would split one failure into two codes for one cause. Every reader of the codes
-  (both enums, the plan 0002 table, `docs/developer/data-model.md` §8, triage reasons) would have to
+  (both enums, the `docs/developer/data-model.md` §8 table, triage reasons) would have to
   learn it, and gain nothing.
 
 The detail text stays as it is: the observable's position and `type_id`, never its `value` or
@@ -173,7 +173,8 @@ Its readers:
   (`observable`, `type_id`) derives that entry's `entity`;
 - `scripts/synthetic/reference_scenario.py` and `scripts/synthetic/class_examples.py`. Their own
   copies go (`OBSERVABLE`, and its inverse `OBS_KIND`, which cannot hold a shared `type_id`);
-- the plan 0006 Python reference (`scripts/data_model/reference/`).
+- the plan 0006 Python reference (`scripts/data_model/reference/`);
+- `sentinel-fingerprint` (plan 0007 P2 and P3, ADR 0013 §2): it checks each sequence step's `key` at load and resolves it at runtime through `entity_type_of_observable`, and keeps no table of its own.
 
 Each mirror's tests compare its table with the file, and a test that edits one side fails. The
 change goes through `/contract-change` (plan 0006 steps C2 and C2b), reviewed by

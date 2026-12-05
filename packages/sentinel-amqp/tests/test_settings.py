@@ -21,7 +21,6 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "RABBITMQ_PASSWORD",
         "RABBITMQ_PASSWORD_FILE",
         "RABBITMQ_USE_TLS",
-        "RABBITMQ_CA_CERT",
         "SENTINEL_DEV_INSECURE_TLS",
     ):
         monkeypatch.delenv(name, raising=False)

@@ -1,0 +1,183 @@
+{
+  "bindings": [
+    {
+      "arguments": {},
+      "destination": "sentinel.raw.normalise",
+      "destination_type": "queue",
+      "routing_key": "raw.#",
+      "source": "sentinel.raw",
+      "vhost": "sentinel"
+    },
+    {
+      "arguments": {},
+      "destination": "sentinel.raw.dead",
+      "destination_type": "queue",
+      "routing_key": "",
+      "source": "sentinel.raw.dlx",
+      "vhost": "sentinel"
+    },
+    {
+      "arguments": {},
+      "destination": "sentinel.incidents.analysis",
+      "destination_type": "queue",
+      "routing_key": "incident.*",
+      "source": "sentinel.incidents",
+      "vhost": "sentinel"
+    },
+    {
+      "arguments": {},
+      "destination": "sentinel.incidents.dead",
+      "destination_type": "queue",
+      "routing_key": "",
+      "source": "sentinel.incidents.dlx",
+      "vhost": "sentinel"
+    },
+    {
+      "arguments": {},
+      "destination": "sentinel.analysed.opencti",
+      "destination_type": "queue",
+      "routing_key": "incident.high",
+      "source": "sentinel.analysed",
+      "vhost": "sentinel"
+    },
+    {
+      "arguments": {},
+      "destination": "sentinel.analysed.opencti",
+      "destination_type": "queue",
+      "routing_key": "incident.critical",
+      "source": "sentinel.analysed",
+      "vhost": "sentinel"
+    },
+    {
+      "arguments": {},
+      "destination": "sentinel.analysed.dead",
+      "destination_type": "queue",
+      "routing_key": "",
+      "source": "sentinel.analysed.dlx",
+      "vhost": "sentinel"
+    }
+  ],
+  "exchanges": [
+    {
+      "arguments": {},
+      "auto_delete": false,
+      "durable": true,
+      "internal": false,
+      "name": "sentinel.raw",
+      "type": "topic",
+      "vhost": "sentinel"
+    },
+    {
+      "arguments": {},
+      "auto_delete": false,
+      "durable": true,
+      "internal": false,
+      "name": "sentinel.raw.dlx",
+      "type": "fanout",
+      "vhost": "sentinel"
+    },
+    {
+      "arguments": {},
+      "auto_delete": false,
+      "durable": true,
+      "internal": false,
+      "name": "sentinel.incidents",
+      "type": "topic",
+      "vhost": "sentinel"
+    },
+    {
+      "arguments": {},
+      "auto_delete": false,
+      "durable": true,
+      "internal": false,
+      "name": "sentinel.incidents.dlx",
+      "type": "fanout",
+      "vhost": "sentinel"
+    },
+    {
+      "arguments": {},
+      "auto_delete": false,
+      "durable": true,
+      "internal": false,
+      "name": "sentinel.analysed",
+      "type": "topic",
+      "vhost": "sentinel"
+    },
+    {
+      "arguments": {},
+      "auto_delete": false,
+      "durable": true,
+      "internal": false,
+      "name": "sentinel.analysed.dlx",
+      "type": "fanout",
+      "vhost": "sentinel"
+    }
+  ],
+  "queues": [
+    {
+      "arguments": {
+        "x-dead-letter-exchange": "sentinel.raw.dlx",
+        "x-delivery-limit": 5,
+        "x-queue-type": "quorum"
+      },
+      "auto_delete": false,
+      "durable": true,
+      "name": "sentinel.raw.normalise",
+      "vhost": "sentinel"
+    },
+    {
+      "arguments": {
+        "x-queue-type": "quorum"
+      },
+      "auto_delete": false,
+      "durable": true,
+      "name": "sentinel.raw.dead",
+      "vhost": "sentinel"
+    },
+    {
+      "arguments": {
+        "x-dead-letter-exchange": "sentinel.incidents.dlx",
+        "x-delivery-limit": 5,
+        "x-queue-type": "quorum"
+      },
+      "auto_delete": false,
+      "durable": true,
+      "name": "sentinel.incidents.analysis",
+      "vhost": "sentinel"
+    },
+    {
+      "arguments": {
+        "x-queue-type": "quorum"
+      },
+      "auto_delete": false,
+      "durable": true,
+      "name": "sentinel.incidents.dead",
+      "vhost": "sentinel"
+    },
+    {
+      "arguments": {
+        "x-dead-letter-exchange": "sentinel.analysed.dlx",
+        "x-delivery-limit": 5,
+        "x-queue-type": "quorum"
+      },
+      "auto_delete": false,
+      "durable": true,
+      "name": "sentinel.analysed.opencti",
+      "vhost": "sentinel"
+    },
+    {
+      "arguments": {
+        "x-queue-type": "quorum"
+      },
+      "auto_delete": false,
+      "durable": true,
+      "name": "sentinel.analysed.dead",
+      "vhost": "sentinel"
+    }
+  ],
+  "vhosts": [
+    {
+      "name": "sentinel"
+    }
+  ]
+}

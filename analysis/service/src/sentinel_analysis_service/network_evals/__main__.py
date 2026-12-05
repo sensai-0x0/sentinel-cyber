@@ -32,6 +32,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--model", choices=["fake", "configured"], default="fake")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
     parser.add_argument("--baseline", type=Path, default=None)
+    parser.add_argument("--api-key-file", type=Path, default=None)
+    parser.add_argument("--proxy-url", default=None)
     args = parser.parse_args(argv)
     try:
         config = load_config()
@@ -42,7 +44,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             from sentinel_analysis_service.anthropic_client import AnthropicClient  # noqa: PLC0415
 
-            live = AnthropicClient.from_config(config.model)
+            if args.api_key_file is None:
+                sys.stderr.write("cannot start: --model configured needs --api-key-file\n")
+                return 2
+            live = AnthropicClient.from_config(
+                config.model,
+                api_key=AnthropicClient.read_key(args.api_key_file),
+                proxy_url=args.proxy_url,
+            )
             client_for = lambda _behaviour: live  # noqa: E731
     except (ConfigError, ProviderError) as exc:
         sys.stderr.write(f"cannot start: {exc}\n")

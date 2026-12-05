@@ -42,7 +42,7 @@ use agents where deeper reasoning is needed, and verify their output in code.
 
 | Area | Language | Role | Guide |
 |---|---|---|---|
-| `simulator/` | Python | Emitter: synthetic organisation, telemetry, planted attacks, ground truth | `simulator/AGENTS.md`, `docs/emitter-structure.md` |
+| `simulator/` | Python | Emitter: synthetic organisation, telemetry, planted attacks, ground truth | `simulator/AGENTS.md`, `docs/developer/emitter-structure.md` |
 | `siem/` | data/config | Source registry, OpenSearch read config, incoming and processed data | `siem/AGENTS.md` |
 | `crates/` | Rust | High-performance read, normalisation, fingerprinting, correlation, harness | `crates/AGENTS.md` |
 | `analysis/` | Python + config | Agent network: deterministic floor + LLM analysts, and their eval harness | `analysis/AGENTS.md` |
@@ -52,9 +52,10 @@ use agents where deeper reasoning is needed, and verify their output in code.
 | `observability/` | Python | SQLite store of state, transactions and events | `observability/README.md` |
 | `schemas/` | JSON Schema | Canonical data model, bus topology, examples | `schemas/AGENTS.md` |
 | `docs/`, `plans/` | Markdown | Decisions (ADRs) and work in flight | |
+| `docs/product/` | Markdown | Product track: competency standard, idea and prototype evaluation, register | `docs/product/README.md` |
 
 ## Canonical data model
-Built on November 2026 industry standards (ADR 0003, plan 0002):
+Built on November 2026 industry standards (ADR 0003, ADR 0006, `docs/developer/data-model.md`):
 **OCSF 1.10.0** for events and findings, **STIX 2.1** for intel, **MITRE ATT&CK v20.1** and
 **MITRE ATLAS 2026.11** for techniques, **CloudEvents 1.0** for bus envelopes, **JSON Schema 2020-12** for validation,
 and **W3C Trace Context** for tracing. Sentinel adds only what the standards lack: the

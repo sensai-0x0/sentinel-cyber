@@ -3,8 +3,8 @@
 Normalisation turns one source-native raw record into one canonical OCSF event. It is the only
 code in Sentinel that understands vendor formats. Everything downstream reads OCSF.
 
-Decisions and plans: ADR 0006 (the model), plan 0002 (the first normalisers and their
-conventions), plan 0006 (the source normalisation layer). Area rules: `crates/AGENTS.md`,
+Decisions and plans: ADR 0006 (the model), plan 0002 (the first normalisers; archived in
+`.archive/plans/`, its conventions are in section 4), plan 0006 (the source normalisation layer). Area rules: `crates/AGENTS.md`,
 `.agents/rules/rust.md`, `.agents/rules/performance.md`.
 
 ## 1. Two halves: spec and code
@@ -113,7 +113,7 @@ Tests: `masked_never_echoes_input` (`src/error.rs`) and
 
 `scripts/synthetic/reference_scenario.py` is the executable specification for the six existing
 mappings. Its mapping functions produce the reference `events.ndjson`, and the Rust normaliser
-must reproduce that file byte for byte from `raw.ndjson`. Plan 0002 ("Normalisation conventions")
+must reproduce that file byte for byte from `raw.ndjson`. This section
 and `data-model/v1/README.md` ("The base event", "The unmapped rule") list the conventions. The
 ones that matter most:
 
@@ -130,7 +130,17 @@ ones that matter most:
 | `observables` | One per entity, `value` = the normalised entity key. An empty key makes no observable. |
 | Duplicate JSON keys | The last value wins, in both languages. |
 
-Known gap (plan 0002): fields outside `winlog.event_data` (for example `winlog.provider_name`,
+Further conventions, carried from the archived plan 0002:
+
+- Process key = `<host fqdn lower>|<ProcessGuid lower, no braces>`; user key =
+  `<domain lower>\\<name lower>`.
+- Lineage is checked by `sentinel-eval validate`: a RawRecord `id` = `log_id(subject)`, and an
+  event's `metadata.uid` = `event_id_from_log(metadata.original_event_uid)`.
+- `@timestamp` must be RFC 3339 UTC (`Z`).
+- A 4624 `WorkstationName` is a NetBIOS name, so it maps to `src_endpoint.hostname` but is not
+  resolved to a host entity (no inventory lookup in the normaliser); the source IP is.
+
+Known gap (backlog, `plans/backlog.md`): fields outside `winlog.event_data` (for example `winlog.provider_name`,
 `host.*`) survive only in `raw_data`, not in `unmapped`.
 
 ## 5. The spec format, in brief
@@ -222,7 +232,7 @@ cargo test -p sentinel-normalise
 - Step C (seven new sources, the new Sysmon and Windows Security kinds, the `delta` changes,
   dispatch on record kind) is not started. Step D is half done: the vectors are gated against their
   contracts (`data-model vectors`, `data-model mappings`); the normalised-output half needs step C.
-- No criterion benchmarks exist for `sentinel-normalise` yet (plan 0002 follow-up;
+- No criterion benchmarks exist for `sentinel-normalise` yet (backlog, `plans/backlog.md`;
   `performance.md` budgets).
 - The open questions in `data-model/v1/README.md` (missing required `actor` and `src_endpoint`,
   observable types for `domain`, `url` and `cloud_resource`, the simulator's `subject`) must be

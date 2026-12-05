@@ -1,0 +1,60 @@
+# Prometheus for the local stack (ADR 0016). Pull-based: Prometheus reaches each target over the
+# `monitoring` network; no monitored service can reach Prometheus.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    environment: local
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: [mon-alertmanager:9093]
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs: [{ targets: [localhost:9090] }]
+
+  # RabbitMQ built-in plugin. Aggregated node metrics, then per-queue metrics for the sentinel vhost.
+  - job_name: rabbitmq
+    static_configs: [{ targets: [mon-rabbitmq:15692] }]
+  - job_name: rabbitmq-queues
+    metrics_path: /metrics/detailed
+    params:
+      vhost: [sentinel]
+      family: [queue_coarse_metrics, queue_consumer_count, queue_delivery_metrics]
+    static_configs: [{ targets: [mon-rabbitmq:15692] }]
+
+  - job_name: opensearch
+    static_configs: [{ targets: [opensearch-exporter:9114] }]
+
+  # Services expose Prometheus /metrics; Prometheus joins the service's own network to scrape it
+  # (ADR 0016). Services never join `monitoring`. Enable each job when its service exists:
+  # - job_name: sentineld          # plan 0007 §6.4; network: pipeline
+  #   static_configs: [{ targets: [sentineld:9464] }]
+  # - job_name: analysis           # ADR 0016 metric names; network: analysis
+  #   static_configs: [{ targets: [analysis:9464] }]
+  # - job_name: connector          # network: intel
+  #   static_configs: [{ targets: [connector:9464] }]
+
+  # Anything a service exports over OTLP as metrics is exposed here by the collector.
+  - job_name: otel-collector-apps
+    honor_labels: true
+    static_configs: [{ targets: [mon-otel-collector:8889] }]
+  - job_name: otel-collector
+    static_configs: [{ targets: [mon-otel-collector:8888] }]
+
+  - job_name: cadvisor
+    static_configs: [{ targets: [cadvisor:8080] }]
+    metric_relabel_configs:
+      # Keep only containers of this compose project.
+      - source_labels: [container_label_com_docker_compose_project]
+        regex: sentinel|
+        action: keep
+
+  - job_name: monitoring-stack
+    static_configs:
+      - targets: [mon-alertmanager:9093, loki:3100, tempo:3200, alloy:12345, mon-grafana:3000]

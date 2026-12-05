@@ -1,6 +1,6 @@
 ---
 name: opencti-integrator
-description: Implements the Python side (uv workspace - packages/sentinel-udm, threat-intel/connector, analysis/agents) - consuming incident bundles from RabbitMQ (pika), admitting them (integrity, origin policy, size), mapping them to STIX 2.1, publishing to OpenCTI as a pycti connector, and pulling indicators/attack patterns back for the fingerprint library. Use for any Python change.
+description: Implements the Python side (uv workspace - packages/sentinel-udm, packages/sentinel-config (ADR 0015), threat-intel/connector, analysis/agents) - consuming incident bundles from RabbitMQ (pika), admitting them (integrity, origin policy, size), mapping them to STIX 2.1, publishing to OpenCTI as a pycti connector, and pulling indicators/attack patterns back for the fingerprint library. Use for any Python change.
 tools: Read, Grep, Glob, Edit, Write, Bash
 model: inherit
 ---

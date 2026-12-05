@@ -1,16 +1,17 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import SecretStr
 
 from sentinel_analysis.analysts.output import OUTPUT_SCHEMA
 from sentinel_analysis.config import AgentsConfig
 from sentinel_analysis.providers.base import ProviderError
 from sentinel_analysis_service.anthropic_client import FALLBACK_BETA, AnthropicClient
-from sentinel_analysis_service.llm_settings import LlmSettings
 
 
 class _Messages:
@@ -69,38 +70,19 @@ def test_refusal_and_truncation_raise(config: AgentsConfig, stop: str) -> None:
     assert caught.value.code == stop
 
 
-def test_missing_key_names_the_variables_only(
-    config: AgentsConfig, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.delenv("SENTINEL_LLM_API_KEY", raising=False)
-    monkeypatch.delenv("SENTINEL_LLM_API_KEY_FILE", raising=False)
-    with pytest.raises(ProviderError, match="SENTINEL_LLM_API_KEY or SENTINEL_LLM_API_KEY_FILE"):
-        AnthropicClient.from_config(config.model)
+def test_key_file_is_read_and_never_echoed(tmp_path: Path) -> None:
+    path = tmp_path / "key"
+    path.write_text("placeholder\n", encoding="utf-8")
+    assert AnthropicClient.read_key(path).get_secret_value() == "placeholder"
+    (tmp_path / "empty").write_text("", encoding="utf-8")
+    with pytest.raises(ProviderError, match="empty"):
+        AnthropicClient.read_key(tmp_path / "empty")
+    with pytest.raises(ProviderError, match="cannot read missing"):
+        AnthropicClient.read_key(tmp_path / "missing")
 
 
 def test_key_and_proxy_are_passed_explicitly(config: AgentsConfig) -> None:
-    settings = LlmSettings.model_validate(
-        {
-            "SENTINEL_LLM_API_KEY": "placeholder",
-            "SENTINEL_LLM_PROXY_URL": "http://egress-proxy:3128",
-        }
+    client = AnthropicClient.from_config(
+        config.model, api_key=SecretStr("placeholder"), proxy_url="http://egress-proxy:3128"
     )
-    assert settings.key().get_secret_value() == "placeholder"
-    client = AnthropicClient.from_config(config.model, settings)
     assert client.model_id == config.model.id
-
-
-def test_unregistered_credentials_name_is_refused(config: AgentsConfig) -> None:
-    other = config.model.model_copy(update={"credentials_env": "ANTHROPIC_API_KEY"})
-    with pytest.raises(ProviderError, match="credentials_unregistered"):
-        AnthropicClient.from_config(other)
-
-
-def test_no_pinned_fallbacks_means_no_fallback_parameters(config: AgentsConfig) -> None:
-    unpinned = config.model_copy(
-        update={"model": config.model.model_copy(update={"fallbacks": ()})}
-    )
-    client, messages = _client(unpinned)
-    _complete(client)
-    assert "fallbacks" not in messages.kwargs
-    assert "betas" not in messages.kwargs

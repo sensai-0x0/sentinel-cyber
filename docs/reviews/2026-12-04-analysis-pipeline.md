@@ -85,7 +85,56 @@ plan 0003 item 6, on `feat/agent-eval-runner`. It is not duplicated here.
   delivers 3 analysed incidents with 4 notes each and leaves no dead letters.
 - Not run: `--model configured` (live Claude). It costs money and needs a key; run it deliberately.
 
-## 6. Open questions and next steps
+## 6. Review rounds on this branch
+
+**`contract-guardian`: changes required. All three fixed.**
+
+1. Publishing was decided by binding strings, so a future wildcard binding could silently stop a
+   Critical. It is now decided by severity, and a forwarded severity with no route is dead-lettered,
+   never acknowledged.
+2. The bridge's `time` was the wall clock. It is now the incident's `end_time`, so a replay is
+   byte-identical.
+3. Input integrity was never checked. An open input is now forwarded without analysis, with an
+   `input_integrity <codes>` reason.
+
+Also done: `tracestate` is passed on, the service's input limit keeps headroom below the
+connector's, and note IDs upsert per analyst per incident by design.
+
+**`security-reviewer`: changes required. Fixed or handed off as noted.**
+
+- **H1, fixed.** Heartbeats starved during long model calls. The analysis now runs in a worker
+  thread while the consumer thread services the connection (`run_pumping`). A lost connection is a
+  `PublishError` (the message is requeued) and `serve` reconnects with backoff.
+- **H2, fixed for this branch and handed off.** ADR 0015 landed during the branch.
+  - The branch reads only active registered names. The bus uses `RABBITMQ_*`, with the password
+    from the variable or its `_FILE` form, and plain AMQP is allowed only in dev and only to a
+    local host.
+  - The provider key and proxy are explicit arguments (`--api-key-file`, `--proxy-url`) until plan
+    0008 C11.
+  - The flags gate now scans `analysis/service`.
+  - Making `sentinel-analysis` and the harness owners of `RABBITMQ_*`, and building these settings
+    through `sentinel_config.build_settings`, changes the shared Rust/Python parity vectors. That
+    is C11's scope, so it is left to C11.
+- **M1, fixed.** Test strings were credential-shaped.
+- **M2, fixed.** The detection-loop guard is threaded through `run_analyst_detailed` and the
+  orchestrator. The service runs in the inner loop.
+- **M3, fixed.** Refusal fallbacks are pinned in `agents.yaml` (`model.fallbacks`). A note credits
+  the model that answered, and an answer from an unpinned model is refused.
+- **M4, partial.** URL and hex decoding, and keeping the original next to the normalised value,
+  remain open (§2 R3 covers base64 only).
+- **M5 to M7, fixed.** A no-route Critical is dead-lettered. The input limit keeps headroom.
+  `sentinel-tap` needs an explicit `--queue` and `--drain`, because a peek would spend the
+  delivery limit.
+- **Lows.**
+  - L1 fixed: the e2e password is passed by environment and the image is digest-pinned.
+  - L2 fixed: plain AMQP only to a local host.
+  - L3 fixed: separate template and input hashes.
+  - L5 fixed: bounded output.
+  - L6 fixed: size cap on `analyse-file`.
+  - L4 open: allow-listing `user_id` and `source` at admission belongs with the deployment's
+    broker users.
+
+## 7. Open questions and next steps
 
 - **Q1 (contract).** Should `sentinel.analysed` gain a binding for `incident.medium` (an audit or
   hunt consumer), or should Medium analysis notes stay in the analysis service only? Today they
@@ -97,3 +146,8 @@ plan 0003 item 6, on `feat/agent-eval-runner`. It is not duplicated here.
   `feat/local-stack-monitoring` lands (network `analysis`, `HTTPS_PROXY` to the egress proxy,
   `SENTINEL_ANALYSIS_CONFIG`/`_PROMPTS`, user `analysis`).
 - **Next, connector:** the consume loop over `sentinel.analysed.opencti` using `sentinel-amqp`.
+- **Next, plan 0008 C11:** activate the LLM entries under this branch's names; register
+  `sentinel-analysis` for `RABBITMQ_*`, with vectors; move `AmqpSettings` and the provider key onto
+  `sentinel_config.build_settings`; add `SENTINEL_STAGE_S2` (off/shadow/on).
+- **Open from review:** M4 (URL and hex decoding; keep originals beside normalised text) and L4
+  (admission allow-list of `user_id`/`source`).

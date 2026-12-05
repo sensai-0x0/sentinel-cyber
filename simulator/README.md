@@ -2,7 +2,7 @@
 
 The simulator plays the monitored organisation. It generates benign telemetry and planted attacks,
 publishes them as CloudEvents to `sentinel.raw` on RabbitMQ, and writes the ground truth to the
-restricted volume only. Rules: `AGENTS.md`. Design: `docs/emitter-structure.md`, ADR 0005.
+restricted volume only. Rules: `AGENTS.md`. Design: `docs/developer/emitter-structure.md`, ADR 0005.
 
 ```
 simulator/

@@ -1,0 +1,175 @@
+# OpenCTI exercise instance (plan 0005 §1), profile `intel`. Included by deploy/docker-compose.yml.
+#
+# Pinned everywhere: platform, worker and connectors use one tag, equal to the `pycti` pin in
+# threat-intel/connector (invariant 11). Its dependencies live on `opencti` only; the platform alone
+# joins `intel`, where the Sentinel connector will reach it. Its search cluster and broker are
+# separate from Sentinel's (plan 0005 §1). Sizing: >= 16 GB RAM for Docker; most laptops need
+# to raise Docker's memory limit first.
+
+x-opencti-logging: &opencti-logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+x-opencti: &opencti
+  profiles: [intel]
+  security_opt: ["no-new-privileges:true"]
+  logging: *opencti-logging
+  restart: unless-stopped
+
+x-connector-env: &connector-env
+  OPENCTI_URL: http://opencti:8080
+  OPENCTI_TOKEN: ${OPENCTI_ADMIN_TOKEN}
+  CONNECTOR_LOG_LEVEL: info
+  CONNECTOR_AUTO_CREATE_SERVICE_ACCOUNT: "true"
+
+networks:
+  opencti: { internal: true }
+
+volumes:
+  opencti-search-data:
+  opencti-redis-data:
+  opencti-s3-data:
+  opencti-amqp-data:
+
+services:
+  opencti-redis:
+    <<: *opencti
+    image: redis:8.10.3
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
+    volumes: [opencti-redis-data:/data]
+    networks: [opencti]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      retries: 10
+
+  opencti-search:
+    <<: *opencti
+    image: opensearchproject/opensearch:3.8.0
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      OPENSEARCH_JAVA_OPTS: -Xms${OPENCTI_SEARCH_HEAP:-4g} -Xmx${OPENCTI_SEARCH_HEAP:-4g}
+      thread_pool.search.queue_size: 5000
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+    volumes: [opencti-search-data:/usr/share/opensearch/data]
+    networks: [opencti]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=2s' >/dev/null"]
+      interval: 10s
+      retries: 30
+      start_period: 30s
+
+  opencti-s3:
+    <<: *opencti
+    # S3-compatible object store used by upstream; pinned to a release, never `latest`.
+    image: pgsty/silo:RELEASE.2026-11-12T00-00-00Z
+    command: ["server", "/data"]
+    environment:
+      MINIO_ROOT_USER: ${OPENCTI_S3_ACCESS_KEY:?run deploy/init-env.sh}
+      MINIO_ROOT_PASSWORD: ${OPENCTI_S3_SECRET_KEY}
+    volumes: [opencti-s3-data:/data]
+    networks: [opencti]
+
+  opencti-amqp:
+    <<: *opencti
+    image: rabbitmq:4.3.8-management
+    environment:
+      RABBITMQ_DEFAULT_USER: opencti
+      RABBITMQ_DEFAULT_PASS: ${OPENCTI_AMQP_PASSWORD}
+    volumes: [opencti-amqp-data:/var/lib/rabbitmq]
+    networks: [opencti]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
+      interval: 10s
+      retries: 12
+
+  opencti:
+    <<: *opencti
+    image: opencti/platform:7.261127.0
+    environment:
+      NODE_OPTIONS: --max-old-space-size=8096
+      APP__PORT: "8080"
+      APP__BASE_URL: http://localhost:8080
+      APP__ADMIN__EMAIL: ${OPENCTI_ADMIN_EMAIL:?run deploy/init-env.sh}
+      APP__ADMIN__PASSWORD: ${OPENCTI_ADMIN_PASSWORD}
+      APP__ADMIN__TOKEN: ${OPENCTI_ADMIN_TOKEN}
+      APP__ENCRYPTION_KEY: ${OPENCTI_ENCRYPTION_KEY:?run deploy/init-env.sh}
+      APP__HEALTH_ACCESS_KEY: ${OPENCTI_HEALTH_ACCESS_KEY:?run deploy/init-env.sh}
+      APP__APP_LOGS__LOGS_LEVEL: error
+      APP__TELEMETRY__METRICS__ENABLED: "false"
+      REDIS__HOSTNAME: opencti-redis
+      REDIS__PORT: "6379"
+      ELASTICSEARCH__URL: http://opencti-search:9200
+      ELASTICSEARCH__NUMBER_OF_REPLICAS: "0"
+      MINIO__ENDPOINT: opencti-s3
+      MINIO__PORT: "9000"
+      MINIO__USE_SSL: "false"
+      MINIO__ACCESS_KEY: ${OPENCTI_S3_ACCESS_KEY}
+      MINIO__SECRET_KEY: ${OPENCTI_S3_SECRET_KEY}
+      RABBITMQ__HOSTNAME: opencti-amqp
+      RABBITMQ__PORT: "5672"
+      RABBITMQ__PORT_MANAGEMENT: "15672"
+      RABBITMQ__MANAGEMENT_SSL: "false"
+      RABBITMQ__USERNAME: opencti
+      RABBITMQ__PASSWORD: ${OPENCTI_AMQP_PASSWORD}
+      PROVIDERS__LOCAL__STRATEGY: LocalStrategy
+      # Exercise instance only (plan 0005 principle 2): the one OpenCTI that accepts synthetic data.
+      OPENCTI_ALLOW_SYNTHETIC: "true"
+    networks: [opencti, intel, ui]
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on:
+      opencti-redis: { condition: service_healthy }
+      opencti-search: { condition: service_healthy }
+      opencti-amqp: { condition: service_healthy }
+      opencti-s3: { condition: service_started }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- \"http://localhost:8080/health?health_access_key=$${APP__HEALTH_ACCESS_KEY}\" >/dev/null"]
+      interval: 15s
+      timeout: 10s
+      retries: 40
+      start_period: 120s
+
+  opencti-worker:
+    <<: *opencti
+    image: opencti/worker:7.261127.0
+    environment:
+      OPENCTI_URL: http://opencti:8080
+      OPENCTI_TOKEN: ${OPENCTI_ADMIN_TOKEN}
+      WORKER_LOG_LEVEL: info
+    networks: [opencti]
+    depends_on:
+      opencti: { condition: service_healthy }
+    deploy: { mode: replicated, replicas: 3 }
+
+  connector-opencti:
+    <<: *opencti
+    image: opencti/connector-opencti:7.261127.0
+    environment:
+      <<: *connector-env
+      CONNECTOR_ID: 6a8f4a8e-3c1b-4c55-9a43-0f1f0b2e6d01
+      CONNECTOR_NAME: OpenCTI datasets
+      CONNECTOR_SCOPE: marking-definition,identity,location
+      CONNECTOR_AUTO_CREATE_SERVICE_ACCOUNT_CONFIDENCE_LEVEL: "100"
+    networks: [opencti]
+    depends_on:
+      opencti: { condition: service_healthy }
+
+  connector-mitre:
+    <<: *opencti
+    image: opencti/connector-mitre:7.261127.0
+    environment:
+      <<: *connector-env
+      CONNECTOR_ID: 2b7d0c5e-91a4-4e0f-8f2d-5c6e7a8b9c02
+      CONNECTOR_NAME: MITRE ATT&CK
+      CONNECTOR_SCOPE: tool,report,malware,identity,campaign,intrusion-set,attack-pattern,course-of-action,x-mitre-data-source,x-mitre-data-component,x-mitre-matrix,x-mitre-tactic,x-mitre-collection
+      CONNECTOR_AUTO_CREATE_SERVICE_ACCOUNT_CONFIDENCE_LEVEL: "75"
+      # Pinned to ATT&CK v20.1 to match /attack-lookup (plan 0005 §3). Set in deploy/.env.
+      MITRE_ENTERPRISE_FILE_URL: ${MITRE_ENTERPRISE_FILE_URL:?set the pinned ATT&CK v20.1 enterprise bundle URL}
+      MITRE_INTERVAL: "7"
+    # Fetches the ATT&CK bundle, so it is the one OpenCTI component with internet egress.
+    networks: [opencti, ui]
+    depends_on:
+      opencti: { condition: service_healthy }

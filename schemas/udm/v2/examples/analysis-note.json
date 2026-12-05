@@ -51,5 +51,6 @@
         }
       }
     }
-  ]
+  ],
+  "detection_loop": "middle"
 }

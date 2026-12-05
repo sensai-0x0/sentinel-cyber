@@ -33,6 +33,125 @@ Template:
 
 ---
 
+### 0022 · 2026-12-05 08:06Z · The stack watches itself, the analysts get one door, and the page speaks plainly (numbered 0021 on its branch; renumbered at merge)
+`feat/local-stack-monitoring` @ `50172f1` → [hourly record](progress/2026-12-05.md#s-0022-the-stack-watches-itself-the-analysts-get-one-door-and-the-page-speaks-plainly)
+
+> The egress check's first finding was an allowlist of one host that held zero hosts, because shell
+> `read` ignores a last line with no newline. Failing closed by accident still fails closed, but it
+> is not a design.
+
+**Intent.** Run the ADR 0005 topology locally with the monitoring of ADR 0016. Prove that LLM
+traffic can leave only through the allow-listing proxy. Give a non-technical reader a plain-English,
+read-only status page.
+
+---
+
+### 0021 · 2026-12-05 08:19Z · Two languages, one opinion about your configuration
+`feat/config-libs` @ `50172f1` → [hourly record](progress/2026-12-05.md#s-0021-two-languages-one-opinion-about-your-configuration)
+
+> The Python and Rust libraries now agree byte for byte on 133 cases. The hardest one was a
+> backslash: to Python it was part of a host name, to a browser it was a slash, and to an
+> attacker it was a door.
+
+**Intent.** Merge plan 0008 C3 and C4: the Rust crate and Python package that evaluate the
+production profile, proven identical by the shared vectors.
+
+### 0020 · 2026-12-05 05:20Z · A place for everything, and an archive for the rest
+`develop` @ `310c2a9` → [hourly record](progress/2026-12-05.md#s-0020-a-place-for-everything-and-an-archive-for-the-rest)
+
+> Archiving a plan meant first moving out the parts still in use. Most of a "done" document turned
+> out to be load-bearing.
+
+**Intent.** Tidy `docs/` into folders and move finished plans and stale reports to `.archive/`,
+without losing anything still in use.
+
+---
+
+### 0019 · 2026-12-05 04:30Z · The queue, said plainly
+`develop` @ `ffc9237` → [hourly record](progress/2026-12-05.md#s-0019-the-queue-said-plainly)
+
+> Writing down what the bus does turned up two things it does not do. Documentation: the only
+> debugger that runs on prose.
+
+**Intent.** Explain the RabbitMQ message queue in its simple form in one file, and outline the
+model gateway every S2 model call would go through.
+
+---
+
+### 0018 · 2026-12-04 12:15Z · One switch to rule them, and a registry to find them
+`feat/prod-profile` @ `f9b727c` → [hourly record](progress/2026-12-04.md#s-0018-one-switch-to-rule-them-and-a-registry-to-find-them)
+
+> Four review rounds to agree what "production" means. The fourth found that `x=5` is, to a log
+> filter, a perfectly reasonable way to say "tell me everything". Configuration is just input with
+> better manners.
+
+**Intent.** Accept ADR 0015 and plan 0008: one `SENTINEL_ENV` switch, prod rules per service,
+file-based secrets, one flag registry with gates, and stage flags that can never silence S0.
+
+### 0017 · 2026-12-04 10:42Z · Release housekeeping: develop meets main, the README catches up
+`claude/inspiring-mccarthy-yy5xwp` @ `307699a` → [hourly record](progress/2026-12-04.md#s-0017-release-housekeeping-develop-meets-main-the-readme-catches-up)
+
+> The README listed ADRs up to 0008 while 0013 was being argued over. A status table is a
+> photograph, and this one had started to look like a family portrait from before the twins.
+
+**Intent.** Open the release PR, sync `develop` with `main`, mark ADR 0013 Accepted now that its
+branch has merged, and bring the README's areas and honest status up to date with develop.
+
+---
+
+### 0016 · 2026-12-04 10:08Z · Four merges and a map of the ML country
+`develop` @ `1ddfd47` → [hourly record](progress/2026-12-04.md#s-0016-four-merges-and-a-map-of-the-ml-country)
+
+> Type 1 meant both "host" and "domain"; now the name breaks the tie. Overloaded identifiers:
+> the original homograph attack, committed by a standards body.
+
+**Intent.** Land ADR 0013 and plan 0006 C2b, close the attribution analyst's tool, and write the
+design guide for an ML pipeline with agentic anomaly analysis that the user asked for.
+
+---
+
+### 0015 · 2026-12-04 09:43Z · The product learns to refuse itself, like the code does
+`claude/inspiring-mccarthy-yy5xwp` @ `1ddfd47` → [hourly record](progress/2026-12-04.md#s-0015-the-product-learns-to-refuse-itself-like-the-code-does)
+
+> The code has scored itself against labels it is not allowed to see since day one. The pitch had
+> no such rule. Asymmetric distrust is still a hope with extra steps.
+
+**Intent.** Open a product track (`docs/product/`): a competency standard with evidence levels,
+a readiness framework for ideas and prototypes, and a register seeded from the README goals.
+
+---
+
+### 0014 · 2026-12-04 07:10Z · Reviews close, five branches land
+`develop` @ `a6630e2` → [hourly record](progress/2026-12-04.md#s-0014-reviews-close-five-branches-land)
+
+> Four sessions, one `develop`, and two of them both called themselves 0008. Distributed systems:
+> the hard problems are naming things, numbering things, and numbering things.
+
+**Intent.** Land the reviewed work: the P0 fingerprint library and plan 0006 C2 (observable types),
+and settle the fingerprint rule format before P2 freezes it.
+
+---
+
+### 0013 · 2026-12-04 08:34Z · The loops reach the wire
+`feat/detection-loop-schema` @ `878f457` → [hourly record](progress/2026-12-04.md#s-0013-the-loops-reach-the-wire)
+
+> An enum with three values took one schema line, two mirrors, a drift mutation and a reviewer. That
+> is the price of a contract, and it is still cheaper than finding out from a consumer.
+
+**Intent.** Carry ADR 0010's detection loops through the canonical model: schema, Rust and Python
+mirrors, examples, and the analysis runner that writes notes.
+
+---
+
+### 0012 · 2026-12-04 06:59Z · The release ships, and main grows a lock
+`docs/record-release-and-protection` @ `c2c6dd1` → [hourly record](progress/2026-12-04.md#s-0012-the-release-ships-and-main-grows-a-lock)
+
+> Branch protection is the only security control whose failure mode is "you, specifically, are
+> no longer allowed to do the thing you were about to regret".
+
+**Intent.** Record the toolchain pin, the first green `verify`, the PR #5 release and the branch
+protection that now enforces the PR-only rule for `main` on the server.
+
 ### 0012 · 2026-12-04 06:50Z · The analysts get a mailbox
 `feat/analysis-bus-poc` @ `16ad41a` → [hourly record](progress/2026-12-04.md#s-0012-the-analysts-get-a-mailbox)
 

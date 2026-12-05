@@ -7,6 +7,7 @@ as well as the code. The Rust mirror runs the same mutations (plan 0002, step 3)
 from __future__ import annotations
 
 import copy
+import json
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -18,7 +19,7 @@ from sentinel_udm import IncidentBundle, ids
 from sentinel_udm.integrity import Violation, ViolationCode, check_integrity, check_wire
 
 REPO = Path(__file__).resolve().parents[3]
-PLAN = REPO / "plans" / "0002-canonical-model-v2-normaliser-and-split.md"
+INTEGRITY_DOC = REPO / "docs" / "developer" / "data-model.md"
 
 Raw = dict[str, Any]
 
@@ -253,6 +254,131 @@ def test_entity_must_match_observable_type(bundle_raw: Raw) -> None:
     assert {code for code, _ in violations} == {"event_entity_unresolved"}
 
 
+# ADR 0012 §4: an observable resolves to the entity of the type its (name, type_id) derives.
+# The DNS and API Activity examples join the reference bundle inside its bounds; their own
+# observables then decide resolution. Example content is hostile data, only compared.
+EXAMPLES = REPO / "schemas" / "udm" / "v2" / "examples"
+E_DNS = "evt--0d8ab972-9305-5b97-9324-a44dc5e46341"
+E_API = "evt--bf6bc3a2-1b4d-5370-a1f1-c561587efb94"
+# The entity type of each other observable those two examples carry (unshared, or listed).
+OTHER_KINDS = {
+    "device.hostname": "host",
+    "answers.rdata": "ip",
+    "actor.user": "user",
+    "src_endpoint.ip": "ip",
+}
+
+
+def _entity(entity_type: str, key: str, type_id: int) -> Raw:
+    return {
+        "id": ids.entity_id(entity_type, key),
+        "udm_version": "2",
+        "type": entity_type,
+        "key": key,
+        "observable_type_id": type_id,
+    }
+
+
+def _add_event(raw: Raw, example: str) -> Raw:
+    """Add the example event to ``raw`` at the incident start; returns the added event."""
+    event: Raw = json.loads((EXAMPLES / example).read_text(encoding="utf-8"))
+    event["time"] = raw["incident"]["start_time"]
+    event.pop("time_dt", None)
+    raw["events"].append(event)
+    return event
+
+
+def _observable(event: Raw, name: str) -> tuple[int, Raw]:
+    return next((i, o) for i, o in enumerate(event["observables"]) if o["name"] == name)
+
+
+def _carry_others(raw: Raw, event: Raw, skip: str) -> None:
+    """Carry an entity for every observable of ``event`` but ``skip`` that the bundle lacks."""
+    have = {(e["type"], e["observable_type_id"], e["key"]) for e in raw["entities"]}
+    for o in event["observables"]:
+        kind = OTHER_KINDS.get(o["name"], "")
+        if o["name"] != skip and (kind, o["type_id"], o["value"]) not in have:
+            raw["entities"].append(_entity(kind, o["value"], o["type_id"]))
+
+
+@pytest.mark.parametrize(
+    ("example", "event_uid", "name", "wrong_then_right"),
+    [
+        ("event-dns.json", E_DNS, "query.hostname", ("host", "domain")),
+        ("event-api-activity.json", E_API, "resources[0].uid", ("service", "cloud_resource")),
+    ],
+)
+def test_observable_resolves_only_to_its_derived_entity_type(
+    bundle_raw: Raw, example: str, event_uid: str, name: str, wrong_then_right: tuple[str, str]
+) -> None:
+    """A same-key entity of the other type sharing the type_id does not resolve (ADR 0012 §4)."""
+    wrong, right = wrong_then_right
+    event = _add_event(bundle_raw, example)
+    _carry_others(bundle_raw, event, skip=name)
+    index, observable = _observable(event, name)
+    bundle_raw["entities"].append(_entity(wrong, observable["value"], observable["type_id"]))
+
+    (violation,) = check_integrity(IncidentBundle.model_validate(bundle_raw))
+    assert (violation.code, violation.object) == (ViolationCode.EVENT_ENTITY_UNRESOLVED, event_uid)
+    assert violation.detail == (
+        f"observables[{index}] (type_id {observable['type_id']}) resolves to no entity"
+    )
+    assert observable["value"] not in violation.as_reason()
+    assert name not in violation.as_reason()
+
+    bundle_raw["entities"].append(_entity(right, observable["value"], observable["type_id"]))
+    assert _check(bundle_raw) == []
+
+
+def test_derived_type_still_needs_the_observable_type_id(bundle_raw: Raw) -> None:
+    """The match keeps observable_type_id, so the rule is a strict tightening (ADR 0012 §4)."""
+    event = _add_event(bundle_raw, "event-dns.json")
+    _carry_others(bundle_raw, event, skip="query.hostname")
+    _, observable = _observable(event, "query.hostname")
+    bundle_raw["entities"].append(_entity("domain", observable["value"], 6))
+    assert _check(bundle_raw) == [("event_entity_unresolved", E_DNS)]
+
+
+@pytest.mark.parametrize(
+    "name", ["src_endpoint.hostname", "Device.Hostname", "query.hostname ", "query"]
+)
+def test_unlisted_name_on_a_shared_type_id_resolves_to_nothing(bundle_raw: Raw, name: str) -> None:
+    """type_id 1 is shared by host and domain: an unlisted name derives no entity type, so no
+    entity of either type resolves it."""
+    observable = bundle_raw["events"][0]["observables"][0]
+    assert (observable["name"], observable["type_id"]) == ("device.hostname", 1)
+    observable["name"] = name
+    bundle_raw["entities"].append(_entity("domain", observable["value"], 1))
+    assert _check(bundle_raw) == [("event_entity_unresolved", E_LAUNCH)]
+
+
+def test_unshared_type_id_ignores_the_name(bundle_raw: Raw) -> None:
+    """type_id 2 belongs to ip alone, so the name is not read (ADR 0012 §4, step 2)."""
+    event = next(e for e in bundle_raw["events"] if e["metadata"]["uid"] == ALL_EVENTS[1])
+    _, observable = _observable(event, "src_endpoint.ip")
+    observable["name"] = "anything.at.all"
+    assert _check(bundle_raw) == []
+
+
+def test_one_value_under_two_derived_types_is_two_references(bundle_raw: Raw) -> None:
+    """device.hostname and query.hostname with one value need both entities. Each missing
+    (entity type, type_id, value) is reported once, at the first observable that cites it."""
+    event = bundle_raw["events"][0]
+    host = event["observables"][0]
+    first_domain = len(event["observables"])
+    event["observables"] += [
+        {**host, "name": "query.hostname"},
+        {**host, "name": "http_request.url.hostname"},
+        {**host, "name": "dst_endpoint.hostname"},
+    ]
+    (violation,) = check_integrity(IncidentBundle.model_validate(bundle_raw))
+    assert (violation.code, violation.object) == (ViolationCode.EVENT_ENTITY_UNRESOLVED, E_LAUNCH)
+    assert violation.detail == f"observables[{first_domain}] (type_id 1) resolves to no entity"
+
+    bundle_raw["entities"].append(_entity("domain", host["value"], 1))
+    assert _check(bundle_raw) == []
+
+
 def test_missing_reference_reported_once_per_citing_object(bundle_raw: Raw) -> None:
     claim = bundle_raw["analysis"][0]["claims"][0]
     claim["evidence_refs"] += [GHOST_ENTITY, GHOST_ENTITY]
@@ -357,9 +483,13 @@ def test_violation_as_reason() -> None:
     assert v.as_reason() == f"integrity duplicate_id on {E_LAUNCH}: appears 2 times"
 
 
-def test_codes_and_order_match_the_plan_table() -> None:
-    """Parity anchor: the codes, in order, are exactly the plan 0002 "Integrity v2" table."""
-    text = PLAN.read_text(encoding="utf-8")
-    section = text.split("## Integrity v2", 1)[1]
-    codes = re.findall(r"^\| `([a-z_]+)` \|", section, flags=re.MULTILINE)
+def test_codes_and_order_match_the_integrity_table() -> None:
+    """Parity anchor: the codes, in order, are exactly the Integrity v2 table.
+
+    The table lives in docs/developer/data-model.md section 8 (it was in plan 0002).
+    """
+    text = INTEGRITY_DOC.read_text(encoding="utf-8")
+    section = text.split("## 8. Integrity v2", 1)[1].split("\n## ", 1)[0]
+    codes = re.findall(r"^\| \d+ \| `([a-z_]+)` \|", section, flags=re.MULTILINE)
+    assert codes, "no codes found in the Integrity v2 table"
     assert codes == [str(c) for c in ViolationCode]

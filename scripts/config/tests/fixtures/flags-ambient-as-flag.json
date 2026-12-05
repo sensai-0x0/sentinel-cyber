@@ -1,0 +1,41 @@
+{
+  "schema": "flags",
+  "why": "HTTPS_PROXY has no registered prefix, so it can never be a flag.",
+  "append_to": "flags",
+  "valid": {
+    "name": "SENTINEL_VECTOR_PROXY_URL",
+    "type": "url",
+    "schemes": [
+      "http"
+    ],
+    "owners": [
+      "sentinel-analysis"
+    ],
+    "secret": false,
+    "env": {
+      "dev": {},
+      "test": {},
+      "prod": {}
+    },
+    "status": "active",
+    "description": "Fixture entry."
+  },
+  "invalid": {
+    "name": "HTTPS_PROXY",
+    "type": "url",
+    "schemes": [
+      "http"
+    ],
+    "owners": [
+      "sentinel-analysis"
+    ],
+    "secret": false,
+    "env": {
+      "dev": {},
+      "test": {},
+      "prod": {}
+    },
+    "status": "active",
+    "description": "Fixture entry."
+  }
+}

@@ -184,7 +184,7 @@ kinds:
       - {from: winlog.event_data.Image, to: actor.process.file, transform: regular_file, required: true}
       - {from: winlog.event_data.User, to: actor.user, transform: split_user}
     entities:
-      - {entity: domain, observable: query.hostname, type_id: pending, key: lower(winlog.event_data.QueryName)}
+      - {entity: domain, observable: query.hostname, type_id: 1, key: lower(winlog.event_data.QueryName)}
       - {entity: ip, observable: "answers.rdata", type_id: 2, key: "each answers[].rdata that is a valid IP"}
       - {entity: user, observable: actor.user, type_id: 4, key: user_key(winlog.event_data.User), when: User present}
       - {entity: process, observable: actor.process, type_id: 25, key: process_key(winlog.computer_name, winlog.event_data.ProcessGuid), when: ProcessGuid present}

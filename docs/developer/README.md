@@ -20,6 +20,11 @@ When this guide and the code disagree, the code is right. Fix the guide.
 | 3 | [`normalisation.md`](normalisation.md) | You add or change a source, a mapping or a Rust normaliser. |
 | 4 | [`data-pipeline-and-datasets.md`](data-pipeline-and-datasets.md) | You touch the simulator, synthetic data, or pass a dataset to anyone. |
 | 5 | [`verification.md`](verification.md) | Before every commit. It lists every gate in `scripts/verify.sh`. |
+| 6 | [`message-cue.md`](message-cue.md) | You add a publisher or consumer on RabbitMQ. The bus in plain words, and what of it is built. |
+| 7 | [`emitter-structure.md`](emitter-structure.md) | You change the simulator (the emitter) or its outputs. |
+| 8 | [`agentic-dev-team.md`](agentic-dev-team.md) | You work with the maker and checker agents, skills and hooks. |
+
+Designs, not descriptions of built code, are in `docs/design/`: [`ml-anomaly-pipeline.md`](../design/ml-anomaly-pipeline.md) imagines an ML pipeline with agentic analysis for non-obvious anomalies, and [`model-gateway.md`](../design/model-gateway.md) outlines the proposed model gateway.
 
 Then read, in this order: `AGENTS.md` (the invariants), `docs/architecture.md`,
 ADR 0003 and ADR 0006 (the model), ADR 0005 (topology), and `.agents/rules/wire-contract.md` and
@@ -60,8 +65,8 @@ For the exact state of each piece of work, read the Status section of the plan:
   Steps A, A2, B part 1, D0 and the vector and mapping gates are built. B part 2, C, D and the reviews are not started.
 - **Plan 0007** (`plans/0007-rust-pipeline-service.md`, ADR 0009): the Rust pipeline service.
   Phase P1 (`crates/sentinel-pipeline`) is built. P0 and P2 to P11 are not started.
-- Plan 0002 (canonical model v2) is "Done (pending review)" and lists known gaps that are still
-  open. Plans 0003, 0004 and 0005 are Proposed.
+- Plans 0001 and 0002 are done and archived in `.archive/plans/`. Their open follow-ups are in
+  `plans/backlog.md`. Plans 0003, 0004 and 0005 are Proposed.
 
 ## Rules that apply everywhere
 

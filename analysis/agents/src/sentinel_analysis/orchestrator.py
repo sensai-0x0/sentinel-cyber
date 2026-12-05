@@ -24,6 +24,7 @@ from sentinel_analysis.config import ConfigError
 from sentinel_analysis.gate import GateDecision, evaluate
 from sentinel_analysis.runner import DEFAULT_MAX_BUNDLE_BYTES, Outcome, run_analyst_detailed
 from sentinel_analysis.telemetry import CallRecord, Ledger
+from sentinel_udm import DetectionLoop
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -71,7 +72,11 @@ class Orchestrator:
     def config(self) -> AgentsConfig:
         return self._config
 
-    async def analyse(self, bundle: IncidentBundle) -> AnalysisResult:
+    async def analyse(
+        self, bundle: IncidentBundle, *, detection_loop: DetectionLoop = DetectionLoop.INNER
+    ) -> AnalysisResult:
+        """Analyse ``bundle`` in ``detection_loop`` (ADR 0010): the inner loop for a new incident
+        from ``sentinel.incidents``, the middle loop for chain reasoning as members arrive."""
         gate = evaluate(bundle, self._config.invocation.run_when)
         if not gate.run:
             return AnalysisResult(bundle=bundle, gate=gate, runs=(), calls=())
@@ -90,6 +95,7 @@ class Orchestrator:
                 self._make(name, ledger),
                 current,
                 timeout,
+                detection_loop=detection_loop,
                 max_bundle_bytes=self._max_bundle_bytes,
             )
             runs.append(AnalystRun(name, outcome))

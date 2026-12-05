@@ -3,10 +3,10 @@
   "class_name": "DNS Activity",
   "category_uid": 4,
   "category_name": "Network Activity",
-  "activity_id": 2,
-  "activity_name": "Response",
-  "type_uid": 400302,
-  "type_name": "DNS Activity: Response",
+  "activity_id": 6,
+  "activity_name": "Traffic",
+  "type_uid": 400306,
+  "type_name": "DNS Activity: Traffic",
   "time": 1795164066998,
   "time_dt": "2026-11-20T08:41:06.998Z",
   "severity_id": 1,
@@ -42,6 +42,12 @@
       "type_id": 1,
       "type": "Hostname",
       "value": "updates.vendor.example"
+    },
+    {
+      "name": "answers.rdata",
+      "type_id": 2,
+      "type": "IP Address",
+      "value": "203.0.113.25"
     }
   ],
   "device": {
@@ -53,6 +59,9 @@
       "type_id": 100,
       "type": "Windows"
     }
+  },
+  "src_endpoint": {
+    "hostname": "ws042.corp.example"
   },
   "actor": {
     "process": {
@@ -71,15 +80,17 @@
   },
   "answers": [
     {
-      "rdata": "::ffff:203.0.113.25"
+      "rdata": "203.0.113.25",
+      "type": "A"
     }
   ],
   "rcode_id": 0,
   "rcode": "NoError",
+  "status_id": 1,
+  "status": "Success",
   "raw_data": "{\"@timestamp\":\"2026-11-20T08:41:06.998Z\",\"winlog\":{\"channel\":\"Microsoft-Windows-Sysmon/Operational\",\"provider_name\":\"Microsoft-Windows-Sysmon\",\"event_id\":22,\"record_id\":5104,\"computer_name\":\"ws042.corp.example\",\"event_data\":{\"UtcTime\":\"2026-11-20T08:41:06.998Z\",\"ProcessId\":4312,\"Image\":\"C:\\\\Program Files\\\\Vendor\\\\Agent\\\\agent.exe\",\"QueryName\":\"updates.vendor.example\",\"QueryStatus\":\"0\",\"QueryResults\":\"::ffff:203.0.113.25;\"}}}",
   "unmapped": {
     "winlog.channel": "Microsoft-Windows-Sysmon/Operational",
-    "winlog.provider_name": "Microsoft-Windows-Sysmon",
     "winlog.record_id": 5104,
     "winlog.event_data.UtcTime": "2026-11-20T08:41:06.998Z"
   }

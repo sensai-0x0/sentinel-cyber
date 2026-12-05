@@ -1,10 +1,13 @@
 """Broker connection settings: the registered ``RABBITMQ_*`` flags (ADR 0015, ``flags.json``).
 
-Every field names its variable in full (``validation_alias``), as the flags gate requires. The
-virtual host is not configurable: it is the topology's (``sentinel``).
+Every field names its variable in full (``validation_alias``), as the flags gate requires, and
+reads only active registry entries. The virtual host is not configurable: it is the topology's
+(``sentinel``). Interim: plan 0008 C11 registers ``sentinel-analysis`` (and the harness) as owners
+of these entries, with the shared parity vectors, and moves this class onto
+``sentinel_config.build_settings``, which adds the environment profile checks.
 
 * ``RABBITMQ_PASSWORD`` or ``RABBITMQ_PASSWORD_FILE`` (exactly one): a secret, never logged.
-* TLS (AMQPS) is the default, with the system trust store or ``RABBITMQ_CA_CERT``. Plain AMQP
+* TLS (AMQPS) is the default, with the system trust store. Plain AMQP
   (``RABBITMQ_USE_TLS=false``) needs the dev-only ``SENTINEL_DEV_INSECURE_TLS=true`` **and** a
   loopback address or a single-label host name (a service on a local Docker network), so the
   hatch cannot send credentials in clear to a remote broker.
@@ -25,7 +28,6 @@ USERNAME: Final = "RABBITMQ_USERNAME"
 PASSWORD: Final = "RABBITMQ_PASSWORD"  # noqa: S105 - a variable name, not a password
 PASSWORD_FILE: Final = "RABBITMQ_PASSWORD_FILE"  # noqa: S105 - a variable name
 USE_TLS: Final = "RABBITMQ_USE_TLS"
-CA_CERT: Final = "RABBITMQ_CA_CERT"
 DEV_INSECURE_TLS: Final = "SENTINEL_DEV_INSECURE_TLS"
 
 MIB: Final = 1024 * 1024
@@ -42,7 +44,6 @@ _USERNAME = Field(min_length=1, validation_alias=AliasChoices(USERNAME))
 _PASSWORD = Field(default=None, validation_alias=AliasChoices(PASSWORD))
 _PASSWORD_FILE = Field(default=None, validation_alias=AliasChoices(PASSWORD_FILE))
 _USE_TLS = Field(default=True, validation_alias=AliasChoices(USE_TLS))
-_CA_CERT = Field(default=None, validation_alias=AliasChoices(CA_CERT))
 _DEV_INSECURE_TLS = Field(default=False, validation_alias=AliasChoices(DEV_INSECURE_TLS))
 
 
@@ -55,7 +56,6 @@ class AmqpSettings(BaseSettings):
     password: SecretStr | None = _PASSWORD
     password_file: Path | None = _PASSWORD_FILE
     use_tls: bool = _USE_TLS
-    ca_cert: Path | None = _CA_CERT
     dev_insecure_tls: bool = _DEV_INSECURE_TLS
 
     @model_validator(mode="after")

@@ -18,6 +18,9 @@ paths:
 - `plans/NNNN-*.md`: work about to happen (Goal, Scope, Design summary, Work breakdown with owner
   agent and proving test, Gates, Status). Update Status as work lands.
 - `docs/architecture.md` describes what exists now. Keep it true.
+- `docs/product/`: the product track. External claims carry an evidence level (L0–L6, its
+  competency standard); ideas move through readiness levels R0–R4 in its register. No market
+  figures, prices, customer or partner names in git.
 
 ## Claims are checked
 - Every standard, ID or version cited is checked against the pinned source: ATT&CK via

@@ -136,7 +136,7 @@ When `from` is absent or `null` and the field is not required, the target is not
 |---|---|
 | `entity` | The Sentinel entity type (`sentinel_core::udm::EntityType`), as the simulator names it in `Emission.entities`: `user`, `host`, `ip`, `domain`, `url`, `file`, `process`, `cloud_resource`, `service`. |
 | `observable` | The OCSF path the observable points at. |
-| `type_id` | The OCSF observable `type_id` (`EntityType::observable_type`); `pending` where sentinel-core has none yet. |
+| `type_id` | The OCSF observable `type_id` of the entity type, from `schemas/udm/v2/entity-observable-types.json` (ADR 0012); `pending` only for an entity type the file omits. (`observable`, `type_id`) must derive `entity` (ADR 0012 §4). |
 | `key` | The entity key, in prose: what makes two sightings the same entity. |
 | `when` | When the entity is emitted (e.g. `valid IP`). |
 
@@ -147,12 +147,14 @@ device display name); an IP the address as parsed; a process is host + process G
 | Entity | Observable `type_id` |
 |---|---|
 | host | 1 Hostname |
+| domain | 1 Hostname |
 | ip | 2 IP Address |
 | user | 4 User Name |
+| url | 6 URL String |
 | file | 8 Hash |
 | service | 10 Resource UID |
+| cloud_resource | 10 Resource UID |
 | process | 25 Process |
-| domain, url, cloud_resource | pending |
 
 ### Shared transforms
 

@@ -1,0 +1,50 @@
+// Grafana Alloy: ship container stdout/stderr of this compose project to Loki (ADR 0016).
+// Each line is labelled with its compose service; JSON lines keep their fields for LogQL.
+
+discovery.docker "sentinel" {
+  host             = "unix:///var/run/docker.sock"
+  refresh_interval = "10s"
+  filter {
+    name   = "label"
+    values = ["com.docker.compose.project=sentinel"]
+  }
+}
+
+discovery.relabel "sentinel" {
+  targets = []
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+  // A recreated container keeps its service and name. Without its ID it would look like the same
+  // target, and Alloy would keep tailing the removed container.
+  rule {
+    source_labels = ["__meta_docker_container_id"]
+    regex         = "(.{12}).*"
+    target_label  = "container_id"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_log_stream"]
+    target_label  = "stream"
+  }
+}
+
+loki.source.docker "sentinel" {
+  host             = "unix:///var/run/docker.sock"
+  targets          = discovery.docker.sentinel.targets
+  relabel_rules    = discovery.relabel.sentinel.rules
+  forward_to       = [loki.write.local.receiver]
+  refresh_interval = "10s"
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+  external_labels = { environment = "local" }
+}

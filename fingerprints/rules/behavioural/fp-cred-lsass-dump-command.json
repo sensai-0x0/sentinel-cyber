@@ -1,0 +1,26 @@
+{
+  "id": "fp-cred-lsass-dump-command",
+  "version": 2,
+  "layer": "behavioural",
+  "title": "Process started to dump LSASS memory",
+  "description": "A process started with a command line that names lsass and asks for a memory dump: a procdump-style dump switch (-ma, -mp, -mm, or the / form) or MiniDump.",
+  "attack": [{ "technique": "T1003.001", "tactic": "TA0006" }],
+  "confidence": 85,
+  "severity_floor": "high",
+  "references": ["https://attack.mitre.org/techniques/T1003/001"],
+  "match": {
+    "class": "process_activity",
+    "activity": ["launch"],
+    "all": [{ "field": "process.cmd_line", "op": "contains_ci", "value": "lsass" }],
+    "any": [
+      { "field": "process.cmd_line", "op": "contains_ci", "value": " -ma " },
+      { "field": "process.cmd_line", "op": "contains_ci", "value": " /ma " },
+      { "field": "process.cmd_line", "op": "contains_ci", "value": " -mp " },
+      { "field": "process.cmd_line", "op": "contains_ci", "value": " /mp " },
+      { "field": "process.cmd_line", "op": "contains_ci", "value": " -mm " },
+      { "field": "process.cmd_line", "op": "contains_ci", "value": " /mm " },
+      { "field": "process.cmd_line", "op": "contains_ci", "value": "minidump" }
+    ]
+  },
+  "step_only": false
+}

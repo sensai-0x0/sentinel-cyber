@@ -4,7 +4,7 @@ paths:
   - "scripts/synthetic/**"
 ---
 
-# Simulator rules (the emitter; ADR 0005, `docs/emitter-structure.md`)
+# Simulator rules (the emitter; ADR 0005, `docs/developer/emitter-structure.md`)
 
 The simulator is the organisation under attack. Its value is realism that is reproducible and
 labelled, without ever leaking the labels.

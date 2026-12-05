@@ -3,10 +3,11 @@
     sentinel-analysis serve [--model fake|configured]          # consume sentinel.incidents.analysis
     sentinel-analysis analyse-file BUNDLE.json [--model ...]    # print a summary (or --full)
 
-``--model configured`` uses the provider in ``analysis/config/agents.yaml`` with the key from the
-registered ``SENTINEL_LLM_API_KEY`` (or ``_FILE``). ``--model fake`` (the default) needs no network
-and no key. ``--config`` and ``--prompts`` move the configuration for an installed image. The bus
-connection comes from the registered ``RABBITMQ_*`` flags.
+``--model configured`` uses the provider in ``analysis/config/agents.yaml`` with the key read from
+``--api-key-file`` and egress through ``--proxy-url`` (plan 0008 C11 moves both onto registered
+flags). ``--model fake`` (the default) needs no network and no key. ``--config`` and
+``--prompts`` move the configuration for an installed image. The bus connection is the registered
+``RABBITMQ_*`` flags (plan 0008 C11 moves them onto ``sentinel-config``).
 """
 
 from __future__ import annotations
@@ -39,17 +40,20 @@ logger = logging.getLogger("sentinel_analysis_service")
 RECONNECT_BACKOFF_SECS: Final = (1.0, 2.0, 5.0, 10.0, 30.0)
 
 
-def build_client(kind: str, config: AgentsConfig, behaviour: Behaviour) -> ModelClient:
-    if kind == "fake":
-        return FakeModel(behaviour)
+def build_client(args: argparse.Namespace, config: AgentsConfig) -> ModelClient:
+    if args.model == "fake":
+        return FakeModel(Behaviour(args.fake_behaviour))
     from sentinel_analysis_service.anthropic_client import AnthropicClient  # noqa: PLC0415
 
-    return AnthropicClient.from_config(config.model)
+    if args.api_key_file is None:
+        raise ProviderError("credentials_missing", "--model configured needs --api-key-file")
+    key = AnthropicClient.read_key(args.api_key_file)
+    return AnthropicClient.from_config(config.model, api_key=key, proxy_url=args.proxy_url)
 
 
 def build_orchestrator(args: argparse.Namespace) -> Orchestrator:
     config = load_config(args.config)
-    client = build_client(args.model, config, Behaviour(args.fake_behaviour))
+    client = build_client(args, config)
     return Orchestrator(config, client, load_prompts(config, args.prompts))
 
 
@@ -103,7 +107,7 @@ def serve(args: argparse.Namespace) -> int:
     )
     from sentinel_udm import bus  # noqa: PLC0415
 
-    settings = AmqpSettings()  # RABBITMQ_* from the environment
+    settings = AmqpSettings()  # RABBITMQ_* (plan 0008 C11 moves this onto sentinel-config)
     service = AnalysisService(build_orchestrator(args))
     attempt = 0
     try:
@@ -153,6 +157,8 @@ def _parser() -> argparse.ArgumentParser:
         )
         cmd.add_argument("--config", type=Path, default=REPO_CONFIG)
         cmd.add_argument("--prompts", type=Path, default=REPO_PROMPTS)
+        cmd.add_argument("--api-key-file", type=Path, default=None, help="--model configured")
+        cmd.add_argument("--proxy-url", default=None, help="egress proxy for --model configured")
         if name == "serve":
             cmd.add_argument("--max-messages", type=int, default=None)
             cmd.add_argument("--idle-timeout", type=float, default=None)

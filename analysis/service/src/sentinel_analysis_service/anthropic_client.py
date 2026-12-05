@@ -1,29 +1,30 @@
 """The configured provider: Claude through the Anthropic SDK (``analysis/config/agents.yaml``).
 
-* The model ID, effort and token cap come from configuration; the API key and proxy from the
-  registered ``SENTINEL_LLM_*`` flags (:mod:`~sentinel_analysis_service.llm_settings`), passed to
-  the client explicitly. The key is never logged.
+* The model ID, effort and token cap come from configuration. The API key and the egress proxy are
+  passed in explicitly (today from ``--api-key-file`` and ``--proxy-url``; plan 0008 C11 moves them
+  onto registered flags read through ``sentinel-config``). The SDK never reads its own
+  environment variables. The key is never logged.
 * The response is constrained to the analyst output schema (structured outputs), so the text is
   JSON. The code still validates it: a schema is a request, not a guarantee of meaning.
 * Server-side refusal fallbacks run only to the models pinned in ``model.fallbacks`` (none by
   default): a declined request is re-run on one of them inside the same call. The analyst credits
   the model that answered and refuses any other. If the whole chain refuses, the call fails and
   the analyst fails open.
-* Egress goes through ``SENTINEL_LLM_PROXY_URL`` (the analysis network's allow-list proxy, ADR
-  0005), set on the HTTP client explicitly; ambient proxy variables are not trusted.
+* Egress goes through the given proxy (the analysis network's allow-list proxy, ADR 0005), set on
+  the HTTP client explicitly; ambient proxy variables are not trusted.
 * Errors become :class:`~sentinel_analysis.providers.base.ProviderError` with a fixed code (HTTP
   status class or error kind), never the response body.
 """
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 import anthropic
-from pydantic import ValidationError
+from pydantic import SecretStr
 
 from sentinel_analysis.providers.base import Completion, ProviderError
-from sentinel_analysis_service.llm_settings import API_KEY, API_KEY_FILE, LlmSettings
 
 if TYPE_CHECKING:
     from sentinel_analysis.config import ModelConfig
@@ -31,6 +32,7 @@ if TYPE_CHECKING:
 FALLBACK_BETA: Final = "server-side-fallback-2026-07-01"
 REQUEST_TIMEOUT_SECS: Final = 120.0
 MAX_RETRIES: Final = 2
+MAX_KEY_FILE_BYTES: Final = 4096
 
 
 class AnthropicClient:
@@ -40,23 +42,29 @@ class AnthropicClient:
 
     @classmethod
     def from_config(
-        cls, config: ModelConfig, settings: LlmSettings | None = None
+        cls, config: ModelConfig, *, api_key: SecretStr, proxy_url: str | None = None
     ) -> AnthropicClient:
-        if config.credentials_env != API_KEY:
-            raise ProviderError("credentials_unregistered", f"credentials_env must be {API_KEY}")
-        try:
-            settings = settings or LlmSettings()
-            key = settings.key()
-        except (ValidationError, ValueError):
-            raise ProviderError("credentials_missing", f"{API_KEY} or {API_KEY_FILE}") from None
-        http_client = anthropic.DefaultAsyncHttpxClient(proxy=settings.proxy_url, trust_env=False)
+        http_client = anthropic.DefaultAsyncHttpxClient(proxy=proxy_url, trust_env=False)
         client = anthropic.AsyncAnthropic(
-            api_key=key.get_secret_value(),
+            api_key=api_key.get_secret_value(),
             timeout=REQUEST_TIMEOUT_SECS,
             max_retries=MAX_RETRIES,
             http_client=http_client,
         )
         return cls(config, client)
+
+    @staticmethod
+    def read_key(path: Path) -> SecretStr:
+        """The key from a file (trimmed). Raises ProviderError naming the file, never the key."""
+        try:
+            if path.stat().st_size > MAX_KEY_FILE_BYTES:
+                raise ProviderError("credentials_invalid", f"{path.name} is too large")
+            key = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            raise ProviderError("credentials_missing", f"cannot read {path.name}") from None
+        if not key:
+            raise ProviderError("credentials_missing", f"{path.name} is empty")
+        return SecretStr(key)
 
     @property
     def model_id(self) -> str:

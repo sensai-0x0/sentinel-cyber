@@ -20,20 +20,30 @@ run() {
 }
 
 if [[ "$scope" == all || "$scope" == rust ]]; then
+  # First: the rustc and cargo on PATH are the release rust-toolchain.toml pins. A different
+  # release (Homebrew's ignores the pin) brings different lints, so say that before clippy fails.
+  toolchain() {
+    uv run --quiet ruff check scripts/toolchain \
+      && uv run --quiet ruff format --check scripts/toolchain \
+      && uv run --quiet mypy --strict scripts/toolchain/check_toolchain.py scripts/toolchain/tests \
+      && uv run --quiet pytest -q -p no:cacheprovider scripts/toolchain/tests \
+      && python3 -I scripts/toolchain/check_toolchain.py
+  }
+  run "rust toolchain" toolchain
   run "cargo fmt"    cargo fmt --all --check
   run "cargo clippy" cargo clippy --locked --all-targets --quiet -- -D warnings
   run "cargo test"   cargo test --locked --quiet
 fi
 
 if [[ "$scope" == all || "$scope" == python ]]; then
-  # uv workspace at the root (members: sentinel-udm, sentinel-amqp, sentinel-cti, sentinel-analysis,
-  # sentinel-analysis-service, sentinel-obs, sentinel-log; sentinel-log is built from Rust by
-  # maturin during the sync).
+  # uv workspace at the root (members: sentinel-udm, sentinel-amqp, sentinel-config, sentinel-cti,
+  # sentinel-analysis, sentinel-analysis-service, sentinel-obs, sentinel-log; sentinel-log is built
+  # from Rust by maturin during the sync).
   run "uv sync"      uv sync --quiet --all-packages --locked
   # Lint the workspace members only. simulator/ is a separate project (own pyproject.toml and ruff
   # config) imported ahead of its refactor; it joins these gates when it joins the workspace.
-  members=(packages/sentinel-udm packages/sentinel-amqp threat-intel/connector analysis/agents
-    analysis/service observability)
+  members=(packages/sentinel-udm packages/sentinel-amqp packages/sentinel-config
+    threat-intel/connector analysis/agents analysis/service observability)
   py_dirs=("${members[@]}" shared/log-normalizer/python)
   run "ruff check"   uv run --quiet ruff check "${py_dirs[@]}"
   run "ruff format"  uv run --quiet ruff format --check "${py_dirs[@]}"
@@ -44,6 +54,7 @@ if [[ "$scope" == all || "$scope" == python ]]; then
   # sentinel-log keeps its Python beside the Rust crate (python/), so its paths differ.
   run "mypy log"     uv run --quiet mypy --strict shared/log-normalizer/python/sentinel_log shared/log-normalizer/python/tests
   run "pytest udm"      uv run --quiet --package sentinel-udm      pytest -q packages/sentinel-udm
+  run "pytest config"   uv run --quiet --package sentinel-config   pytest -q packages/sentinel-config
   run "pytest cti"      uv run --quiet --package sentinel-cti      pytest -q -m "not integration" threat-intel/connector
   run "pytest amqp"     uv run --quiet --package sentinel-amqp     pytest -q -m "not integration" packages/sentinel-amqp
   run "pytest analysis" uv run --quiet --package sentinel-analysis pytest -q analysis/agents
@@ -115,9 +126,11 @@ if [[ "$scope" == all || "$scope" == data ]]; then
   run "dataset tools"    dataset
   # data-model/v1 (plan 0006): every vector matches its source contract, and every mapping path,
   # enum and caption exists in the pinned OCSF 1.10.0.
-  # Fingerprint rules (plan 0007 section 4.4): JSON, each valid against fingerprints/rule.schema.json.
+  # Fingerprint rules (plan 0007 section 4.4): JSON, each valid against fingerprints/rule.schema.json,
+  # checked against the pinned ATT&CK, ATLAS and OCSF releases, version-locked and covered.
   fingerprints() {
-    uv run --quiet ruff check scripts/fingerprints \
+    scripts/fetch-attack.sh >/dev/null && scripts/fetch-atlas.sh >/dev/null && scripts/fetch-ocsf.sh >/dev/null \
+      && uv run --quiet ruff check scripts/fingerprints \
       && uv run --quiet ruff format --check scripts/fingerprints \
       && uv run --quiet mypy --strict scripts/fingerprints/check_rules.py scripts/fingerprints/tests \
       && uv run --quiet pytest -q -p no:cacheprovider scripts/fingerprints/tests \
@@ -133,6 +146,26 @@ if [[ "$scope" == all || "$scope" == data ]]; then
       && uv run --quiet python scripts/vocabulary/check_loops.py
   }
   run "loop vocabulary"  loops
+  # Flag registry (ADR 0015 §6.5 items 1-4): flags.json and vectors.json valid and consistent,
+  # every name-shaped literal in service trees registered, every active entry read by its owners,
+  # no reserved entry read, and docs/reference/flags.md regenerated without a diff.
+  flags() {
+    uv run --quiet ruff check scripts/config \
+      && uv run --quiet ruff format --check scripts/config \
+      && uv run --quiet mypy --strict scripts/config/check_flags.py scripts/config/gen_flags_doc.py scripts/config/tests \
+      && uv run --quiet pytest -q -p no:cacheprovider scripts/config/tests \
+      && uv run --quiet python scripts/config/check_flags.py
+  }
+  run "flags"            flags
+  # Local stack (deploy/): broker definitions and permissions match the bus topology.
+  deploy_gate() {
+    uv run --quiet ruff check scripts/deploy \
+      && uv run --quiet ruff format --check scripts/deploy \
+      && uv run --quiet mypy --strict scripts/deploy/render_rabbitmq.py scripts/deploy/tests \
+      && uv run --quiet pytest -q -p no:cacheprovider scripts/deploy/tests \
+      && python3 -I scripts/deploy/render_rabbitmq.py --check
+  }
+  run "deploy topology"  deploy_gate
   run "data-model vectors"  python3 -I scripts/data_model/check_vectors.py
   run "data-model mappings" uv run --quiet --isolated --no-project --with "pyyaml==6.0.3" \
     -- python -I scripts/data_model/check_mappings.py

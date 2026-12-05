@@ -84,6 +84,8 @@ _STATISTICS_TABLES = {
     "sqlite_stat4": "CREATE TABLE sqlite_stat4(tbl,idx,neq,nlt,ndlt,sample)",
 }
 _FILE_MODE = 0o600
+# Open-or-create rounds before giving up; each lost round means another opener created the file.
+_CREATE_ATTEMPTS = 8
 _DIR_MODE = 0o700
 
 # A detail value: what `DETAIL_KEYS` allows for its key. No floats.
@@ -399,20 +401,36 @@ def _check_private_file(fd: int) -> None:
         os.fchmod(fd, mode & _FILE_MODE)
 
 
+def _open_or_create(name: str, dir_fd: int, flags: int, *, create: bool) -> int | None:
+    """Open `name` if it exists, else create it exclusively; None if missing and not `create`.
+
+    A plain O_CREAT racing other openers of a new file can fail with ENOENT on macOS (APFS), so
+    the file is created only with O_EXCL, and an opener that loses the race opens the winner's."""
+    for _ in range(_CREATE_ATTEMPTS):
+        try:
+            return os.open(name, flags, dir_fd=dir_fd)
+        except FileNotFoundError:
+            if not create:
+                return None
+        try:
+            return os.open(name, flags | os.O_CREAT | os.O_EXCL, _FILE_MODE, dir_fd=dir_fd)
+        except FileExistsError:
+            continue
+    raise ObservabilityError("cannot open the store file: it kept appearing and vanishing")
+
+
 def _open_private_file(name: str, dir_fd: int, *, create: bool) -> int | None:
     """Open `name` in the directory without following a symbolic link, and check it
     (`_check_private_file`). None if it does not exist and `create` is false."""
     flags = os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
     try:
-        fd = os.open(name, flags | (os.O_CREAT if create else 0), _FILE_MODE, dir_fd=dir_fd)
-    except FileNotFoundError:
-        if create:
-            raise
-        return None
+        fd = _open_or_create(name, dir_fd, flags, create=create)
     except OSError as error:
         if error.errno == errno.ELOOP:
             raise ObservabilityError("the store file is a symbolic link; refusing it") from None
         raise ObservabilityError(f"cannot open the store file: {error.strerror}") from None
+    if fd is None:
+        return None
     try:
         _check_private_file(fd)
     except BaseException:
