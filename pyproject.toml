@@ -10,6 +10,7 @@ members = [
     "threat-intel/connector",  # sentinel_cti: OpenCTI connector (admission, STIX)
     "analysis/agents",         # sentinel_analysis: agent network core (pure: guardrails, analysts)
     "analysis/service",        # sentinel_analysis_service: its I/O edge (config, provider, bus, CLI)
+    "analysis/evals",          # sentinel_agent_evals: agent eval harness (plan 0003 §3b); never imported by agents
     "observability",           # sentinel_obs: SQLite store of state, transactions and events
     "shared/log-normalizer",   # sentinel_log: logging handler over the shared Rust log normaliser
 ]
@@ -39,6 +40,8 @@ include = [
     "analysis/agents/tests/**/*.py",
     "analysis/service/src/**/*.py",
     "analysis/service/tests/**/*.py",
+    "analysis/evals/src/**/*.py",
+    "analysis/evals/tests/**/*.py",
     "observability/src/**/*.py",
     "observability/tests/**/*.py",
     "shared/log-normalizer/python/**/*.py",
@@ -63,12 +66,12 @@ ignore = ["TRY003", "PLR0913"]
 "**/tests/**" = ["S101", "ANN", "PLR2004"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["sentinel_udm", "sentinel_amqp", "sentinel_config", "sentinel_cti", "sentinel_analysis", "sentinel_analysis_service", "sentinel_obs", "sentinel_log"]
+known-first-party = ["sentinel_udm", "sentinel_amqp", "sentinel_config", "sentinel_cti", "sentinel_analysis", "sentinel_analysis_service", "sentinel_agent_evals", "sentinel_obs", "sentinel_log"]
 
 # `uv run --package <member> pytest` from the root runs every member's tests (one shared venv after
 # `uv sync --all-packages`). `pytest <member dir>` uses that member's own config and tests only it.
 [tool.pytest.ini_options]
-testpaths = ["packages/sentinel-udm/tests", "packages/sentinel-amqp/tests", "packages/sentinel-config/tests", "threat-intel/connector/tests", "analysis/agents/tests", "analysis/service/tests", "observability/tests", "shared/log-normalizer/python/tests"]
+testpaths = ["packages/sentinel-udm/tests", "packages/sentinel-amqp/tests", "packages/sentinel-config/tests", "threat-intel/connector/tests", "analysis/agents/tests", "analysis/service/tests", "analysis/evals/tests", "observability/tests", "shared/log-normalizer/python/tests"]
 addopts = "-ra --strict-markers --import-mode=importlib"
 markers = ["integration: requires a live service, OpenCTI or RabbitMQ (deselect with -m 'not integration')"]
 

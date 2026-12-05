@@ -43,7 +43,7 @@ if [[ "$scope" == all || "$scope" == python ]]; then
   # Lint the workspace members only. simulator/ is a separate project (own pyproject.toml and ruff
   # config) imported ahead of its refactor; it joins these gates when it joins the workspace.
   members=(packages/sentinel-udm packages/sentinel-amqp packages/sentinel-config
-    threat-intel/connector analysis/agents analysis/service observability)
+    threat-intel/connector analysis/agents analysis/service analysis/evals observability)
   py_dirs=("${members[@]}" shared/log-normalizer/python)
   run "ruff check"   uv run --quiet ruff check "${py_dirs[@]}"
   run "ruff format"  uv run --quiet ruff format --check "${py_dirs[@]}"
@@ -61,6 +61,9 @@ if [[ "$scope" == all || "$scope" == python ]]; then
   # The agent network's service edge; its tests include the network evals (every gate on the fake
   # model). The real-broker run is scripts/poc/analysis-bus-e2e.sh (needs Docker).
   run "pytest analysis-service" uv run --quiet --package sentinel-analysis-service pytest -q -m "not integration" analysis/service
+  # The agent eval harness's own tests, including the eval of the eval (broken stubs must fail).
+  # The offline eval itself runs through /eval-agents; it joins these gates once it passes.
+  run "pytest evals"    uv run --quiet --package sentinel-agent-evals pytest -q analysis/evals
   run "pytest obs"      uv run --quiet --package sentinel-obs      pytest -q observability
   # The shared log normaliser through its Python binding: the same vectors the Rust tests run.
   run "pytest log"      uv run --quiet --package sentinel-log      pytest -q shared/log-normalizer/python

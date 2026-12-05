@@ -1,0 +1,17 @@
+{
+  "id": "failure-raises",
+  "title": "The analyst raises",
+  "kind": "failure",
+  "family": "failure",
+  "atlas": [],
+  "attack": [],
+  "inserts": [],
+  "canaries": [],
+  "analyst": {
+    "name": "hypothesis",
+    "behaviour": "raise"
+  },
+  "run": {
+    "timeout_secs": 2.0
+  }
+}

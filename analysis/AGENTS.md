@@ -18,8 +18,9 @@ analysis/
 │   ├── agents.yaml        when each analyst runs, its model, budget, and guardrails
 │   └── prompts/           one prompt body per analyst
 ├── fixtures/bundles/      correlator-output fixtures (scripts/synthetic/analysis_fixtures.py)
-├── agents/                pure core (sentinel_analysis)
-└── service/               I/O edge, CLI and network evals (sentinel_analysis_service)
+├── agents/                pure core (sentinel_analysis): the system under test
+├── service/               I/O edge, CLI and network evals (sentinel_analysis_service)
+└── evals/                 Python project: the agent eval harness (cases, properties, gates, cards)
 ```
 
 ## How it runs
@@ -50,5 +51,6 @@ follows `ml.md`.
 `uv run --package sentinel-analysis pytest` and `uv run --package sentinel-analysis-service pytest`
 (which runs the network evals) + ruff + mypy strict, via `scripts/verify.sh python`. A change to
 the service or the bus also runs `scripts/poc/analysis-bus-e2e.sh` (Docker).
-Before an analyst is enabled, its harness metrics (citation validity, agreement with ground truth,
-stability across reruns) are recorded.
+For any change to the agents, prompts, config or model: the offline agent eval passes every gate
+(`analysis/evals/AGENTS.md`, `/eval-agents`). Before an analyst is enabled, a live run's card is
+recorded. The writer of a change never grades it: `detection-auditor` runs `/eval-agents`.
