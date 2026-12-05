@@ -1,0 +1,37 @@
+[project]
+name = "sentinel-analysis-service"
+version = "0.1.0"
+description = "The I/O edge of the Sentinel agent network: config and prompt files, the Anthropic provider, the RabbitMQ service and the CLI."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.13"
+# anthropic: the configured provider (model ID and key variable come from analysis/config/agents.yaml).
+# pyyaml: reads that file. sentinel-amqp: the bus edge. sentinel-analysis: the pure analyst core.
+# jsonschema: the network evals check output against schemas/udm (the source of truth), not the
+# Python mirror they are testing. Already in uv.lock (workspace dev group).
+dependencies = [
+    "anthropic>=2.17,<3",
+    "jsonschema>=4.26.0",
+    "pydantic>=2.8,<3",
+    "pyyaml>=6.0.2,<7",
+    "sentinel-amqp",
+    "sentinel-analysis",
+    "sentinel-udm",
+]
+
+[project.scripts]
+sentinel-analysis = "sentinel_analysis_service.cli:main"
+
+[tool.uv.sources]
+sentinel-amqp = { workspace = true }
+sentinel-analysis = { workspace = true }
+sentinel-udm = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.11.32,<0.12.0"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers --import-mode=importlib"
+markers = ["integration: requires a live RabbitMQ (RABBITMQ_* set)"]
