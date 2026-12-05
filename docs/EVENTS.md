@@ -33,6 +33,16 @@ Template:
 
 ---
 
+### 0021 · 2026-12-05 08:19Z · Two languages, one opinion about your configuration
+`feat/config-libs` @ `50172f1` → [hourly record](progress/2026-12-05.md#s-0021-two-languages-one-opinion-about-your-configuration)
+
+> The Python and Rust libraries now agree byte for byte on 133 cases. The hardest one was a
+> backslash: to Python it was part of a host name, to a browser it was a slash, and to an
+> attacker it was a door.
+
+**Intent.** Merge plan 0008 C3 and C4: the Rust crate and Python package that evaluate the
+production profile, proven identical by the shared vectors.
+
 ### 0020 · 2026-12-05 05:20Z · A place for everything, and an archive for the rest
 `develop` @ `310c2a9` → [hourly record](progress/2026-12-05.md#s-0020-a-place-for-everything-and-an-archive-for-the-rest)
 
