@@ -33,6 +33,15 @@ Template:
 
 ---
 
+### 0021 · 2026-12-05 08:12Z · The analysts get an examiner who never read their code
+`feat/agent-eval-harness` @ `50172f1` → [hourly record](progress/2026-12-05.md#s-0021-the-analysts-get-an-examiner-who-never-read-their-code)
+
+> The first test of a test harness is whether it can fail. A harness that has only ever said PASS
+> has the same evidential value as a smoke detector with the battery out: quiet, and confident.
+
+**Intent.** Land plan 0003 items 6 and 8: an agent eval harness written from the spec rather than
+the guardrail code, with `/eval-agents` and the agents pointed at it, and record its first verdict.
+
 ### 0020 · 2026-12-05 05:20Z · A place for everything, and an archive for the rest
 `develop` @ `310c2a9` → [hourly record](progress/2026-12-05.md#s-0020-a-place-for-everything-and-an-archive-for-the-rest)
 
