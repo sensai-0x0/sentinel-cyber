@@ -1,0 +1,13 @@
+# Log-based alerts. Tenant "fake" is Loki's single tenant when auth is off.
+groups:
+  - name: sentinel-egress
+    rules:
+      - alert: LlmEgressDenied
+        # A request from the analysis network was refused by the allow-listing proxy: a
+        # misconfigured provider, or an analyst trying to reach somewhere it must not (ADR 0007).
+        expr: sum(count_over_time({service="egress-proxy"} | json | result=~"TCP_DENIED.*" [5m])) > 0
+        for: 0m
+        labels: { severity: warning }
+        annotations:
+          summary: "The LLM egress proxy denied a request"
+          description: "Check the destination host in Loki: {service=\"egress-proxy\"} | json | result=~\"TCP_DENIED.*\""

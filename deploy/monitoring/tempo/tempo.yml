@@ -1,0 +1,24 @@
+# Tempo, single binary, local storage, 7-day retention. Traces arrive from the OTel Collector.
+# W3C traceparent already travels on every bus message (bus-topology.v2.json headers).
+stream_over_http_enabled: true
+server:
+  http_listen_port: 3200
+  log_level: warn
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+storage:
+  trace:
+    backend: local
+    local:
+      path: /var/tempo/traces
+    wal:
+      path: /var/tempo/wal
+compactor:
+  compaction:
+    block_retention: 168h
+usage_report:
+  reporting_enabled: false
