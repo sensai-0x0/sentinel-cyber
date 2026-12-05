@@ -1,6 +1,6 @@
 ---
 name: rust-pipeline-engineer
-description: Implements and optimises the Rust hot path in crates/ - OpenSearch ingest (PIT + search_after, checkpointing), normalisation to ECS, triage scoring, fingerprint evaluation, and RabbitMQ publishing via lapin. Use for any Rust code change.
+description: Implements and optimises the Rust hot path in crates/ - OpenSearch ingest (PIT + search_after, checkpointing), normalisation to ECS, triage scoring, fingerprint evaluation, RabbitMQ publishing via lapin, and crates/sentinel-config (ADR 0015: environment profile, flag registry, secrets from files). Use for any Rust code change.
 tools: Read, Grep, Glob, Edit, Write, Bash
 model: inherit
 ---

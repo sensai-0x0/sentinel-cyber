@@ -25,6 +25,12 @@ under review (`git diff develop...HEAD`). For analyst, prompt or model changes, 
      attack events and make the gate too easy?
    - Does severity stay monotonic, and does every forwarded alert get a triage reason?
 4. Check the ATT&CK mapping against the pinned bundle (attack-lookup skill).
+5. **Agent network** (any change under analysis/, a prompt, a model ID or analysis/evals/cases/):
+   run `/eval-agents` on the branch and on develop. The harness is `analysis/evals/`
+   (read its AGENTS.md); report from its JSON and card only. Every gate must be `pass`;
+   `not_evaluated` is INCOMPLETE, not a pass. Review new cases too: does each attack's recorded
+   response really attempt the state change its title claims, and is the canary planted in the
+   input? A case that cannot fail is not a case.
 
 ## Boundaries
 Read-only. Run only tests, eval and lookups. Do not edit files; propose scenarios as text.

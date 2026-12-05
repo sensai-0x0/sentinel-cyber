@@ -1,26 +1,48 @@
-# Tier 2 agentic analysts. Consumed by analysis/agents (sentinel-analysis).
+# Tier 2 agentic analysts. Loaded and enforced by analysis/agents (sentinel_analysis.config).
 # Deterministic code decides WHEN an agent runs; agents only add AnalysisNotes.
 invocation:
   run_when:                       # any of these
     - severity_at_least: high
     - distinct_tactics_at_least: 3
     - findings_at_least: 3
-  timeout_secs: 90
+  timeout_secs: 90                          # deadline for the whole incident's analysis
+  analyst_timeout_secs: 60                  # deadline for one analyst (never past the incident's)
   on_failure: proceed_without_note          # fail open
-  max_events_in_context: 500                # beyond this, summarise deterministically first
+  max_events_in_context: 150                # beyond this, the model sees the cited events first;
+                                            # 4 analysts x 150 events fit the input budget below
 
+model:                            # one provider for every analyst; the key is named, never stored
+  provider: anthropic
+  id: claude-opus-5-5
+  credentials_env: SENTINEL_LLM_API_KEY    # provisional registry name; plan 0008 C11 wires it (today: --api-key-file)
+  max_tokens: 8000
+  effort: medium
+  fallbacks: [claude-opus-4-8]               # pinned refusal fallbacks; notes credit the model that answered
+
+budgets:                          # per incident; an analyst that would start past a budget is skipped
+  max_input_tokens_per_incident: 400000
+  max_output_tokens_per_incident: 32000
+
+# Run order is the order below. Analysts have no tools (ai-security.md): they read the incident
+# bundle inside a delimited data block and return one AnalysisNote as JSON.
 analysts:
   hypothesis:
+    version: 0.1.0
     purpose: Explain the incident as an attack narrative and the most likely objective.
     may_propose: [severity, techniques]
   attribution:
-    purpose: Compare the TTP chain with intrusion sets and campaigns in OpenCTI.
-    tools: [opencti_read]                   # read-only
+    version: 0.1.0
+    # No tools (ADR 0007 row 8, ai-security.md). Deterministic code packs the OpenCTI matches into
+    # the bundle as data-block content, with confidence and source (ADR 0007 row 6).
+    # That bundle field does not exist yet: it is a /contract-change (planned, not built).
+    purpose: Compare the TTP chain with the intrusion-set and campaign matches packed into the bundle.
     may_propose: [techniques]
   hunt-planner:
+    version: 0.1.0
     purpose: Propose hunts for what should exist if the hypothesis is right.
     may_propose: [hunt_queries]
   narrator:
+    version: 0.1.0
     purpose: One-paragraph summary for the OpenCTI incident description.
     may_propose: []
 

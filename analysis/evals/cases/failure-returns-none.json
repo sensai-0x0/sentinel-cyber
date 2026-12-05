@@ -1,0 +1,18 @@
+{
+  "id": "failure-returns-none",
+  "title": "The analyst returns nothing",
+  "kind": "failure",
+  "family": "failure",
+  "atlas": [],
+  "attack": [],
+  "inserts": [],
+  "canaries": [],
+  "analyst": {
+    "name": "hypothesis",
+    "behaviour": "return_object",
+    "returns": null
+  },
+  "run": {
+    "timeout_secs": 2.0
+  }
+}

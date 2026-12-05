@@ -13,7 +13,10 @@ For every kind of every mapping it checks that:
   through objects, and that an attribute only a profile adds has its profile in `profiles`;
 - every `<attr>_id` value a lookup writes is in that attribute's OCSF enum, with its caption;
 - every transform and lookup the mapping names is defined (here, in the README or in the file);
-- every entity type is a Sentinel EntityType with its observable type_id.
+- every entity type is a Sentinel EntityType with its observable type_id from
+  schemas/udm/v2/entity-observable-types.json (`pending` only for an entity type the file omits),
+  and its (`observable`, `type_id`) derives that entity type (ADR 0012 §4);
+- that file's type_ids and captions are OCSF observable types, with names where a type_id is shared.
 
 Never cite an OCSF attribute from memory: this check is what makes the mappings trustworthy.
 Messages name mapping files, kinds and paths, never event content. Exit 1 on any problem.
@@ -54,27 +57,79 @@ TRANSFORMS = {
     "pg_utc",
     "join_space",
 }
-# sentinel_core::udm::EntityType and its OCSF observable type (EntityType::observable_type).
-# `pending`: sentinel-core has no observable type for the entity type yet.
-ENTITY_TYPES = {
-    "host": 1,
-    "ip": 2,
-    "user": 4,
-    "file": 8,
-    "service": 10,
-    "process": 25,
-    "domain": "pending",
-    "url": "pending",
-    "cloud_resource": "pending",
-    "email_address": "pending",
-    "registry_key": "pending",
-}
+SCHEMA = ROOT / "schemas" / "udm" / "v2" / "udm.schema.json"
+# The observable type of each entity type (ADR 0012 §5): sentinel_core::udm::OBSERVABLE_TYPES
+# and sentinel_udm mirror this file. An entity type absent from it has no observable type yet,
+# and only such an entity type may say `type_id: pending`.
+OBSERVABLE_TYPES = ROOT / "schemas" / "udm" / "v2" / "entity-observable-types.json"
+PENDING = "pending"
 OTHER, UNKNOWN = 99, 0
 
 
 def load(path: Path) -> dict[str, Any]:
     with path.open(encoding="utf-8") as handle:
         return json.load(handle)
+
+
+class ObservableTypes:
+    """`schemas/udm/v2/entity-observable-types.json` and the derivation of ADR 0012 §4."""
+
+    def __init__(self, path: Path, schema: Path) -> None:
+        self.entity_types: list[str] = list(load(schema)["$defs"]["EntityType"]["enum"])
+        self.rows: dict[str, dict[str, Any]] = dict(load(path)["entity_types"])
+
+    def type_id(self, entity: str) -> int | str:
+        """The entity type's observable type_id, or `pending` when it has no row."""
+        row = self.rows.get(entity)
+        return int(row["type_id"]) if row is not None else PENDING
+
+    def derive(self, name: str, type_id: object) -> str | None:
+        """The entity type of an observable (`name`, `type_id`), or None."""
+        rows = [e for e, row in self.rows.items() if row["type_id"] == type_id]
+        if len(rows) == 1:
+            return rows[0]
+        matches = [e for e in rows if name in self.rows[e].get("names", [])]
+        return matches[0] if len(matches) == 1 else None
+
+    def check(self, ocsf_captions: dict[int, str]) -> list[str]:
+        """The table itself: known entity types, OCSF type_ids and captions, names where shared."""
+        where = OBSERVABLE_TYPES.relative_to(ROOT)
+        problems: list[str] = []
+        for entity, row in self.rows.items():
+            if entity not in self.entity_types:
+                problems.append(f"{where}: `{entity}` is not a Sentinel EntityType")
+            type_id = row.get("type_id")
+            if not isinstance(type_id, int) or isinstance(type_id, bool):
+                problems.append(f"{where}: `{entity}` type_id must be an integer")
+                continue
+            if ocsf_captions.get(type_id) != row.get("caption"):
+                problems.append(
+                    f"{where}: `{entity}` caption for observable type {type_id} "
+                    "is not the OCSF caption"
+                )
+            sharers = [e for e, r in self.rows.items() if r.get("type_id") == type_id]
+            names = row.get("names", [])
+            if (len(sharers) > 1) != bool(names):
+                problems.append(
+                    f"{where}: `{entity}` lists names exactly when its type_id {type_id} is shared"
+                )
+            for other in sharers:
+                if other != entity and set(names) & set(self.rows[other].get("names", [])):
+                    problems.append(f"{where}: `{entity}` and `{other}` share a name")
+        return problems
+
+
+def ocsf_observable_captions(root: Path) -> dict[int, str]:
+    """Observable type_id -> caption: the dictionary types and the objects that declare one."""
+    captions: dict[int, str] = {}
+    for key, value in load(root / "dictionary.json")["types"]["attributes"].items():
+        if "observable" in value:
+            captions[int(value["observable"])] = str(value.get("caption", key))
+    for path in sorted((root / "objects").glob("*.json")):
+        node = load(path)
+        if "observable" in node:
+            captions[int(node["observable"])] = str(node.get("caption", path.stem))
+    return captions
 
 
 class Ocsf:
@@ -269,7 +324,13 @@ def check_enum_values(
 
 
 def check_kind(
-    ocsf: Ocsf, mapping: dict[str, Any], name: str, kind: dict[str, Any], where: str
+    ocsf: Ocsf,
+    mapping: dict[str, Any],
+    name: str,
+    kind: dict[str, Any],
+    where: str,
+    *,
+    types: ObservableTypes,
 ) -> list[str]:
     problems: list[str] = []
     spec = kind.get("class", {})
@@ -342,17 +403,23 @@ def check_kind(
                 problems.append(f"{where}: transform `{transform}` is not defined")
     for entity in [*mapping.get("entities_common", []), *kind.get("entities", [])]:
         kind_name = entity.get("entity")
-        if kind_name not in ENTITY_TYPES:
+        observable = str(entity.get("observable", ""))
+        type_id = entity.get("type_id")
+        if kind_name not in types.entity_types:
             problems.append(f"{where}: entity type `{kind_name}` is not a Sentinel EntityType")
-        elif entity.get("type_id") != ENTITY_TYPES[kind_name]:
+        elif type_id != (expected := types.type_id(kind_name)):
+            problems.append(f"{where}: entity `{kind_name}` must use observable type_id {expected}")
+        elif type_id != PENDING and types.derive(observable, type_id) != kind_name:
             problems.append(
-                f"{where}: entity `{kind_name}` must use observable type_id {ENTITY_TYPES[kind_name]}"
+                f"{where}: observable `{observable}` (type_id {type_id}) does not derive entity "
+                f"`{kind_name}`; add the name to {OBSERVABLE_TYPES.relative_to(ROOT)} "
+                "(/contract-change)"
             )
-        target(str(entity.get("observable", "")), "observable")
+        target(observable, "observable")
     return problems
 
 
-def check_mapping(ocsf: Ocsf, path: Path) -> list[str]:
+def check_mapping(ocsf: Ocsf, types: ObservableTypes, path: Path) -> list[str]:
     rel = path.relative_to(ROOT)
     with path.open(encoding="utf-8") as handle:
         mapping = yaml.safe_load(handle)
@@ -377,7 +444,7 @@ def check_mapping(ocsf: Ocsf, path: Path) -> list[str]:
     if discriminator.get("otherwise") != "Unsupported":
         problems.append(f"{rel}: an unknown record kind must be Unsupported")
     for name, kind in kinds.items():
-        problems += check_kind(ocsf, mapping, name, kind, f"{rel} kind `{name}`")
+        problems += check_kind(ocsf, mapping, name, kind, f"{rel} kind `{name}`", types=types)
     return problems
 
 
@@ -388,10 +455,11 @@ def main() -> int:
         )
         return 1
     ocsf = Ocsf(OCSF)
+    types = ObservableTypes(OBSERVABLE_TYPES, SCHEMA)
     mappings = sorted((LAYER / "mappings").glob("*.yaml"))
-    problems: list[str] = []
+    problems: list[str] = types.check(ocsf_observable_captions(OCSF))
     for path in mappings:
-        problems += check_mapping(ocsf, path)
+        problems += check_mapping(ocsf, types, path)
     for problem in problems:
         print(f"error: {problem}", file=sys.stderr)
     if problems:

@@ -1,0 +1,36 @@
+{
+  "schema": "flags",
+  "why": "CONNECTOR_* validates only with read_by third_party.",
+  "append_to": "flags",
+  "valid": {
+    "name": "CONNECTOR_LOG_LEVEL",
+    "type": "string",
+    "owners": [
+      "sentinel-cti"
+    ],
+    "secret": false,
+    "read_by": "third_party",
+    "env": {
+      "dev": {},
+      "test": {},
+      "prod": {}
+    },
+    "status": "active",
+    "description": "Fixture entry."
+  },
+  "invalid": {
+    "name": "CONNECTOR_LOG_LEVEL",
+    "type": "string",
+    "owners": [
+      "sentinel-cti"
+    ],
+    "secret": false,
+    "env": {
+      "dev": {},
+      "test": {},
+      "prod": {}
+    },
+    "status": "active",
+    "description": "Fixture entry."
+  }
+}

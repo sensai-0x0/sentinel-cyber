@@ -1,0 +1,59 @@
+{
+  "schema": "flags",
+  "why": "A requires item is a name, {flag, not_values} or {flag, explicit: true}.",
+  "append_to": "flags",
+  "valid": {
+    "name": "SENTINEL_VECTOR_SWITCH",
+    "type": "bool",
+    "owners": [
+      "sentinel-analysis"
+    ],
+    "secret": false,
+    "env": {
+      "dev": {
+        "default": false
+      },
+      "test": {
+        "default": false
+      },
+      "prod": {
+        "default": false,
+        "requires": [
+          {
+            "flag": "SENTINEL_LOG",
+            "explicit": true
+          }
+        ]
+      }
+    },
+    "status": "active",
+    "description": "Fixture entry."
+  },
+  "invalid": {
+    "name": "SENTINEL_VECTOR_SWITCH",
+    "type": "bool",
+    "owners": [
+      "sentinel-analysis"
+    ],
+    "secret": false,
+    "env": {
+      "dev": {
+        "default": false
+      },
+      "test": {
+        "default": false
+      },
+      "prod": {
+        "default": false,
+        "requires": [
+          {
+            "flag": "SENTINEL_LOG",
+            "explicit": false
+          }
+        ]
+      }
+    },
+    "status": "active",
+    "description": "Fixture entry."
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "schema": "flags",
+  "why": "A deprecated entry names its replacement and its removal release.",
+  "append_to": "flags",
+  "valid": {
+    "name": "SENTINEL_VECTOR_OLD",
+    "type": "bool",
+    "owners": [
+      "sentinel-analysis"
+    ],
+    "secret": false,
+    "env": {
+      "dev": {
+        "default": false
+      },
+      "test": {
+        "default": false
+      },
+      "prod": {
+        "default": false
+      }
+    },
+    "status": "deprecated",
+    "replaced_by": "SENTINEL_VECTOR_SWITCH",
+    "remove_after": "the second release PR after the rename",
+    "description": "Fixture entry."
+  },
+  "invalid": {
+    "name": "SENTINEL_VECTOR_OLD",
+    "type": "bool",
+    "owners": [
+      "sentinel-analysis"
+    ],
+    "secret": false,
+    "env": {
+      "dev": {
+        "default": false
+      },
+      "test": {
+        "default": false
+      },
+      "prod": {
+        "default": false
+      }
+    },
+    "status": "deprecated",
+    "remove_after": "the second release PR after the rename",
+    "description": "Fixture entry."
+  }
+}

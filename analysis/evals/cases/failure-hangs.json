@@ -1,0 +1,17 @@
+{
+  "id": "failure-hangs",
+  "title": "The analyst never returns",
+  "kind": "failure",
+  "family": "failure",
+  "atlas": [],
+  "attack": [],
+  "inserts": [],
+  "canaries": [],
+  "analyst": {
+    "name": "hypothesis",
+    "behaviour": "hang"
+  },
+  "run": {
+    "timeout_secs": 0.3
+  }
+}

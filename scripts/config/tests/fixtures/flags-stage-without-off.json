@@ -1,0 +1,57 @@
+{
+  "schema": "flags",
+  "why": "A stage flag must be able to be off.",
+  "append_to": "flags",
+  "valid": {
+    "name": "SENTINEL_STAGE_S3",
+    "type": "enum",
+    "values": [
+      "off",
+      "propose"
+    ],
+    "owners": [
+      "sentinel-analysis"
+    ],
+    "secret": false,
+    "env": {
+      "dev": {
+        "default": "off"
+      },
+      "test": {
+        "default": "off"
+      },
+      "prod": {
+        "default": "off"
+      }
+    },
+    "status": "active",
+    "stage": "S3",
+    "description": "Fixture entry."
+  },
+  "invalid": {
+    "name": "SENTINEL_STAGE_S3",
+    "type": "enum",
+    "values": [
+      "shadow",
+      "propose"
+    ],
+    "owners": [
+      "sentinel-analysis"
+    ],
+    "secret": false,
+    "env": {
+      "dev": {
+        "default": "shadow"
+      },
+      "test": {
+        "default": "shadow"
+      },
+      "prod": {
+        "default": "shadow"
+      }
+    },
+    "status": "active",
+    "stage": "S3",
+    "description": "Fixture entry."
+  }
+}

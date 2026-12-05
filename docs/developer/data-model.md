@@ -62,7 +62,7 @@ The schema's top-level `description` states one dispatch rule. Both mirrors impl
 
 Known difference: Rust treats any `type` that starts with `com.github.sensai-0x0.sentinel.incident.`
 as an `IncidentMessage` and then fails validation. Python accepts only the two exact incident
-types. Both reject the record. Plan 0002 lists aligning Rust as a follow-up.
+types. Both reject the record. Aligning Rust is in the backlog (`plans/backlog.md`).
 
 ## 4. The `$defs` groups
 
@@ -251,24 +251,47 @@ equality comparison in `pattern` when the indicator is used for atomic matching.
 `EntityType` is one of `host`, `user`, `process`, `file`, `ip`, `domain`, `url`,
 `email_address`, `cloud_resource`, `registry_key`, `service`.
 
-An observable resolves to an entity when the observable's `type_id` equals the entity's
-`observable_type_id` and its `value` equals the entity's `key`. The observable type each entity
-type uses is fixed in `EntityType::observable_type` (`crates/sentinel-core/src/udm/entity.rs`):
+Which entity type an observable names comes from
+`schemas/udm/v2/entity-observable-types.json` (ADR 0012), mirrored by `OBSERVABLE_TYPES` in
+`crates/sentinel-core/src/udm/entity.rs` and `sentinel_udm.OBSERVABLE_TYPES`; both mirrors' tests
+compare their table with the file. OCSF has no domain-specific observable type, and service and cloud
+resource both map to Resource UID, so some `type_id`s are shared, and there the observable `name`
+decides:
 
-| Entity type | Observable `type_id` |
-|---|---|
-| `host` | 1 Hostname |
-| `ip` | 2 IP Address |
-| `user` | 4 User Name |
-| `file` | 8 Hash |
-| `service` | 10 Resource UID |
-| `process` | 25 Process |
-| `domain`, `url`, `email_address`, `cloud_resource`, `registry_key` | none yet (open question) |
+| Entity type | Observable `type_id` | `name` (only where the `type_id` is shared) |
+|---|---|---|
+| `host` | 1 Hostname | `device.hostname`, `dst_endpoint.hostname` |
+| `domain` | 1 Hostname | `query.hostname`, `http_request.url.hostname` |
+| `ip` | 2 IP Address | |
+| `user` | 4 User Name | |
+| `url` | 6 URL String | |
+| `file` | 8 Hash | |
+| `service` | 10 Resource UID | `win_service.name` |
+| `cloud_resource` | 10 Resource UID | `resources[0].uid` |
+| `process` | 25 Process | |
+| `email_address`, `registry_key` | none yet | |
+
+`entity_type_of_observable(name, type_id)` derives the type: an unshared `type_id` gives its entity
+type without reading the name; a shared one gives the type whose `names` list the name; anything else
+gives none. The table is descriptive: nothing yet enforces it on `Entity.observable_type_id`.
+
+Resolution (ADR 0012 §4, plan 0006 step C2b): an event observable resolves to an entity when the
+entity's `type` is the type derived from the observable's (`name`, `type_id`), its
+`observable_type_id` equals the observable's `type_id`, and its `key` equals the observable's
+`value`. An observable with no derived type resolves to nothing. So a shared `type_id` cannot
+resolve a domain observable to a host entity. Both mirrors expose the match as a resolution key
+(`Observable::resolution_key` and `Entity::resolution_key` in Rust; `_event_entities` in
+`sentinel_udm.integrity`). Producers of `domain`, `url` and `cloud_resource` observables come after
+this change (plan 0006, Rollout; steps C8, C11, C14 and C15).
 
 Entity keys, as the reference generator and the mappings define them: a host is the lower-cased
 host name the source vouches for (never a NetBIOS workstation name); a user is
 `<domain lower>\<name lower>` or the lower-cased UPN; a process is
-`<host fqdn lower>|<process GUID lower, no braces>`; an IP is the address as parsed.
+`<host fqdn lower>|<process GUID lower, no braces>`; an IP is the address as parsed; a domain is the lower-cased
+query or URL host; a URL is the URL lower-cased by `normalise_key` (the source text stays in
+`url_string` or `file.uri`); a cloud resource is the lower-cased resource ID, lower-cased by the
+mapping, not by `normalise_key` (ADR 0012 §2). An observable's `value` is `normalise_key(type, key)`,
+which is the entity key; an empty key gives no observable.
 
 ### 4.9 The incident bundle
 
@@ -306,8 +329,8 @@ bundle. JSON Schema cannot express that, so integrity checks it in code (section
 | `HuntQuery` | Closed. `purpose` (1 to 1000), `language` (`opensearch-dsl`, `ppl`, `sigma`, `ocsf-filter`), `query` (a string up to 8000, or an object with at most 64 properties), optional `expected_technique`. |
 
 Notes may only raise severity (invariant 5). `severity_proposal_id` is a full `SeverityId` in
-the schema, so it allows 6. The guardrail caps a proposal at 5. Plan 0002 lists narrowing the
-type as a follow-up.
+the schema, so it allows 6. The guardrail caps a proposal at 5. Narrowing the type is in the
+backlog (`plans/backlog.md`).
 
 ### 4.11 Ground truth: Scenario (restricted)
 
@@ -426,7 +449,7 @@ reference is reported once per citing object.
 | 6 | `incident_finding_mismatch` | The set of `incident.finding_info_list[].uid` ≠ the set of member finding IDs. | the bundle ID |
 | 7 | `finding_event_unresolved` | A `finding_info.related_events[].uid` is not a member event. | the finding ID |
 | 8 | `finding_intel_unresolved` | An `osint[].uid` is not a carried indicator. | the finding ID |
-| 9 | `event_entity_unresolved` | An event observable has no entity with the same `observable_type_id` and `key` = `value`. | the event ID |
+| 9 | `event_entity_unresolved` | An event observable has no entity whose `type` is the one derived from the observable's (`name`, `type_id`), with the same `observable_type_id` and `key` = `value` (narrowed by plan 0006 step C2b, ADR 0012 §4). | the event ID |
 | 10 | `technique_finding_unresolved` | A chain step cites a finding that is not a member. | the step's technique ID |
 | 11 | `claim_evidence_unresolved` | An analysis claim cites an ID that is not a member event, entity, finding or indicator. | the note ID |
 | 12 | `analysis_incident_mismatch` | A note's `incident_ref` ≠ `bundle.id`. | the note ID |
@@ -447,10 +470,20 @@ OpenCTI.
 Fail open: a bundle with violations is still forwarded at rule severity, with a triage reason
 naming each code (invariant 1).
 
-The authoritative table is in plan 0002 ("Integrity v2"). The Rust module header
-(`crates/sentinel-core/src/udm/integrity.rs`) pins the `object` semantics. Cross-language parity
-is checked by matching the codes and the per-side mutation tests; a single shared fixture run by
-both suites is a plan 0002 follow-up.
+This table is the authoritative one (it was in plan 0002, now archived in `.archive/plans/`). The
+Rust module header (`crates/sentinel-core/src/udm/integrity.rs`) pins the `object` semantics:
+
+- `object` for the bundle-level codes `incident_id_mismatch`, `incident_finding_mismatch`,
+  `empty_triage_reasons` and `severity_not_forwardable` is the bundle ID. `incident_bounds_invalid`
+  reports the bundle ID for inverted bounds and the event ID for an event outside them.
+  `severity_below_member` is reported once per offending finding, with the bundle ID as `object`
+  and the finding ID in `detail`.
+- A finding's technique is `sub_technique.uid` if present, else `technique.uid`, for each entry of
+  `finding_info.attacks`.
+- Severity order for comparisons: Unknown (0) and Other (99) rank lowest, then 1 to 6.
+
+Cross-language parity is checked by matching the codes and the per-side mutation tests; a single
+shared fixture run by both suites is in the backlog (`plans/backlog.md`).
 
 ## 9. Time
 
@@ -503,9 +536,9 @@ normalisers (Sysmon and Windows Security) read `@timestamp` with `NaiveZone::Rej
 
 | Difference | Effect |
 |---|---|
-| Rust keeps several OCSF `*_id` enums as plain integers (`i64`): for example `status_id` on events and findings, `logon_type_id`, `auth_protocol_id`, `share_type_id`, `action_id`, `disposition_id`, `rcode_id`, `confidence_id`, `priority_id`, `impact_id`, `verdict_id`, observable and file `type_id`, `direction_id`, `service_start_type_id`, `service_type_id`, `opcode_id`, `role_id`. Python types most of them as strict `Literal`s. | Rust accepts an out-of-enum value that Python and the schema reject. `sentinel-eval validate` (schema) still catches it in data. Typing `logon_type_id` and `Analytic.uid` in Rust is a plan 0002 follow-up. |
+| Rust keeps several OCSF `*_id` enums as plain integers (`i64`): for example `status_id` on events and findings, `logon_type_id`, `auth_protocol_id`, `share_type_id`, `action_id`, `disposition_id`, `rcode_id`, `confidence_id`, `priority_id`, `impact_id`, `verdict_id`, observable and file `type_id`, `direction_id`, `service_start_type_id`, `service_type_id`, `opcode_id`, `role_id`. Python types most of them as strict `Literal`s. | Rust accepts an out-of-enum value that Python and the schema reject. `sentinel-eval validate` (schema) still catches it in data. Typing `logon_type_id` and `Analytic.uid` in Rust is in the backlog (`plans/backlog.md`). |
 | Incident envelope dispatch (section 3). | Both reject; the error differs. |
-| Python `jsonschema` lets `$` match before a final newline, so `"1.0\n"` passes Python schema validation of a pattern field. Both typed mirrors reject it. | Affects test-time validation only (plan 0002). |
+| Python `jsonschema` lets `$` match before a final newline, so `"1.0\n"` passes Python schema validation of a pattern field. Both typed mirrors reject it. | Affects test-time validation only (backlog). |
 | `trace_id` and `span_id` exist only in Python. | None today: only synthetic data derives trace IDs. |
 
 ### Simulator and vendor formats
@@ -548,7 +581,7 @@ Use the `/contract-change` skill. It walks the same steps. In short:
    `integrity` if a reference changes. A new event class also goes into `OcsfEvent`.
 4. **Python mirror.** `packages/sentinel-udm/src/sentinel_udm/`: the model, and its entry in
    `MIRRORS` in `tests/test_drift.py`. A new event class also goes into `ocsf.EVENT_CLASSES`.
-5. **Integrity.** A new cross-reference gets a new code in the plan 0002 table, an
+5. **Integrity.** A new cross-reference gets a new code in the section 8 table, an
    implementation, and a mutation test, on both sides.
 6. **Examples and generator.** Every type has a valid example in `schemas/udm/v2/examples/`. The
    examples are generated: edit `scripts/synthetic/reference_scenario.py` or

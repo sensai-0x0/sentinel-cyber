@@ -53,7 +53,7 @@ kinds:
       - {const: Regular File, to: file.type}
       - {from: Workload, to: unmapped, transform: copy, note: "kept as unmapped[Workload]; SharePoint or OneDrive"}
     entities:
-      - {entity: url, observable: file.uri, type_id: pending, key: ObjectId}
+      - {entity: url, observable: file.uri, type_id: 6, key: ObjectId}
     unmapped: default        # e.g. Id, RecordType
 
   api_operation:

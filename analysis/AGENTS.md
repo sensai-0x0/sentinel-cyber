@@ -2,15 +2,25 @@
 
 Between data and intel. Rust delivers incident bundles on `sentinel.incidents`; the agent network
 analyses them and publishes enriched bundles to `sentinel.analysed`, from which the OpenCTI
-connector publishes. This is a **separate Python project** (`analysis/agents/`,
-package `sentinel-analysis`), deliberately apart from the Rust high-performance read path.
+connector publishes. It is Python, deliberately apart from the Rust high-performance read path,
+in two packages:
+
+- `analysis/agents/` (`sentinel-analysis`): the **pure core**: config schema, gate, context and
+  decoding, analysts, guardrails, orchestrator. It does no I/O; `tests/test_guardrails.py`
+  enforces an import allow-list.
+- `analysis/service/` (`sentinel-analysis-service`): the **I/O edge**: config and prompt files,
+  the Anthropic provider, the bus service (`sentinel-analysis serve`) and the network evals.
 
 ```
 analysis/
 ├── config/
 │   ├── correlation.yaml   deterministic correlation and closure (consumed by Rust)
-│   └── agents.yaml        when each analyst runs, its budget, and its guardrails
-└── agents/                Python project: analysts, orchestration, guardrails, agent eval harness
+│   ├── agents.yaml        when each analyst runs, its model, budget, and guardrails
+│   └── prompts/           one prompt body per analyst
+├── fixtures/bundles/      correlator-output fixtures (scripts/synthetic/analysis_fixtures.py)
+├── agents/                pure core (sentinel_analysis): the system under test
+├── service/               I/O edge, CLI and network evals (sentinel_analysis_service)
+└── evals/                 Python project: the agent eval harness (cases, properties, gates, cards)
 ```
 
 ## How it runs
@@ -23,6 +33,8 @@ analysis/
 - Analysts (stage S2) serve two loops (ADR 0010): the inner loop (adjudicating new incidents) and
   the middle loop (chain reasoning on High and Critical incidents as members arrive). Neither may
   delay forwarding.
+- `run_analyst` requires `detection_loop`, chosen by deterministic code. It refuses `outer`, rejects a
+  note naming another loop and stamps a note that names none (`AnalysisNote.detection_loop`).
 
 ## Rules
 Read `.agents/rules/analysis.md`, `ai-security.md` (ADR 0007, MITRE ATLAS), `python.md`, `security.md`,
@@ -36,6 +48,9 @@ follows `ml.md`.
 - Model IDs and provider settings come from configuration.
 
 ## Done
-`uv run --package sentinel-analysis pytest` + ruff + mypy strict, via `scripts/verify.sh python`.
-Before an analyst is enabled, its harness metrics (citation validity, agreement with ground truth,
-stability across reruns) are recorded.
+`uv run --package sentinel-analysis pytest` and `uv run --package sentinel-analysis-service pytest`
+(which runs the network evals) + ruff + mypy strict, via `scripts/verify.sh python`. A change to
+the service or the bus also runs `scripts/poc/analysis-bus-e2e.sh` (Docker).
+For any change to the agents, prompts, config or model: the offline agent eval passes every gate
+(`analysis/evals/AGENTS.md`, `/eval-agents`). Before an analyst is enabled, a live run's card is
+recorded. The writer of a change never grades it: `detection-auditor` runs `/eval-agents`.

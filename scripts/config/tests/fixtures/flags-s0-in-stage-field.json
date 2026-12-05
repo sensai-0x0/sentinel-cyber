@@ -1,0 +1,57 @@
+{
+  "schema": "flags",
+  "why": "The stage field takes S1, S2 or S3 only.",
+  "append_to": "flags",
+  "valid": {
+    "name": "SENTINEL_STAGE_S3",
+    "type": "enum",
+    "values": [
+      "off",
+      "propose"
+    ],
+    "owners": [
+      "sentinel-analysis"
+    ],
+    "secret": false,
+    "env": {
+      "dev": {
+        "default": "off"
+      },
+      "test": {
+        "default": "off"
+      },
+      "prod": {
+        "default": "off"
+      }
+    },
+    "status": "active",
+    "stage": "S3",
+    "description": "Fixture entry."
+  },
+  "invalid": {
+    "name": "SENTINEL_STAGE_S3",
+    "type": "enum",
+    "values": [
+      "off",
+      "propose"
+    ],
+    "owners": [
+      "sentinel-analysis"
+    ],
+    "secret": false,
+    "env": {
+      "dev": {
+        "default": "off"
+      },
+      "test": {
+        "default": "off"
+      },
+      "prod": {
+        "default": "off"
+      }
+    },
+    "status": "active",
+    "stage": "S0",
+    "description": "Fixture entry."
+  }
+}

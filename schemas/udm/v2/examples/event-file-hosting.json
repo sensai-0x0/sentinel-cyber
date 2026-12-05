@@ -40,6 +40,12 @@
       "type_id": 2,
       "type": "IP Address",
       "value": "198.51.100.23"
+    },
+    {
+      "name": "file.uri",
+      "type_id": 6,
+      "type": "URL String",
+      "value": "https://corp.sharepoint.example/sites/finance/shared documents/payroll-2026.xlsx"
     }
   ],
   "actor": {
@@ -50,7 +56,7 @@
   },
   "file": {
     "name": "payroll-2026.xlsx",
-    "path": "https://corp.sharepoint.example/sites/finance/Shared Documents/payroll-2026.xlsx",
+    "uri": "https://corp.sharepoint.example/sites/finance/Shared Documents/payroll-2026.xlsx",
     "type_id": 1,
     "type": "Regular File"
   },

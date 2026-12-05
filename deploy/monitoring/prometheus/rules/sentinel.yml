@@ -1,0 +1,110 @@
+# Alert rules tied to Sentinel's invariants (AGENTS.md) and the runtime topology (ADR 0005, ADR 0016).
+# sentinel_* series come from each service's /metrics (names: plan 0007 §6.6 for sentineld, ADR 0016
+# for the agent network and the connector). Until a service runs, its rules have no data and stay
+# silent; the dashboard says which panels are waiting for which service.
+groups:
+  - name: sentinel-bus
+    rules:
+      - alert: SentinelDeadLetterQueueNotEmpty
+        expr: max by (queue) (rabbitmq_detailed_queue_messages{queue=~"sentinel\\..+\\.dead"}) > 0
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "Dead letters waiting in {{ $labels.queue }}"
+          description: "A message was rejected or exceeded its delivery limit. Inspect it by ID; never replay blind."
+      - alert: SentinelQueueWithoutConsumer
+        expr: |
+          max by (queue) (rabbitmq_detailed_queue_consumers{queue=~"sentinel\\..+", queue!~".+\\.dead"}) == 0
+          and max by (queue) (rabbitmq_detailed_queue_messages{queue=~"sentinel\\..+"}) > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.queue }} has messages and no consumer"
+      - alert: SentinelQueueBacklogGrowing
+        expr: |
+          max by (queue) (rabbitmq_detailed_queue_messages_ready{queue=~"sentinel\\..+"}) > 10000
+          and max by (queue) (deriv(rabbitmq_detailed_queue_messages_ready{queue=~"sentinel\\..+"}[10m])) > 0
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.queue }} backlog above 10k and still growing"
+      - alert: SentinelIncidentsBacklogCritical
+        # Incidents waiting for analysis delay High and Critical reaching OpenCTI (invariant 1).
+        expr: max(rabbitmq_detailed_queue_messages_ready{queue="sentinel.incidents.analysis"}) > 100
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "Incidents are queuing for analysis"
+      - alert: RabbitMQResourceAlarm
+        expr: max(rabbitmq_alarms_memory_used_watermark) > 0 or max(rabbitmq_alarms_free_disk_space_watermark) > 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "RabbitMQ memory or disk alarm: publishers are blocked"
+
+  - name: sentinel-opensearch
+    rules:
+      - alert: OpenSearchClusterRed
+        expr: max(elasticsearch_cluster_health_status{color="red"}) == 1
+        for: 1m
+        labels: { severity: critical }
+        annotations: { summary: "OpenSearch cluster is red" }
+      - alert: OpenSearchClusterYellow
+        expr: max(elasticsearch_cluster_health_status{color="yellow"}) == 1
+        for: 15m
+        labels: { severity: warning }
+        annotations: { summary: "OpenSearch cluster is yellow" }
+
+  - name: sentinel-services
+    rules:
+      # Invariant 1: never silently drop a Critical. Critical signal arrival to confirmed publish.
+      - alert: SentinelCriticalLatencyHigh
+        expr: histogram_quantile(0.99, sum by (le) (rate(sentinel_critical_publish_seconds_bucket[5m]))) > 5
+        for: 5m
+        labels: { severity: critical }
+        annotations: { summary: "p99 Critical publish latency above 5 s" }
+      - alert: SentinelSourceLagHigh
+        # ADR 0009: input is acked only after an epoch commits; lag means commits are not keeping up.
+        expr: max by (source) (sentinel_source_lag_seconds) > 60
+        for: 2m
+        labels: { severity: critical }
+        annotations: { summary: "Pipeline is more than a minute behind its source ({{ $labels.source }})" }
+      - alert: SentinelPipelineFailOpen
+        # Fail open for visibility: each one forwarded an alert at rule severity, with a reason.
+        expr: sum by (stage, cause) (increase(sentinel_fail_open_total[15m])) > 0
+        labels: { severity: warning }
+        annotations: { summary: "Pipeline failed open at {{ $labels.stage }} ({{ $labels.cause }})" }
+      - alert: SentinelChannelBlocked
+        expr: max by (channel) (rate(sentinel_channel_blocked_seconds_total[5m])) > 0.5
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "Pipeline channel {{ $labels.channel }} blocked more than half the time" }
+      - alert: SentinelFailOpenRateHigh
+        # Analysts fail open (ADR 0004). Many fail-opens mean the LLM tier is effectively off.
+        expr: sum(rate(sentinel_analyst_runs_total{outcome!="applied"}[15m])) / clamp_min(sum(rate(sentinel_analyst_runs_total[15m])), 1e-9) > 0.2
+        for: 15m
+        labels: { severity: warning }
+        annotations: { summary: "More than 20% of analyst runs fail open" }
+      - alert: SentinelLlmBudgetExhausted
+        expr: sum(increase(sentinel_llm_budget_exhausted_total[15m])) > 0
+        labels: { severity: warning }
+        annotations: { summary: "An LLM token budget was exhausted; analysis continues without notes" }
+      - alert: SentinelConnectorRejections
+        expr: sum by (reason) (increase(sentinel_admission_rejected_total[15m])) > 0
+        labels: { severity: warning }
+        annotations: { summary: "Connector rejected incidents ({{ $labels.reason }})" }
+
+  - name: platform
+    rules:
+      - alert: TargetDown
+        expr: up == 0
+        for: 2m
+        labels: { severity: warning }
+        annotations: { summary: "{{ $labels.job }} target {{ $labels.instance }} is down" }
+      - alert: ContainerNearMemoryLimit
+        expr: |
+          max by (name) (container_memory_working_set_bytes{name!=""})
+          / max by (name) (container_spec_memory_limit_bytes{name!=""} > 0) > 0.9
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "{{ $labels.name }} above 90% of its memory limit" }

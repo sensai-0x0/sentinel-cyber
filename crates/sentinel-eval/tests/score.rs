@@ -247,19 +247,17 @@ fn high_instead_of_critical_fails_critical_recall() {
 }
 
 /// Add `event` to `bundle`, with the entities its observables resolve to, inside the bounds,
-/// so the bundle stays closed under reference.
+/// so the bundle stays closed under reference. An observable resolves to the entity with its
+/// derived entity type, `type_id` and `value` (ADR 0012 §4), as in `check_integrity`.
 fn add_member(bundle: &mut IncidentBundle, event: OcsfEvent) {
     let entities: Vec<Entity> = ndjson("entities.ndjson");
     for o in &event.base().observables {
-        let carried = bundle
-            .entities
-            .iter()
-            .any(|e| e.observable_type_id == o.type_id && e.key == o.value);
+        let key = o
+            .resolution_key()
+            .expect("every scenario observable derives an entity type");
+        let carried = bundle.entities.iter().any(|e| e.resolution_key() == key);
         if !carried {
-            let entity = entities
-                .iter()
-                .find(|e| e.observable_type_id == o.type_id && e.key == o.value)
-                .unwrap();
+            let entity = entities.iter().find(|e| e.resolution_key() == key).unwrap();
             bundle.entities.push(entity.clone());
         }
     }

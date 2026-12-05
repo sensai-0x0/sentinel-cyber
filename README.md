@@ -1,12 +1,5 @@
 # Sentinel
 
-<p align="center">
-  <img src="docs/assets/dabbling-clock.svg" alt="A clock that started at 1:00:00 and is still counting up" width="420">
-</p>
-
-> **Build time: about one hour.** The clock above starts at 1:00:00 and counts up from there.
-> It is the most accurate project estimate in this repository.
-
 **From SIEM noise to measured threat intelligence.**
 
 Most organisations have three things that rarely meet: a SIEM full of alerts nobody can read in
@@ -51,8 +44,8 @@ fingerprints. *Measured by:* the share of proposed fingerprints that pass the ev
 **Stack:**
 - **SIEM:** OpenSearch
 - **CTI:** OpenCTI with `pycti` pinned to the platform version; STIX 2.1
-- **Other:** RabbitMQ (CloudEvents 1.0 over AMQP), Rust, Python 3.13 with uv, ONNX for embedded ML,
-  Docker; OCSF 1.10.0, MITRE ATT&CK v20.1 and MITRE ATLAS 2026.11
+- **Other:** RabbitMQ (CloudEvents 1.0 over AMQP), Rust (toolchain pinned to 1.100.1), Python 3.13
+  with uv, ONNX for embedded ML, Docker; OCSF 1.10.0, MITRE ATT&CK v20.1 and MITRE ATLAS 2026.11
 
 ## Why the join matters
 Each side is weaker alone.
@@ -122,6 +115,21 @@ malware that asks an LLM for its commands (AML.CS0044).
 - **Statistics:** bootstrap confidence intervals and paired tests against develop, so "better"
   means better.
 
+## How we prove it to others
+The same discipline applies to the product case. [`docs/product/`](docs/product/README.md) holds:
+
+- **A competency standard.** Every external claim carries an evidence level, from L0 (asserted) to
+  L6 (fielded), and is never worded above it. Eight domains say what a serious evaluator will try to
+  break, from detection quality and AI security to integration and build assurance.
+- **An evaluation framework.** Ideas and prototypes move through readiness levels R0–R4. Each level
+  has a pass bar written before the test, kill criteria, and a checker who did not build the thing.
+- **An idea register.** The three theses the product rests on, each with the result that would
+  disprove it, and the ideas in flight.
+
+Honestly, today: most domains are designed or built (L1–L2), and none are measured on public data
+yet. Build assurance (gates, independent review, a traceable decision record) is already strong
+evidence.
+
 ## Architecture
 ```
 simulator ──CloudEvents/AMQP──► RabbitMQ ──► Rust: normalise → fingerprint → correlate → score
@@ -140,20 +148,25 @@ simulator ──CloudEvents/AMQP──► RabbitMQ ──► Rust: normalise →
 
 | Area | What |
 |---|---|
-| `crates/` | Rust: ingest, normalisation, (planned) fingerprinting, triage and scoring, the eval harness |
-| `analysis/` | Python agent network and (planned) ML training |
+| `crates/` | Rust: normalisation, the pipeline service, the bus contract, fingerprint stubs, the eval harness; (planned) the rule engine, triage and scoring |
+| `fingerprints/` | ATT&CK-mapped fingerprint rules (JSON), their version lock and coverage |
+| `analysis/` | Python agent network (guardrails, prompt builder, runner) and (planned) ML training |
 | `threat-intel/` | Python OpenCTI connector and intel feedback |
 | `packages/sentinel-udm/` | Python mirror of the canonical model |
 | `schemas/` | The canonical model (JSON Schema 2020-12), bus topology, examples |
 | `siem/` | Source registry, synthetic scenarios, adversarial cases |
 | `simulator/` | The synthetic organisation that emits telemetry and planted attacks |
-| `docs/`, `plans/` | Decisions (ADRs 0001–0008) and work in flight (plans 0001–0005) |
+| `shared/` | Code both languages use: the log normaliser (`sentinel-log`) |
+| `observability/` | SQLite store of state, transactions and events (`sentinel-obs`) |
+| `docs/`, `plans/` | Decisions (ADRs 0001–0013) and work in flight (plans 0001–0007) |
+| `docs/design/` | Thought pieces ahead of an ADR (an ML pipeline with agentic anomaly analysis) |
+| `docs/product/` | The product track: competency standard, evaluation framework, idea register |
 | `.agents/`, `.claude/` | Rules, agents and skills for the AI-assisted development team |
 
 ## Status (honest)
 | Built and tested | In progress | Planned |
 |---|---|---|
-| Canonical model v2 with examples; OCSF drift check; reference scenario generator; eval harness (`sentinel-eval validate`, `score`, five gates); offline ATT&CK and ATLAS lookups | Rust normaliser (`sentinel-normalise`); Python uv workspace (model mirror, connector admission, agent guardrails) | OpenSearch read loop; fingerprints and the S0–S3 cascade; LLM analysts; ML models; OpenCTI exercise stack (plan 0005); external corpora adapters |
+| Canonical model v2 with examples, detection loops and observable types, mirrored in Rust and Python with integrity checks; OCSF drift check; Rust normaliser, first cut (Sysmon, Windows Security, winlog); pipeline service P1 (sources, sinks, batching, commit protocol, dead letters); fingerprint library P0 (eight rules, version lock, coverage; rule format ADR 0013 Accepted); eval harness (`sentinel-eval validate`, `score`, five gates); Python workspace (model mirror, connector admission, agent guardrails, analysis runner); simulator emitter (benign telemetry only); shared log normaliser; observability store; offline ATT&CK and ATLAS lookups; every gate in CI | Normalisers for seven more sources (plan 0006 step C: C1, C2, C2b built); product track (framework in place, ideas at R0) | S0 rule engine (plan 0007 P2–P3: the rules exist, nothing evaluates them yet); OpenSearch read loop; triage and scoring; S1 ML and S2 LLM analysts; simulator attack scenarios and the restricted ground-truth writer; OpenCTI exercise stack (plan 0005); external corpora adapters; the ML anomaly pipeline (design guide only) |
 
 ## Developing with agents
 The repository includes its own AI development team: makers and independent, read-only checkers,
@@ -163,30 +176,5 @@ plus skills such as `/ship`, `/verify`, `/new-fingerprint`, `/eval-detections`, 
 
 The hour-by-hour record of how this is being built — intent, evidence, dead ends — is in
 [`docs/EVENTS.md`](docs/EVENTS.md).
-
-## On the importance of a Chief Dabbling Officer
-
-Every serious security team has a CISO, a SOC lead and a stack of runbooks. The best ones also
-have a **Chief Dabbling Officer (CDO)**. This is the person who says "how hard can it be?" on
-a Tuesday afternoon and then builds a SIEM triage pipeline before the coffee gets cold.
-
-What the CDO does:
-
-- **Dabbles strategically.** Rust in the morning, STIX in the afternoon, an ADR before lunch.
-  None of it was on the roadmap. All of it is now on the roadmap.
-- **Takes on problems nobody owns.** Rejects the idea that it needs a quarter and asks for one
-  hour instead.
-- **Turns "wouldn't it be cool if…" into a pull request.** Usually before the meeting about
-  whether we should is over.
-- **Estimates in units of "about an hour".** See the clock above. It keeps going. So does the CDO.
-
-What the CDO does not do:
-
-- Merge to `main`. Even dabbling has rules, and `guard-main.sh` sees everything.
-- Mark a Critical as benign because an event field said so. The CDO dabbles but is not daft.
-- Stop at one hour.
-
-> **Hiring note:** if your org chart has no Chief Dabbling Officer, the role still exists.
-> Someone on your team is already doing it at 11pm. Give them the title.
 
 Licence: see [`LICENSE`](LICENSE).
